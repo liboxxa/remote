@@ -51,7 +51,7 @@ node benchmarks/webrtc/serve.mjs
 
 访问 `http://127.0.0.1:8765/`，运行默认协商和「要求 H.264」两种验证。通过时报告实际编解码器、解码帧、路径和回显时间。服务仅绑定本机回环地址。测试结束可在启动它的终端按 Ctrl+C 停止。
 
-## 局域网观看
+## 局域网观看与键鼠
 
 需要已构建的 `romate-nvenc-probe.exe` 和 Go 1.27.3。Go 模块位于 `apps/windows-host/lan`。
 
@@ -63,6 +63,6 @@ Pop-Location
 ./out/windows/Release/romate-lan-host.exe -listen 192.168.1.30:8443 -encoder ./out/windows/Release/romate-nvenc-probe.exe
 ```
 
-将示例地址替换为主机的局域网 IPv4。通过可信渠道把终端里的完整邀请交给 Android，在 APK 首屏粘贴并连接。核对双方屏幕上的八位码，在 Windows 终端输入 `allow <核对码>`。Android 状态栏会显示视频尺寸和已解码帧数。任一端可断开，Windows 也可输入 `stop`。连接大厅当前只授予观看。安装 APK 后，可从「本地解码测试」进入离线 MP4 诊断。默认仅选择硬件解码器，可勾选软件回退来验证兼容性。
+将示例地址替换为主机的局域网 IPv4。通过可信渠道把终端里的完整邀请交给 Android，在 APK 首屏粘贴并连接。核对双方屏幕上的八位码，在 Windows 终端输入 `allow <核对码>`。Android 状态栏会显示视频尺寸和已解码帧数。任一端可断开，Windows 也可输入 `stop`。若需键鼠控制，在启动行追加 `-enable-control`，再在 Windows 输入 `control <核对码>`。Android 显示「键鼠控制」后，可直接点按画面，或打开工具条上的「键盘」。Windows 的控制状态窗口可立即关闭连接。若重打包后出现防火墙询问，参照 [网络访问排障](TROUBLESHOOTING.md#windows-重打包后出现网络访问提示)。安装 APK 后，可从「本地解码测试」进入离线 MP4 诊断。默认仅选择硬件解码器，可勾选软件回退来验证兼容性。
 
-无真机时，可创建 Android API 35 的 `RomateLanApi35` 测试模拟器，安装调试 APK，再从工作区运行 `python scripts/Test-LanEmulator.py --listen <Windows IPv4:端口> --desktop`。脚本只操作指定测试 AVD，使用测试驱动批准连接，输出验证结果。省略 `--desktop` 使用生成图案。
+无真机时，可创建 Android API 35 的 `RomateLanApi35` 测试模拟器，安装调试 APK，再从工作区运行 `python scripts/Test-LanEmulator.py --listen <Windows IPv4:端口> --desktop`。脚本只操作指定测试 AVD，使用测试驱动批准连接，输出验证结果。追加 `--control` 验证鼠标、文字输入和断线释放。该模式会打开一个专用 Windows 测试窗口。省略 `--desktop` 时使用生成图案。

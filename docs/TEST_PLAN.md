@@ -23,5 +23,9 @@
 
 ## Phase 1 模拟器验证
 
-- 在独立 `RomateLanApi35` AVD 上执行 [局域网测试](BUILD_GUIDE.md#局域网观看)。验证错误证书被拒绝、双方确认码相同、主机批准后出现非零 H.264 解码帧数，以及 Android 请求断开后 Windows 进程退出。
+- 在独立 `RomateLanApi35` AVD 上执行 [局域网测试](BUILD_GUIDE.md#局域网观看与键鼠)。验证错误证书被拒绝、双方确认码相同、主机批准后出现非零 H.264 解码帧数，以及 Android 请求断开后 Windows 进程退出。
 - 通过应用文件选择器打开 90 帧 Windows H.264 测试 MP4，记录模拟器解码组件及实际提交到 Surface 的帧数。真机硬解和实体网络测量独立记录。
+
+### 控制与断线释放
+
+对隔离 `RomateLanApi35` 模拟器，执行 `scripts/Test-LanEmulator.py --desktop` 和 `--desktop --control`。分别验证 `allow` 与 `control` 的差异。控制测试启动专用 Windows 窗口，验证状态窗口可见、模拟器点击与预期文字抵达，再在鼠标仍按下时强制终止 Android 进程，确认宿主收到鼠标抬起并退出。Go Pion 测试验证可靠键盘释放、错误权限拒绝及陈旧移动包丢弃。

@@ -15,6 +15,6 @@
 | P0 | 浏览器内 WebRTC 媒体与数据通道 | VERIFIED | Edge H.264 与 VP8 回环 |
 | P0 | Windows 到 Android 局域网桌面观看 | VERIFIED | DXGI、NVENC、Pion 与 API 35 模拟器，实际 H.264 解码 |
 | P0 | 局域网一次性邀请和主机确认 | VERIFIED | 拒绝错误证书，核对码一致，实时会话可由 Android 退出 |
-| P0 | 局域网键鼠与断线释放 | TODO | 权限授予、输入桥和可重复的模拟器用例 |
+| P0 | 局域网键鼠与断线释放 | VERIFIED | 模拟器发送实际点击和文字，强制终止后 Windows 释放鼠标。Go 测试覆盖键盘释放及仅观看拒绝输入 |
 | P1 | 基础 CI | VERIFIED | Windows 与 Android 作业均有通过记录 |
 | P1 | 公网、弱网、产品功能与发布 | TODO | 见 [路线](ROADMAP.md) |
