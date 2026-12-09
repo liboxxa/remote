@@ -11,3 +11,4 @@
 *.pem
 *.jks
 *.keystore
+/.playwright-cli/
