@@ -27,4 +27,5 @@
 | P1 | ICE Restart 更换已批准会话的直连路径 | VERIFIED | 本机 HTTPS 信令和 Android API 35 隔离模拟器连续两次更换 UDP 端口，保留仅观看授权 |
 | P1 | 从直连切换到 TURN UDP 或 TCP | VERIFIED | 隔离模拟器分别屏蔽直连 UDP，原已批准会话经本机测试中继持续解码 |
 | P1 | 独立公网端点和真实网络切换 | TODO | 分开记录 NAT、直连、TURN UDP、TURN TCP/TLS 和 Wi-Fi/移动数据交接 |
+| P1 | Windows 系统音频与 Android 播放 | VERIFIED | 模拟器使用实际 WASAPI → Opus 链路验证独立审批、播放、静音和只批准画面的回归 |
 | P1 | 弱网、产品功能与发布 | TODO | 见 [路线](ROADMAP.md) |

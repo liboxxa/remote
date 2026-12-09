@@ -21,6 +21,7 @@ import (
 func main() {
 	address := flag.String("listen", "", "explicit LAN IPv4 address and port, e.g. 192.168.1.30:8443")
 	encoder := flag.String("encoder", "", "local path to romate-nvenc-probe.exe")
+	audio := flag.String("audio-capture", "", "local path to romate-audio-capture.exe for optional system audio approval")
 	pattern := flag.Bool("test-pattern", false, "use generated video instead of desktop capture")
 	control := flag.Bool("enable-control", false, "offer separate approval for keyboard and mouse")
 	signaling := flag.String("signal", "", "HTTPS signaling origin for an attended cross-network session")
@@ -51,13 +52,13 @@ func main() {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
-	if err := run(ctx, *address, *signaling, *signalCA, *encoder, *pattern, *control, *directory, device, os.Stdin); err != nil {
+	if err := run(ctx, *address, *signaling, *signalCA, *encoder, *audio, *pattern, *control, *directory, device, os.Stdin); err != nil {
 		log.Print(err)
 		os.Exit(1)
 	}
 }
 
-func run(parent context.Context, address, signaling, ca, encoder string, pattern, enableControl, directory bool,
+func run(parent context.Context, address, signaling, ca, encoder, audioCapture string, pattern, enableControl, directory bool,
 	device *hostDevice, console io.Reader) error {
 	if pattern && enableControl {
 		return errors.New("keyboard and mouse require live desktop capture")
@@ -77,7 +78,21 @@ func run(parent context.Context, address, signaling, ca, encoder string, pattern
 	if pattern {
 		option = "--stream-test-pattern"
 	}
-	source := processSource(executable, option, os.Stderr)
+	sources := sessionSources{video: processSource(executable, os.Stderr, readVideo, option)}
+	if audioCapture != "" {
+		if pattern {
+			return errors.New("system audio requires live desktop capture")
+		}
+		path, err := filepath.Abs(audioCapture)
+		if err != nil {
+			return err
+		}
+		info, err := os.Stat(path)
+		if err != nil || !info.Mode().IsRegular() {
+			return errors.New("audio capture executable does not exist")
+		}
+		sources.audio = processSource(path, os.Stderr, readAudio)
+	}
 	ctx, stop := context.WithCancel(parent)
 	defer stop()
 
@@ -85,7 +100,7 @@ func run(parent context.Context, address, signaling, ca, encoder string, pattern
 		if address != "" {
 			return errors.New("-listen and -signal are mutually exclusive")
 		}
-		return runWAN(ctx, signaling, ca, source, pattern, enableControl, directory, device, readConsole(ctx, stop, console))
+		return runWAN(ctx, signaling, ca, sources, pattern, enableControl, directory, device, readConsole(ctx, stop, console))
 	}
 	if directory {
 		return errors.New("-directory requires -signal")
@@ -93,10 +108,10 @@ func run(parent context.Context, address, signaling, ca, encoder string, pattern
 	if ca != "" {
 		return errors.New("-signal-ca requires -signal")
 	}
-	return runLAN(ctx, stop, address, source, pattern, enableControl, readConsole(ctx, stop, console))
+	return runLAN(ctx, stop, address, sources, pattern, enableControl, readConsole(ctx, stop, console))
 }
 
-func runLAN(ctx context.Context, stop context.CancelFunc, address string, source videoSource, pattern,
+func runLAN(ctx context.Context, stop context.CancelFunc, address string, sources sessionSources, pattern,
 	enableControl bool, commands <-chan string) error {
 	endpoint, err := net.ResolveTCPAddr("tcp4", address)
 	if err != nil || endpoint == nil || endpoint.IP.To4() == nil || endpoint.Port == 0 ||
@@ -118,18 +133,22 @@ func runLAN(ctx context.Context, stop context.CancelFunc, address string, source
 		return err
 	}
 	session := make(chan (<-chan struct{}), 1)
-	var approvedInput inputFactory
+	var approval sessionApproval
 	pairing, err := newPairServer(
 		func(request context.Context, ip, confirmation string) bool {
-			factory, allowed := approveSession(request, ip, confirmation, enableControl, commands)
+			approved, allowed := approveSession(request, ip, confirmation, enableControl, sources.audio != nil, commands)
 			if !allowed {
 				stop()
 			}
-			approvedInput = factory
+			approval = approved
 			return allowed
 		},
 		func(request context.Context, description string) (string, error) {
-			answer, closed, err := prepareSession(request, ctx, stop, endpoint.IP, source, description, approvedInput)
+			allowed := sources
+			if !approval.audio {
+				allowed.audio = nil
+			}
+			answer, closed, err := prepareSession(request, ctx, stop, endpoint.IP, allowed, description, approval.input)
 			if err != nil {
 				log.Printf("Session negotiation failed: %v", err)
 				stop()
@@ -224,25 +243,42 @@ func announce(pattern bool) {
 	}
 }
 
-func approveSession(ctx context.Context, peer, confirmation string, enableControl bool,
-	commands <-chan string) (inputFactory, bool) {
+type sessionApproval struct {
+	input inputFactory
+	audio bool
+}
+
+func approveSession(ctx context.Context, peer, confirmation string, enableControl, enableAudio bool,
+	commands <-chan string) (sessionApproval, bool) {
 	fmt.Printf("Incoming session request from %s. Compare code %s with Android.\n", peer, confirmation)
 	fmt.Printf("Type 'allow %s' to share view only, or type 'deny'.\n", confirmation)
 	if enableControl {
 		fmt.Printf("Type 'control %s' to grant keyboard and mouse for this session.\n", confirmation)
 	}
+	if enableAudio {
+		fmt.Printf("Type 'allow-audio %s' to share the desktop and Windows system audio.\n", confirmation)
+		if enableControl {
+			fmt.Printf("Type 'control-audio %s' to share system audio and grant keyboard and mouse.\n", confirmation)
+		}
+	}
 	prompt, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	select {
 	case <-prompt.Done():
-		return nil, false
+		return sessionApproval{}, false
 	case command := <-commands:
 		if ctx.Err() != nil {
-			return nil, false
+			return sessionApproval{}, false
 		}
 		if enableControl && command == "control "+confirmation {
-			return openDesktopInput, true
+			return sessionApproval{input: openDesktopInput}, true
 		}
-		return nil, command == "allow "+confirmation
+		if enableAudio && command == "allow-audio "+confirmation {
+			return sessionApproval{audio: true}, true
+		}
+		if enableControl && enableAudio && command == "control-audio "+confirmation {
+			return sessionApproval{input: openDesktopInput, audio: true}, true
+		}
+		return sessionApproval{}, command == "allow "+confirmation
 	}
 }

@@ -27,15 +27,21 @@ func newLANPeer(ip net.IP) (*webrtc.PeerConnection, error) {
 	settings.SetSCTPMaxMessageSize(1024)
 	settings.SetICETimeouts(4*time.Second, 22*time.Second, time.Second)
 
-	return newVideoPeer(settings, webrtc.Configuration{})
+	return newMediaPeer(settings, webrtc.Configuration{})
 }
 
-func newVideoPeer(settings webrtc.SettingEngine, config webrtc.Configuration) (*webrtc.PeerConnection, error) {
+func newMediaPeer(settings webrtc.SettingEngine, config webrtc.Configuration) (*webrtc.PeerConnection, error) {
 	codecs := &webrtc.MediaEngine{}
 	if err := codecs.RegisterCodec(webrtc.RTPCodecParameters{
 		RTPCodecCapability: h264Codec,
 		PayloadType:        102,
 	}, webrtc.RTPCodecTypeVideo); err != nil {
+		return nil, err
+	}
+	if err := codecs.RegisterCodec(webrtc.RTPCodecParameters{
+		RTPCodecCapability: opusCodec,
+		PayloadType:        111,
+	}, webrtc.RTPCodecTypeAudio); err != nil {
 		return nil, err
 	}
 	api := webrtc.NewAPI(webrtc.WithSettingEngine(settings), webrtc.WithMediaEngine(codecs))
@@ -82,5 +88,5 @@ func newConfiguredWANPeer(iceServers []webrtc.ICEServer) (*webrtc.PeerConnection
 	settings.SetRelayAcceptanceMinWait(1500 * time.Millisecond)
 	settings.SetSCTPMaxMessageSize(1024)
 	settings.SetICETimeouts(4*time.Second, 22*time.Second, time.Second)
-	return newVideoPeer(settings, webrtc.Configuration{ICEServers: iceServers})
+	return newMediaPeer(settings, webrtc.Configuration{ICEServers: iceServers})
 }

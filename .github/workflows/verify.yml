@@ -15,7 +15,7 @@ jobs:
       - name: Build native Windows probe
         run: |
           $headers = ./scripts/Get-NvencProbeHeader.ps1
-          cmake -S apps/windows-host -B out/windows -A x64 "-DROMATE_NVENC_INCLUDE_DIR:PATH=$headers"
+          cmake -S apps/windows-host -B out/windows -A x64 "-DROMATE_NVENC_INCLUDE_DIR:PATH=$headers" -DROMATE_BUILD_AUDIO:BOOL=ON
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build out/windows --config Release
       - name: Encode and decode test fixture
@@ -48,6 +48,8 @@ jobs:
           path: |
             out/windows/Release/romate-lan-host.exe
             out/windows/Release/romate-nvenc-probe.exe
+            out/windows/Release/romate-audio-capture.exe
+            out/windows/Release/libopus-COPYING.txt
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:

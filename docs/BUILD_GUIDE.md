@@ -69,6 +69,18 @@ go build -trimpath -o out/windows/Release/romate-lan-host.exe ./apps/windows-hos
 
 使用 `--signal <HTTPS地址> --signal-ca <测试证书> --desktop --expect-path direct --restart-ports` 验证换路。该用例需要同一个支持 `su 0` 的模拟器及 Windows `Get-NetUDPEndpoint`。脚本只在隔离模拟器中阻断该次 Windows 测试进程的 UDP 地址和端口，两次验证原会话改用新路径。 [验收步骤](TEST_PLAN.md#跨网会合后的-ice-restart)
 
+## Windows 系统声音
+
+在现有 CMake 配置命令中加入 `-DROMATE_BUILD_AUDIO:BOOL=ON`，再构建 `romate-audio-capture`。首次构建下载并校验固定版本的 libopus。`romate-audio-capture.exe` 和 `libopus-COPYING.txt` 位于 Windows Release 目录。
+
+在 Windows 主机的局域网或跨网启动命令中加上 `-audio-capture ./out/windows/Release/romate-audio-capture.exe`。核对双方屏幕上的码后，`allow-audio <核对码>` 分享画面和系统声音，`control-audio <核对码>` 同时授权键鼠。`control-audio` 需要启动时指定 `-enable-control`。原有 `allow` 和 `control` 可继续单独批准画面或键鼠。Android 收到音频后点击「开启声音」，点击「静音」可关闭本机播放。
+
+```powershell
+python scripts/Test-LanEmulator.py --listen <Windows地址和端口> --desktop --audio-capture out/windows/Release/romate-audio-capture.exe
+```
+
+追加 `--withhold-audio` 可验证用户只批准画面时整条音频链路仍关闭。 [验收步骤](TEST_PLAN.md#windows-系统声音)
+
 ## 在模拟器验证跨网邀请
 
 替换示例 IP 为模拟器能访问的 Windows 局域网 IPv4。生成独立的一天期实验室证书，并在启动信令和主机的两个 PowerShell 会话中注入相同的 `ROMATE_ENROLLMENT_TOKEN`。重复测试时为实验室证书指定新目录。

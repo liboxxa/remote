@@ -5,6 +5,29 @@ if(NOT WIN32 OR NOT MSVC)
     message(FATAL_ERROR "The Windows probe requires MSVC and the Windows SDK")
 endif()
 
+option(ROMATE_BUILD_AUDIO "Build the WASAPI and Opus capture executable" OFF)
+if(ROMATE_BUILD_AUDIO)
+    include(FetchContent)
+    if(POLICY CMP0135)
+        cmake_policy(SET CMP0135 NEW)
+    endif()
+    set(OPUS_BUILD_SHARED_LIBRARY OFF CACHE BOOL "" FORCE)
+    set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
+    set(OPUS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(opus
+        URL https://downloads.xiph.org/releases/opus/opus-1.6.tar.gz
+        URL_HASH SHA256=b7637334527201fdfd6dd6a02e67aceffb0e5e60155bbd89175647a80301c92c)
+    FetchContent_MakeAvailable(opus)
+    add_executable(romate-audio-capture audio_capture.cpp)
+    target_compile_features(romate-audio-capture PRIVATE cxx_std_20)
+    target_compile_definitions(romate-audio-capture PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_compile_options(romate-audio-capture PRIVATE /W4 /WX /utf-8)
+    target_link_libraries(romate-audio-capture PRIVATE Opus::opus ole32 uuid)
+    add_custom_command(TARGET romate-audio-capture POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${opus_SOURCE_DIR}/COPYING" "$<TARGET_FILE_DIR:romate-audio-capture>/libopus-COPYING.txt")
+endif()
+
 add_executable(romate-probe main.cpp)
 target_compile_features(romate-probe PRIVATE cxx_std_20)
 target_compile_definitions(romate-probe PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)

@@ -1,18 +1,63 @@
 import argparse
 import ipaddress
+import math
+import os
 import queue
 import re
+import struct
 import subprocess
 import tempfile
 from pathlib import Path
 import threading
 import time
 import uuid
+import wave
 import xml.etree.ElementTree as ET
 
 ACTIVITY = "org.romate.probe/.ControllerActivity"
 WINDOW_XML = "/sdcard/romate-verification.xml"
 VIDEO_STATS = re.compile(r"H\.264 (\d+)×(\d+) · 已解码 (\d+) 帧")
+
+
+def verify_audio(adb, find_node, tap, resumed=False):
+    play = find_node(lambda item: item.get("text") == "开启声音" and item.get("enabled") == "true", 20)
+    pid = adb("shell", "pidof", "org.romate.probe").strip()
+    if not pid.isdecimal():
+        raise RuntimeError("could not identify the Android controller process")
+
+    def playback_count():
+        return adb("logcat", "-d", f"--pid={pid}", "-s", "RomateAudio:I").count("Decoded system audio playing")
+
+    baseline = playback_count()
+    if resumed and baseline == 0:
+        raise RuntimeError("Android did not record audio playback before recovery")
+    if not resumed and baseline != 0:
+        raise RuntimeError("Android started playing audio before the audio switch was enabled")
+    Path("out").mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="romate-audio-", dir="out") as directory:
+        fixture = (Path(directory) / "tone.wav").resolve()
+        with wave.open(str(fixture), "wb") as output:
+            output.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
+            tone = [round(1600 * math.sin(2 * math.pi * 660 * i / 48000)) for i in range(48000)]
+            output.writeframes(struct.pack("<48000h", *tone) * 5)
+        with subprocess.Popen([
+            "powershell.exe", "-NoProfile", "-Command",
+            "(New-Object System.Media.SoundPlayer $env:ROMATE_TEST_SOUND).PlaySync()",
+        ], env={**os.environ, "ROMATE_TEST_SOUND": str(fixture)},
+                creationflags=subprocess.CREATE_NO_WINDOW) as player:
+            try:
+                tap(play)
+                deadline = time.monotonic() + 10
+                while playback_count() == baseline:
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError("Android did not report decoded non-silent system audio")
+                    time.sleep(0.25)
+                tap(find_node(lambda item: item.get("text") == "静音"))
+                find_node(lambda item: item.get("text") == "开启声音")
+                print("Android decoded and played non-silent Opus from Windows, then muted it.", flush=True)
+            finally:
+                if player.poll() is None:
+                    player.terminate()
 
 
 def verify_control(adb, find_node, tap, host, dimensions):
@@ -163,6 +208,8 @@ def main():
     parser.add_argument("--expect-revoked", action="store_true")
     parser.add_argument("--host", default="out/windows/Release/romate-lan-host.exe")
     parser.add_argument("--encoder", default="out/windows/Release/romate-nvenc-probe.exe")
+    parser.add_argument("--audio-capture", help="verify an opted-in Windows system audio session")
+    parser.add_argument("--withhold-audio", action="store_true", help="approve video while withholding system audio")
     parser.add_argument("--desktop", action="store_true", help="verify the actual supervised desktop")
     parser.add_argument("--control", action="store_true", help="test control with a dedicated Windows window")
     parser.add_argument("--expect-path", choices=("direct", "relay"))
@@ -176,6 +223,8 @@ def main():
     args = parser.parse_args()
     if args.control and not args.desktop:
         parser.error("--control requires --desktop")
+    if (args.audio_capture and not args.desktop) or (args.withhold_audio and not args.audio_capture):
+        parser.error("audio testing requires --desktop and --audio-capture")
     if ((args.device_dir and not args.signal)
             or ((args.pair_device or args.expect_revoked) and not args.device_dir)):
         parser.error("device binding requires --signal and --device-dir")
@@ -242,6 +291,8 @@ def main():
         tap(find_node(lambda n: n.get("text") == "连接" and n.get("enabled") == "true", 12))
 
     command = [args.host, "-encoder", args.encoder]
+    if args.audio_capture:
+        command += ["-audio-capture", args.audio_capture]
     if args.signal:
         command += ["-signal", args.signal]
         if args.signal_ca:
@@ -318,7 +369,10 @@ def main():
                 if expected not in request:
                     raise RuntimeError("Windows did not recognize the expected controller binding state")
             print("Both endpoints displayed the same approval code.", flush=True)
-            host_command(("control " if args.control else "allow ") + code[1])
+            approval = "control" if args.control else "allow"
+            if args.audio_capture and not args.withhold_audio:
+                approval += "-audio"
+            host_command(f"{approval} {code[1]}")
             host_line(lambda line: "Screen sharing is active" in line)
             expected_path = {"direct": "直连", "relay": "中继"}.get(args.expect_path, "")
             video = find_node(lambda n: expected_path in n.get("text", "")
@@ -329,6 +383,12 @@ def main():
             print(f"Android decoded H.264 {stats[1]}x{stats[2]}, frames={stats[3]}.", flush=True)
             if args.expect_path:
                 print(f"Android confirmed the {args.expect_path} WebRTC path.", flush=True)
+            if args.withhold_audio:
+                if any(n.attrib.get("text") == "开启声音" for n in nodes()):
+                    raise RuntimeError("Android exposed audio for a viewing-only approval")
+                print("Android displayed video with system audio withheld by Windows.", flush=True)
+            elif args.audio_capture:
+                verify_audio(adb, find_node, tap)
             if args.control:
                 verify_control(adb, find_node, tap, host, (int(stats[1]), int(stats[2])))
                 return
@@ -387,6 +447,8 @@ def main():
                             stats = VIDEO_STATS.search(result["text"])
                             print(f"ICE restart {round_number} resumed decoding with all old ports blocked. "
                                   f"{result['text']}", flush=True)
+                        if args.audio_capture and not args.withhold_audio:
+                            verify_audio(adb, find_node, tap, resumed=True)
                     elif args.restart_relay:
                         host_addresses = {(address, None) for address, _ in endpoints()}
                         block(host_addresses, except_port=args.turn_udp_port)

@@ -57,6 +57,8 @@ public class ControllerActivity extends Activity {
     private View footer;
     private Button connect;
     private Button disconnect;
+    private Button audioButton;
+    private boolean playAudio;
     private WebView receiver;
     private SessionOffer current;
     private SharedPreferences bindings;
@@ -186,6 +188,14 @@ public class ControllerActivity extends Activity {
         statusBar.setBackground(appearance.shape(0xe7192b3d, 0x556b93ac, 16));
         status = appearance.label("先在 Windows 启动 Romate 主机。", 13, SessionAppearance.MUTED, false);
         statusBar.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
+        audioButton = appearance.button("开启声音", false, true);
+        audioButton.setVisibility(View.GONE);
+        audioButton.setOnClickListener(view -> {
+            playAudio = !playAudio;
+            audioButton.setText(playAudio ? "静音" : "开启声音");
+            receiver.evaluateJavascript("window.setReceiverAudio(" + generation + "," + playAudio + ")", null);
+        });
+        statusBar.addView(audioButton, new LinearLayout.LayoutParams(-2, appearance.dp(48)));
         disconnect = appearance.button("断开", false, true);
         disconnect.setVisibility(View.GONE);
         disconnect.setOnClickListener(view -> stop("已断开。"));
@@ -282,6 +292,9 @@ public class ControllerActivity extends Activity {
         ++generation;
         controlGranted = false;
         recovering = false;
+        playAudio = false;
+        audioButton.setText("开启声音");
+        audioButton.setVisibility(View.GONE);
         if (current != null) {
             SessionOffer stopped = current;
             stopped.cancel(cancellations);
@@ -489,7 +502,11 @@ public class ControllerActivity extends Activity {
                 if (id != generation || current == null) {
                     return;
                 }
-                if ("control".equals(message)) {
+                if ("audio-ready".equals(message)) {
+                    audioButton.setVisibility(View.VISIBLE);
+                } else if ("audio-playback".equals(message)) {
+                    if (playAudio) Log.i("RomateAudio", "Decoded system audio playing");
+                } else if ("control".equals(message)) {
                     controlGranted = true;
                     showDesktop();
                     status.setText("已连接 · 键鼠已授权");

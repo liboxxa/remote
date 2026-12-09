@@ -63,3 +63,7 @@ Windows 主机、HTTPS 信令和 Pion TURN 测试进程运行在同一台 Window
 | TURN TCP | 366 | 636 | 中继 TCP，3 ms |
 
 表中的时延是同机环境下 ICE 候选对的单次 RTT 采样。公网时延、Coturn 部署和 TURN TLS 需要分别实测。 [复现步骤](TEST_PLAN.md#turn-中继兜底)
+
+## 2026-12-10 系统音频回归
+
+Windows 11 播放 660 Hz 合成测试音，WASAPI 环回程序从系统默认播放设备采集并输出 Opus。Android API 35 隔离模拟器收到 1152×720 H.264 桌面，在开启声音后确认非静音音轨正在播放，再次点按即可静音。仅授权画面的独立会话仍解码桌面，声音按钮未显示。另一轮使用本机 HTTPS 信令的会话，在原 UDP 端口持续屏蔽并完成两轮 ICE Restart 后，模拟器仍解码 H.264 且可以重新开启 Opus 声音。音画同步和扬声器端到端延迟尚未测量。 [复现步骤](TEST_PLAN.md#windows-系统声音)

@@ -20,37 +20,33 @@ const (
 )
 
 func prepareSession(request, lifetime context.Context, stop context.CancelFunc, ip net.IP,
-	source videoSource, offerSDP string, factory inputFactory) (string, <-chan struct{}, error) {
+	sources sessionSources, offerSDP string, factory inputFactory) (string, <-chan struct{}, error) {
 	peer, err := newLANPeer(ip)
 	if err != nil {
 		return "", nil, err
 	}
-	return prepareSessionWithPeer(request, lifetime, stop, peer, source, offerSDP, factory, nil)
+	return prepareSessionWithPeer(request, lifetime, stop, peer, sources, offerSDP, factory, nil)
 }
 
 func prepareSessionWithPeer(request, lifetime context.Context, stop context.CancelFunc, peer *webrtc.PeerConnection,
-	source videoSource, offerSDP string, factory inputFactory, restart chan<- restartRequest) (string, <-chan struct{}, error) {
+	sources sessionSources, offerSDP string, factory inputFactory, restart chan<- restartRequest) (string, <-chan struct{}, error) {
 	negotiated := false
 	defer func() {
 		if !negotiated {
 			_ = peer.Close()
 		}
 	}()
-	track, err := webrtc.NewTrackLocalStaticSample(h264Codec, "screen", "romate")
+	track, err := addSampleTrack(peer, h264Codec, "screen")
 	if err != nil {
 		return "", nil, err
 	}
-	sender, err := peer.AddTrack(track)
-	if err != nil {
-		return "", nil, err
-	}
-	go func() {
-		for {
-			if _, _, err := sender.ReadRTCP(); err != nil {
-				return
-			}
+	var audio *webrtc.TrackLocalStaticSample
+	if sources.audio != nil && acceptsSystemAudio(offerSDP) {
+		audio, err = addSampleTrack(peer, opusCodec, "system-audio")
+		if err != nil {
+			return "", nil, err
 		}
-	}()
+	}
 	ready := make(chan struct{})
 	controls := make(chan *webrtc.DataChannel, 1)
 	input := newRemoteInput(lifetime)
@@ -76,11 +72,15 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 	closed := make(chan struct{})
 	go func() {
 		defer close(closed)
-		defer peer.Close()
+		var audioDone <-chan struct{}
 		defer func() {
 			stop()
 			if err := input.close(); err != nil {
 				log.Printf("Could not release all remote input: %v", err)
+			}
+			_ = peer.Close()
+			if audioDone != nil {
+				<-audioDone
 			}
 		}()
 		timeout, cancel := context.WithTimeout(lifetime, 15*time.Second)
@@ -93,10 +93,29 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 		if lifetime.Err() != nil {
 			return
 		}
+		if audio != nil {
+			done := make(chan struct{})
+			audioDone = done
+			go func() {
+				defer close(done)
+				var started sync.Once
+				err := sources.audio(lifetime, func(sample media.Sample) error {
+					started.Do(func() { log.Print("Windows system audio sharing is active.") })
+					err := audio.WriteSample(sample)
+					if err != nil && recovery.inRecovery() {
+						return nil
+					}
+					return err
+				})
+				if err != nil && lifetime.Err() == nil {
+					log.Printf("System audio stopped: %v", err)
+				}
+			}()
+		}
 
 		if factory == nil {
 			log.Print("Connected. Screen sharing is active. Type 'stop' to end.")
-			playSession(lifetime, source, writeVideo)
+			playSession(lifetime, sources.video, writeVideo)
 			return
 		}
 
@@ -114,7 +133,7 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 		input.start(device)
 		log.Print("Connected. Screen sharing is active. Remote keyboard and mouse approved. Type 'stop' to end.")
 		var granted sync.Once
-		playSession(lifetime, source, func(sample media.Sample) error {
+		playSession(lifetime, sources.video, func(sample media.Sample) error {
 			if err := writeVideo(sample); err != nil {
 				return err
 			}
@@ -125,7 +144,26 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 	return answer, closed, nil
 }
 
-func playSession(ctx context.Context, source videoSource, sample func(media.Sample) error) {
+func addSampleTrack(peer *webrtc.PeerConnection, codec webrtc.RTPCodecCapability, id string) (*webrtc.TrackLocalStaticSample, error) {
+	track, err := webrtc.NewTrackLocalStaticSample(codec, id, "romate")
+	if err != nil {
+		return nil, err
+	}
+	sender, err := peer.AddTrack(track)
+	if err != nil {
+		return nil, err
+	}
+	go func() {
+		for {
+			if _, _, err := sender.ReadRTCP(); err != nil {
+				return
+			}
+		}
+	}()
+	return track, nil
+}
+
+func playSession(ctx context.Context, source mediaSource, sample func(media.Sample) error) {
 	if err := source(ctx, sample); err != nil && ctx.Err() == nil {
 		log.Printf("Video stopped: %v", err)
 	}

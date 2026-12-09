@@ -16,8 +16,34 @@ window.stopReceiver = function () {
             previous.peer.close();
         }
     }
+    screenVideo.muted = true;
     screenVideo.srcObject = null;
 };
+
+window.setReceiverAudio = function (id, enabled) {
+    const receiver = session;
+    if (receiver?.id !== id || !receiver.audioReady) return;
+    receiver.playAudio = enabled;
+    receiver.audioLogged = false;
+    screenVideo.muted = !enabled || Boolean(receiver.recovering);
+};
+
+function reportAudio(receiver, reports) {
+    const inbound = reports.find(report => report.type === 'inbound-rtp' && report.kind === 'audio' &&
+        report.totalSamplesReceived > 0);
+    if (!inbound) return;
+    if (!receiver.audioReady) {
+        receiver.audioReady = true;
+        RomateLink.report(receiver.id, 'audio-ready');
+    }
+    const energy = inbound.totalAudioEnergy ?? 0;
+    if (!receiver.audioLogged && !screenVideo.muted && !screenVideo.paused &&
+        screenVideo.currentTime > 0 && energy - receiver.audioEnergy > 0.0001) {
+        receiver.audioLogged = true;
+        RomateLink.report(receiver.id, 'audio-playback');
+    }
+    receiver.audioEnergy = energy;
+}
 
 function localOffer(peer, deadlineMs) {
     if (peer.iceGatheringState === 'complete') {
@@ -64,6 +90,7 @@ async function reportStats(receiver) {
                     performance.now() - receiver.lastProbe > 3200 ||
                     inbound.framesDecoded <= receiver.resumeFrames) return;
                 receiver.recovering = 0;
+                screenVideo.muted = !receiver.playAudio;
                 RomateLink.report(receiver.id, 'connected');
                 receiver.input.transport(true);
             } else if (receiver.peer.connectionState !== 'connected') {
@@ -83,6 +110,7 @@ async function reportStats(receiver) {
             RomateLink.updateVideo(receiver.id, inbound.framesDecoded,
                 screenVideo.videoWidth, screenVideo.videoHeight, path, protocol,
                 Number.isFinite(rtt) && rtt >= 0 ? Math.round(rtt * 1000) : -1);
+            reportAudio(receiver, reports);
         }
     } catch {
         // 统计读取可与关闭并发，连接状态负责发送断开事件。
@@ -102,6 +130,7 @@ function holdReceiver(receiver) {
     if (receiver.recovering) return;
     receiver.recovering = performance.now();
     receiver.resumeFrames = null;
+    screenVideo.muted = true;
     receiver.input.transport(false);
     RomateLink.report(receiver.id, 'recovering');
     sendSession(receiver.pulse, 'pause');
@@ -159,7 +188,8 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
         const receiver = {
             id, peer, control, pulse, input, metrics: null, monitor: null,
             supported: false, lastProbe: 0, recovering: 0, resumeFrames: null,
-            canRestart: false, restartRound: 0, nextRound: 1, tryRestartAfter: 0, remoteSDP: null
+            canRestart: false, restartRound: 0, nextRound: 1, tryRestartAfter: 0, remoteSDP: null,
+            remoteMedia: new MediaStream(), audioReady: false, playAudio: false, audioLogged: false, audioEnergy: 0
         };
         session = receiver;
         control.onopen = () => {
@@ -203,9 +233,15 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
             throw new Error('此设备的 WebView 未公开兼容的 H.264 解码能力');
         }
         transceiver.setCodecPreferences(h264);
+        const opus = RTCRtpReceiver.getCapabilities('audio')?.codecs.filter(codec =>
+            codec.mimeType.toLowerCase() === 'audio/opus');
+        if (opus?.length) {
+            peer.addTransceiver('audio', { direction: 'recvonly' }).setCodecPreferences(opus);
+        }
         peer.ontrack = event => {
-            if (session?.id === id) {
-                screenVideo.srcObject = new MediaStream([event.track]);
+            if (session === receiver) {
+                receiver.remoteMedia.addTrack(event.track);
+                if (!screenVideo.srcObject) screenVideo.srcObject = receiver.remoteMedia;
             }
         };
         peer.onconnectionstatechange = () => {

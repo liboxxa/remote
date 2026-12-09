@@ -1,6 +1,6 @@
 # 媒体链路
 
-计划从 DXGI 获取 D3D11 桌面纹理，经 GPU 颜色转换到 NV12，交由 Media Foundation H.264 编码，再通过 WebRTC 发送。Android MediaCodec 优先选硬件组件并输出到 Surface。通过时间戳和队列长度定位各阶段延迟。后续评估静态画面降帧、脏区、GPU 零拷贝、动态分辨率、HEVC 和 AV1。音频计划采用 WASAPI Loopback 和 Opus，可独立关闭。
+计划从 DXGI 获取 D3D11 桌面纹理，经 GPU 颜色转换到 NV12，交由 Media Foundation H.264 编码，再通过 WebRTC 发送。Android MediaCodec 优先选硬件组件并输出到 Surface。通过时间戳和队列长度定位各阶段延迟。后续评估静态画面降帧、脏区、GPU 零拷贝、动态分辨率、HEVC 和 AV1。
 
 锁屏、显示模式变化、设备丢失、旋转及 DPI 均进入真实设备测试。 [DXGI](https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/desktop-dup-api) · [MediaCodec](https://developer.android.com/reference/android/media/MediaCodec)
 
@@ -10,3 +10,9 @@ Windows 探针已验证 DXGI 桌面纹理通过一次 D3D11 GPU 内复制进入 
 ## 局域网实时路径
 
 Windows 使用 DXGI 获得主显示器纹理。D3D11 将较大画面在 GPU 上缩放至 1280×720 以内，每秒最多编码 30 帧。NVENC 采用 H.264 Constrained Baseline Level 3.1、CBR 4 Mbps 和周期性 IDR。Windows 的 Pion 进程通过本地管道逐帧读取 Annex B，封装为加密 WebRTC 视频。Android WebView 接收视频并报告真实解码帧数及尺寸。静态桌面使用最近纹理，动态档位、PLI 响应及零复制封装仍待实现。
+
+## Windows 系统音频
+
+Windows 为每次会话单独批准系统音频。可靠会话通道建立后，独立采集进程通过 WASAPI Loopback 读取默认播放端点，转换为 48 kHz 双声道。PCM 队列最多缓存三个 20 毫秒帧，libopus 以 96 kbps 为目标码率输出 20 毫秒包。Pion 将 Opus 和 H.264 通过同一个 WebRTC 会话发送。采集进程停止时仍可继续观看视频。 [WASAPI 环回采集](https://learn.microsoft.com/en-us/windows/win32/coreaudio/loopback-recording) · [Opus RTP 封装](https://www.rfc-editor.org/rfc/rfc7587.html)
+
+Android 收到音频后在会话栏显示「开启声音」。播放开关只影响 Android 扬声器，Windows 已批准的音轨继续传输。断开会话会停止 Windows 采集。 [音频验收步骤](TEST_PLAN.md#windows-系统声音)

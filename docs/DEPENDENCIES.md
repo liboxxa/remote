@@ -16,3 +16,5 @@
 Windows 主机使用 [Pion WebRTC v4.2.29](https://github.com/pion/webrtc/releases/tag/v4.2.29)（MIT），信令集成测试使用 [Pion TURN v5.1.3](https://github.com/pion/turn/releases/tag/v5.1.3)（MIT）。通过根目录的 `go.sum` 校验依赖。Android 初期使用系统 WebView 提供 WebRTC，应用内没有捆绑第三方 JavaScript 库。
 
 可选账号目录使用 [bbolt v1.4.3](https://github.com/etcd-io/bbolt/tree/v1.4.3)（MIT）持久化账号与设备。密码校验使用现有 [golang.org/x/crypto v0.48.0](https://pkg.go.dev/golang.org/x/crypto@v0.48.0/argon2)（BSD-3-Clause）的 Argon2id。
+
+Windows 音频采集静态链接 libopus 1.6。CMake 校验上游源码归档的 SHA-256。Windows 制品附带 `libopus-COPYING.txt`，保留上游的三条款 BSD 许可证及专利许可声明。 [版本和校验值](https://github.com/xiph/opus/blob/main/releases.sha2) · [Opus 许可证](https://opus-codec.org/license/)

@@ -12,4 +12,5 @@
 - `apps/windows-host/lan/recovery.go` 与 Android `receiver.js` 管理原会话的短时恢复，键鼠重新启用依赖有序通道同步。脚本 `--loss-seconds` 在隔离模拟器验证短断恢复及长断结束。
 - `apps/windows-host/lan/restart.go` 和 `server/signaling/restart.go` 负责跨网 ICE Restart 的加密协商及信令租约。`--restart-ports` 在隔离模拟器内两次屏蔽旧端口，验证原只读会话经新端口继续解码。
 - `scripts/fixtures/turn-relay` 提供仅向指定测试地址转发的本机 TURN 中继。`--restart-relay tcp` 和 `--restart-relay udp` 验证已批准会话从直连切到中继，并核对连续增加的解码帧与 Android 显示的传输协议。 [实测步骤](BUILD_GUIDE.md#在模拟器验证-turn-兜底)
+- `apps/windows-host/audio_capture.cpp` 环回采集默认播放设备并编码 Opus。主机通过 `-audio-capture` 提供音频审批，Android 收到已批准的音轨后提供播放和静音开关。`--withhold-audio` 测试仅批准画面的情况。 [构建和验收](BUILD_GUIDE.md#windows-系统声音)
 - 真机测试按用户安排后置。独立公网端点的直连、中继和实际网络切换待测。

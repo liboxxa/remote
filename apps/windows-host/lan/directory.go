@@ -14,11 +14,11 @@ import (
 )
 
 func runDirectory(ctx context.Context, client rendezvous.Client, token string, device *hostDevice,
-	source videoSource, pattern, enableControl bool, commands <-chan string) error {
+	sources sessionSources, pattern, enableControl bool, commands <-chan string) error {
 	announce(pattern)
 	fmt.Println("Waiting for requests from the online device list. Confirm every sharing session locally.")
 	for ctx.Err() == nil {
-		err := directoryRound(ctx, client, token, device, source, pattern, enableControl, commands)
+		err := directoryRound(ctx, client, token, device, sources, pattern, enableControl, commands)
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -41,7 +41,7 @@ func runDirectory(ctx context.Context, client rendezvous.Client, token string, d
 }
 
 func directoryRound(parent context.Context, client rendezvous.Client, token string, device *hostDevice,
-	source videoSource, pattern, enableControl bool, commands <-chan string) error {
+	sources sessionSources, pattern, enableControl bool, commands <-chan string) error {
 	id, _, _ := rendezvous.SplitDeviceToken(token)
 	lease, err := rendezvous.RandomToken(16)
 	if err != nil {
@@ -91,7 +91,7 @@ func directoryRound(parent context.Context, client rendezvous.Client, token stri
 		return client.DirectoryDecide(parent, token, lease, request.ID, false)
 	}
 	err = runWANRoom(parent, client, token, "", rendezvous.Invitation{ID: request.ID, Seed: seed}, guest,
-		device, source, pattern, enableControl, commands, func(ctx context.Context) error {
+		device, sources, pattern, enableControl, commands, func(ctx context.Context) error {
 			return client.DirectoryDecide(ctx, token, lease, request.ID, true)
 		})
 	clear(seed[:])

@@ -21,7 +21,7 @@ import (
 
 const declinedAnswer = "ROMATE2:DECLINED"
 
-func runWAN(parent context.Context, endpoint, ca string, source videoSource, pattern, enableControl, directory bool,
+func runWAN(parent context.Context, endpoint, ca string, sources sessionSources, pattern, enableControl, directory bool,
 	device *hostDevice, commands <-chan string) error {
 	origin, err := rendezvous.Origin(endpoint)
 	if err != nil {
@@ -47,7 +47,7 @@ func runWAN(parent context.Context, endpoint, ca string, source videoSource, pat
 	defer httpClient.CloseIdleConnections()
 	client := rendezvous.Client{Origin: origin, HTTP: httpClient}
 	if directory {
-		return runDirectory(parent, client, deviceToken, device, source, pattern, enableControl, commands)
+		return runDirectory(parent, client, deviceToken, device, sources, pattern, enableControl, commands)
 	}
 	if deviceToken != "" {
 		lease, err := rendezvous.RandomToken(16)
@@ -64,11 +64,11 @@ func runWAN(parent context.Context, endpoint, ca string, source videoSource, pat
 	if err != nil {
 		return err
 	}
-	return runWANRoom(parent, client, enrollment, pin, invitation, "", device, source, pattern, enableControl, commands, nil)
+	return runWANRoom(parent, client, enrollment, pin, invitation, "", device, sources, pattern, enableControl, commands, nil)
 }
 
 func runWANRoom(parent context.Context, client rendezvous.Client, enrollment, pin string,
-	invitation rendezvous.Invitation, expectedController string, device *hostDevice, source videoSource,
+	invitation rendezvous.Invitation, expectedController string, device *hostDevice, sources sessionSources,
 	pattern, enableControl bool, commands <-chan string, ready func(context.Context) error) error {
 	lifetime, stop := context.WithCancel(parent)
 	defer stop()
@@ -144,12 +144,15 @@ func runWANRoom(parent context.Context, client rendezvous.Client, enrollment, pi
 		digest = rendezvous.DeviceTranscript(rendezvous.Offer, device.mode, invitation.ID,
 			controllerID, device.id, description)
 	}
-	factory, approved := approveSession(exchange, peerLabel, hex.EncodeToString(digest[:4]), enableControl, commands)
+	approval, approved := approveSession(exchange, peerLabel, hex.EncodeToString(digest[:4]), enableControl, sources.audio != nil, commands)
 	if !approved {
 		if exchange.Err() != nil {
 			return exchange.Err()
 		}
 		return publishDecline(exchange, client, invitation, host)
+	}
+	if !approval.audio {
+		sources.audio = nil
 	}
 
 	peer, err := newWANPeer(config)
@@ -157,7 +160,7 @@ func runWANRoom(parent context.Context, client rendezvous.Client, enrollment, pi
 		return err
 	}
 	restart := make(chan restartRequest, 1)
-	answer, closed, err := prepareSessionWithPeer(exchange, lifetime, stop, peer, source, description, factory, restart)
+	answer, closed, err := prepareSessionWithPeer(exchange, lifetime, stop, peer, sources, description, approval.input, restart)
 	if err != nil {
 		return err
 	}

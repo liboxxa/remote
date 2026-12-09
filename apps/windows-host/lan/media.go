@@ -17,13 +17,18 @@ const (
 	maxFrameBytes = 1024 * 1024
 )
 
-type videoSource func(context.Context, func(media.Sample) error) error
+type mediaSource func(context.Context, func(media.Sample) error) error
 
-func processSource(executable, option string, diagnostics io.Writer) videoSource {
+type sessionSources struct {
+	video, audio mediaSource
+}
+
+func processSource(executable string, diagnostics io.Writer, read func(io.Reader, func(media.Sample) error) error,
+	args ...string) mediaSource {
 	return func(ctx context.Context, write func(media.Sample) error) error {
 		childCtx, stop := context.WithCancel(ctx)
 		defer stop()
-		process := exec.CommandContext(childCtx, executable, option)
+		process := exec.CommandContext(childCtx, executable, args...)
 		process.Stderr = diagnostics
 		stream, err := process.StdoutPipe()
 		if err != nil {
@@ -32,7 +37,7 @@ func processSource(executable, option string, diagnostics io.Writer) videoSource
 		if err := process.Start(); err != nil {
 			return err
 		}
-		readErr := readVideo(stream, write)
+		readErr := read(stream, write)
 		stop()
 		waitErr := process.Wait()
 		if ctx.Err() != nil {
