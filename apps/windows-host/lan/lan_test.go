@@ -1,0 +1,223 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v4/pkg/media"
+)
+
+func TestInvitationOneUseAndExplicitApproval(t *testing.T) {
+	var prompts int
+	server, err := newPairServer(func(_ context.Context, _ string, code string) bool {
+		prompts++
+		if code != "b9c4bb5f" {
+			t.Fatalf("unexpected confirmation %q", code)
+		}
+		return false
+	}, func(context.Context, string) (string, error) {
+		t.Fatal("unapproved request reached media negotiation")
+		return "", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := base64.RawURLEncoding.EncodeToString(server.token[:])
+	request := func(path, credential, body string, secure bool) int {
+		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		if secure {
+			r.TLS = &tls.ConnectionState{}
+		}
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Authorization", "Bearer "+credential)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, r)
+		return recorder.Code
+	}
+	valid := `{"version":1,"sdp":"local session description"}`
+	tests := []struct {
+		body   string
+		token  string
+		secure bool
+		want   int
+	}{
+		{valid, token, false, http.StatusNotFound},
+		{valid, strings.Repeat("A", 43), true, http.StatusUnauthorized},
+		{valid + valid, token, true, http.StatusBadRequest},
+		{valid, token, true, http.StatusForbidden},
+		{valid, token, true, http.StatusConflict},
+	}
+	for index, test := range tests {
+		if got := request("/v1/offer", test.token, test.body, test.secure); got != test.want {
+			t.Fatalf("request %d: got %d; want %d", index, got, test.want)
+		}
+	}
+	if prompts != 1 {
+		t.Fatalf("got %d confirmation prompts; want 1", prompts)
+	}
+}
+
+func TestFramedVideo(t *testing.T) {
+	var stream bytes.Buffer
+	stream.WriteString("RMA1")
+	for _, number := range []uint32{320, 180, 4} {
+		if err := binary.Write(&stream, binary.LittleEndian, number); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unit := []byte{0, 0, 1, 0x65}
+	stream.Write(unit)
+	count := 0
+	err := readVideo(&stream, func(sample media.Sample) error {
+		count++
+		if !bytes.Equal(sample.Data, unit) || sample.Duration != frameDuration {
+			t.Fatalf("unexpected sample: %+v", sample)
+		}
+		return nil
+	})
+	if err != io.EOF || count != 1 {
+		t.Fatalf("got frames=%d err=%v; want 1 and EOF", count, err)
+	}
+}
+
+func TestPairedPeersTransmitH264(t *testing.T) {
+	deadline, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	ctx, stop := context.WithCancel(deadline)
+	defer stop()
+	ip := net.IPv4(127, 0, 0, 1)
+	cert, _, err := makeCertificate(ip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var approved atomic.Bool
+	var captured atomic.Bool
+	sessionDone := make(chan (<-chan struct{}), 1)
+	expected := []byte{0x65, 0x88, 0x84, 0x21}
+	relay := func(ctx context.Context, send func(media.Sample) error) error {
+		if !approved.Load() {
+			return io.ErrUnexpectedEOF
+		}
+		captured.Store(true)
+		tick := time.NewTicker(frameDuration)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-tick.C:
+				if err := send(media.Sample{Data: append([]byte{0, 0, 0, 1}, expected...),
+					Duration: frameDuration}); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	pairing, err := newPairServer(func(_ context.Context, _ string, _ string) bool {
+		approved.Store(true)
+		return true
+	}, func(request context.Context, sdp string) (string, error) {
+		answer, closed, err := prepareSession(request, ctx, stop, ip, relay, sdp)
+		sessionDone <- closed
+		return answer, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := httptest.NewUnstartedServer(pairing)
+	host.TLS = &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}}
+	host.StartTLS()
+	defer host.Close()
+	controller, err := newLANPeer(ip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer controller.Close()
+	payloads := make(chan []byte, 1)
+	controller.OnTrack(func(track *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+		packet, _, err := track.ReadRTP()
+		if err == nil {
+			payloads <- packet.Payload
+		}
+	})
+	if _, err = controller.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{
+		Direction: webrtc.RTPTransceiverDirectionRecvonly,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	channel, err := controller.CreateDataChannel("romate-session/1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local, err := controller.CreateOffer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gathered := webrtc.GatheringCompletePromise(controller)
+	if err := controller.SetLocalDescription(local); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-gathered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	encoded, err := json.Marshal(offer{Version: 1, SDP: controller.LocalDescription().SDP})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, host.URL+"/v1/offer", bytes.NewReader(encoded))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer "+base64.RawURLEncoding.EncodeToString(pairing.token[:]))
+	response, err := host.Client().Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reply offer
+	err = json.NewDecoder(response.Body).Decode(&reply)
+	_ = response.Body.Close()
+	if err != nil || response.StatusCode != http.StatusOK {
+		t.Fatalf("offer could not be exchanged: status=%d error=%v", response.StatusCode, err)
+	}
+	if captured.Load() {
+		t.Fatal("media started before remote negotiation")
+	}
+	if err := controller.SetRemoteDescription(webrtc.SessionDescription{
+		Type: webrtc.SDPTypeAnswer, SDP: reply.SDP,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case packet := <-payloads:
+		if !bytes.Equal(packet, expected) {
+			t.Fatalf("unexpected RTP payload %x", packet)
+		}
+	case <-ctx.Done():
+		t.Fatal("no H.264 RTP payload arrived")
+	}
+	if err := channel.SendText("stop"); err != nil {
+		t.Fatal(err)
+	}
+	closed := <-sessionDone
+	select {
+	case <-closed:
+	case <-deadline.Done():
+		t.Fatal("remote stop did not close the media process")
+	}
+}

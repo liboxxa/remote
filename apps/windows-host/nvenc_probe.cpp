@@ -5,16 +5,25 @@
 
 #include <nvEncodeAPI.h>
 
+#include <fcntl.h>
+#include <io.h>
+
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <type_traits>
+
+#include "desktop_scaler.h"
 
 using Microsoft::WRL::ComPtr;
 
@@ -58,6 +67,53 @@ struct FrameSize {
     UINT height;
 };
 
+enum class Mode { patternProbe, desktopProbe, patternStream, desktopStream };
+
+FrameSize fitStream(FrameSize size) {
+    if (size.width < 2 || size.height < 2) {
+        throw std::runtime_error("Desktop dimensions cannot be encoded");
+    }
+    const double factor = std::min({1.0, 1280.0 / size.width, 720.0 / size.height});
+    return {std::max(2u, static_cast<UINT>(size.width * factor) & ~1u),
+            std::max(2u, static_cast<UINT>(size.height * factor) & ~1u)};
+}
+
+void writeWord(std::uint32_t value) {
+    const std::array bytes{
+        static_cast<unsigned char>(value),
+        static_cast<unsigned char>(value >> 8),
+        static_cast<unsigned char>(value >> 16),
+        static_cast<unsigned char>(value >> 24),
+    };
+    std::cout.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+}
+
+void beginStream(FrameSize size) {
+    const int output = _fileno(stdout);
+    if (_isatty(output) || _setmode(output, _O_BINARY) < 0) {
+        throw std::runtime_error("Binary video requires a pipe or redirected output");
+    }
+    std::cout.write("RMA1", 4);
+    writeWord(size.width);
+    writeWord(size.height);
+    std::cout.flush();
+    if (!std::cout) {
+        throw std::runtime_error("Could not write media stream header");
+    }
+}
+
+void writeAccessUnit(const NV_ENC_LOCK_BITSTREAM& packet) {
+    if (packet.bitstreamSizeInBytes > 1024 * 1024) {
+        throw std::runtime_error("Encoded frame exceeds stream limit");
+    }
+    writeWord(packet.bitstreamSizeInBytes);
+    std::cout.write(static_cast<const char*>(packet.bitstreamBufferPtr), packet.bitstreamSizeInBytes);
+    std::cout.flush();
+    if (!std::cout) {
+        throw std::runtime_error("Media stream closed");
+    }
+}
+
 ComPtr<IDXGIOutputDuplication> openDesktop(IDXGIAdapter1* adapter, ID3D11Device* device) {
     const auto primary = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
     for (UINT index = 0; ; ++index) {
@@ -85,10 +141,10 @@ struct DesktopFrame {
 };
 
 bool copyDesktopFrame(IDXGIOutputDuplication* duplication, ID3D11DeviceContext* context,
-                      ID3D11Texture2D* destination, FrameSize size) {
+                      ID3D11Texture2D* destination, FrameSize size, UINT timeoutMs) {
     DXGI_OUTDUPL_FRAME_INFO info{};
     ComPtr<IDXGIResource> resource;
-    const auto status = duplication->AcquireNextFrame(100, &info, &resource);
+    const auto status = duplication->AcquireNextFrame(timeoutMs, &info, &resource);
     if (status == DXGI_ERROR_WAIT_TIMEOUT) {
         return false;
     }
@@ -140,7 +196,7 @@ struct OutputPacket {
     ~OutputPacket() { session.api.nvEncUnlockBitstream(session.encoder, session.output); }
 };
 
-void openSession(NvSession& session, HMODULE library, ID3D11Device* device, FrameSize size) {
+void openSession(NvSession& session, HMODULE library, ID3D11Device* device, FrameSize size, bool streaming) {
     const auto symbol = GetProcAddress(library, "NvEncodeAPICreateInstance");
     if (!symbol) {
         throw std::runtime_error("NVENC DLL does not export NvEncodeAPICreateInstance");
@@ -166,6 +222,22 @@ void openSession(NvSession& session, HMODULE library, ID3D11Device* device, Fram
     preset.presetCfg.rcParams.enableLookahead = 0;
     preset.presetCfg.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CONSTQP;
     preset.presetCfg.rcParams.constQP = {26, 26, 26};
+
+    if (streaming) {
+        auto& config = preset.presetCfg;
+        config.profileGUID = NV_ENC_H264_PROFILE_BASELINE_GUID;
+        config.gopLength = 60;
+        config.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;
+        config.rcParams.averageBitRate = 4'000'000;
+        config.rcParams.maxBitRate = 4'000'000;
+        config.rcParams.vbvBufferSize = 266'666;
+        config.rcParams.vbvInitialDelay = 266'666;
+        auto& h264 = config.encodeCodecConfig.h264Config;
+        h264.level = NV_ENC_LEVEL_H264_31;
+        h264.idrPeriod = config.gopLength;
+        h264.repeatSPSPPS = 1;
+        h264.entropyCodingMode = NV_ENC_H264_ENTROPY_CODING_MODE_CAVLC;
+    }
 
     NV_ENC_INITIALIZE_PARAMS init{};
     init.version = NV_ENC_INITIALIZE_PARAMS_VER;
@@ -206,7 +278,7 @@ struct PacketResult {
     bool idr;
 };
 
-PacketResult encode(NvSession& session, unsigned frame, FrameSize size) {
+PacketResult encode(NvSession& session, unsigned frame, FrameSize size, bool streaming) {
     NV_ENC_MAP_INPUT_RESOURCE mapped{};
     mapped.version = NV_ENC_MAP_INPUT_RESOURCE_VER;
     mapped.registeredResource = session.resource;
@@ -222,7 +294,7 @@ PacketResult encode(NvSession& session, unsigned frame, FrameSize size) {
     pic.pictureStruct = NV_ENC_PIC_STRUCT_FRAME;
     pic.outputBitstream = session.output;
     pic.inputTimeStamp = frame;
-    if (frame == 0) {
+    if (frame == 0 || (streaming && frame % 60 == 0)) {
         pic.encodePicFlags = NV_ENC_PIC_FLAG_FORCEIDR | NV_ENC_PIC_FLAG_OUTPUT_SPSPPS;
     }
     checkNv(session.api.nvEncEncodePicture(session.encoder, &pic), "encode GPU frame");
@@ -236,10 +308,15 @@ PacketResult encode(NvSession& session, unsigned frame, FrameSize size) {
         bitstream.outputTimeStamp != frame) {
         throw std::runtime_error("NVENC returned an empty packet or unexpected timestamp");
     }
+    if (streaming) {
+        writeAccessUnit(bitstream);
+    }
     return {bitstream.bitstreamSizeInBytes, bitstream.pictureType == NV_ENC_PIC_TYPE_IDR};
 }
 
-void runProbe(bool desktop) {
+void runProbe(Mode mode) {
+    const bool desktop = mode == Mode::desktopProbe || mode == Mode::desktopStream;
+    const bool streaming = mode == Mode::patternStream || mode == Mode::desktopStream;
     const auto library = std::unique_ptr<std::remove_pointer_t<HMODULE>, decltype(&FreeLibrary)>(
         LoadLibraryExW(L"nvEncodeAPI64.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32), &FreeLibrary);
     if (!library) {
@@ -253,14 +330,18 @@ void runProbe(bool desktop) {
                               &device, nullptr, &context), "create D3D11 device");
 
     ComPtr<IDXGIOutputDuplication> duplication;
-    FrameSize size{320, 180};
+    FrameSize desktopSize{320, 180};
     if (desktop) {
         duplication = openDesktop(adapter.Get(), device.Get());
         DXGI_OUTDUPL_DESC desktopDesc{};
         duplication->GetDesc(&desktopDesc);
-        size = {desktopDesc.ModeDesc.Width, desktopDesc.ModeDesc.Height};
+        if (desktopDesc.Rotation != DXGI_MODE_ROTATION_IDENTITY) {
+            throw std::runtime_error("Rotated displays are not supported yet");
+        }
+        desktopSize = {desktopDesc.ModeDesc.Width, desktopDesc.ModeDesc.Height};
     }
 
+    const FrameSize size = streaming ? fitStream(desktopSize) : desktopSize;
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width = size.width;
     desc.Height = size.height;
@@ -272,11 +353,24 @@ void runProbe(bool desktop) {
     desc.BindFlags = D3D11_BIND_RENDER_TARGET;
     ComPtr<ID3D11Texture2D> texture;
     checkWin(device->CreateTexture2D(&desc, nullptr, &texture), "create GPU texture");
+
+    ComPtr<ID3D11Texture2D> desktopCopy = texture;
+    std::optional<DesktopScaler> scaler;
+    if (desktop && (size.width != desktopSize.width || size.height != desktopSize.height)) {
+        desc.Width = desktopSize.width;
+        desc.Height = desktopSize.height;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        checkWin(device->CreateTexture2D(&desc, nullptr, desktopCopy.ReleaseAndGetAddressOf()),
+                 "create full-size GPU texture");
+        scaler.emplace(device.Get(), desktopCopy.Get(), texture.Get());
+    }
     ComPtr<ID3D11RenderTargetView> view;
-    checkWin(device->CreateRenderTargetView(texture.Get(), nullptr, &view), "create render target");
+    if (!desktop) {
+        checkWin(device->CreateRenderTargetView(texture.Get(), nullptr, &view), "create render target");
+    }
 
     NvSession session;
-    openSession(session, library.get(), device.Get(), size);
+    openSession(session, library.get(), device.Get(), size, streaming);
     attachTexture(session, texture.Get(), size);
 
     std::uint64_t bytes = 0;
@@ -285,9 +379,28 @@ void runProbe(bool desktop) {
     using Clock = std::chrono::steady_clock;
     const auto start = Clock::now();
     const auto deadline = start + std::chrono::seconds(5);
-    while (frames < frameCount && (!desktop || Clock::now() < deadline)) {
+    if (streaming) {
+        beginStream(size);
+    }
+    bool haveDesktop = false;
+    auto nextFrame = start;
+    constexpr auto frameInterval = std::chrono::nanoseconds(1'000'000'000 / 30);
+    while (streaming || (frames < frameCount && (!desktop || Clock::now() < deadline))) {
+        if (streaming) {
+            std::this_thread::sleep_until(nextFrame);
+            nextFrame = std::max(nextFrame + frameInterval, Clock::now());
+        }
         if (desktop) {
-            if (!copyDesktopFrame(duplication.Get(), context.Get(), texture.Get(), size)) {
+            const bool updated = copyDesktopFrame(duplication.Get(), context.Get(), desktopCopy.Get(),
+                                                  desktopSize, streaming ? 0 : 100);
+            if (updated && scaler) {
+                scaler->draw(context.Get());
+            }
+            haveDesktop |= updated;
+            if (!updated && (!streaming || !haveDesktop)) {
+                if (streaming && Clock::now() >= deadline) {
+                    throw std::runtime_error("No desktop frame before capture timeout");
+                }
                 continue;
             }
         } else {
@@ -297,7 +410,7 @@ void runProbe(bool desktop) {
             context->ClearRenderTargetView(view.Get(), rgba.data());
         }
         context->Flush();
-        const auto packet = encode(session, frames, size);
+        const auto packet = encode(session, frames, size, streaming);
         bytes += packet.bytes;
         idrFrames += packet.idr ? 1u : 0u;
         ++frames;
@@ -317,13 +430,25 @@ void runProbe(bool desktop) {
 }  // namespace
 
 int main(int argc, char* argv[]) {
-    const bool desktop = argc == 2 && std::string_view(argv[1]) == "--desktop";
-    if (argc != 1 && !desktop) {
-        std::cerr << "Usage: romate-nvenc-probe [--desktop]\n";
+    Mode mode = Mode::patternProbe;
+    if (argc == 2) {
+        const std::string_view argument = argv[1];
+        if (argument == "--desktop") {
+            mode = Mode::desktopProbe;
+        } else if (argument == "--stream") {
+            mode = Mode::desktopStream;
+        } else if (argument == "--stream-test-pattern") {
+            mode = Mode::patternStream;
+        } else {
+            argc = 3;
+        }
+    }
+    if (argc > 2) {
+        std::cerr << "Usage: romate-nvenc-probe [--desktop|--stream|--stream-test-pattern]\n";
         return 2;
     }
     try {
-        runProbe(desktop);
+        runProbe(mode);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

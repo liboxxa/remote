@@ -35,7 +35,8 @@ $apk = Join-Path $output.FullName 'romate-probe-debug.apk'
 $keystore = Join-Path $output.FullName 'debug.keystore'
 
 Invoke-BuildTool (Join-Path $tools 'aapt2.exe') @(
-    'link', '-I', $platform, '--manifest', $manifestPath, '--min-sdk-version', '30',
+    'link', '-I', $platform, '--manifest', $manifestPath,
+    '-A', (Join-Path $project 'src/main/assets'), '--min-sdk-version', '30',
     '--target-sdk-version', '36', '--version-code', '1', '--version-name', '0.1-probe',
     '-o', $unsigned
 )

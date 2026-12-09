@@ -1,4 +1,4 @@
-name: Phase 0 checks
+name: Romate checks
 
 on:
   push:
@@ -25,6 +25,27 @@ jobs:
           node --check benchmarks/webrtc/serve.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node --check benchmarks/webrtc/probe.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --check apps/android-controller/src/main/assets/receiver.js
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache-dependency-path: apps/windows-host/lan/go.sum
+      - name: Verify LAN authorization and WebRTC transport
+        working-directory: apps/windows-host/lan
+        run: |
+          go mod verify
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test -count=1 ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go build -trimpath -o ../../../out/windows/Release/romate-lan-host.exe .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: romate-windows-lan
+          path: |
+            out/windows/Release/romate-lan-host.exe
+            out/windows/Release/romate-nvenc-probe.exe
+          if-no-files-found: error
 
   android:
     runs-on: windows-2025

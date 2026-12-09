@@ -19,32 +19,48 @@ final class HardwareDecoder {
 
     private HardwareDecoder() {}
 
-    static String play(Context context, Uri uri, Surface output) throws IOException, InterruptedException {
+    static String play(Context context, Uri uri, Surface output, boolean allowSoftware)
+            throws IOException, InterruptedException {
         var extractor = new MediaExtractor();
         try {
             extractor.setDataSource(context, uri, null);
             var format = selectVideo(extractor);
-            for (var info : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
-                if (info.isEncoder() || !info.isHardwareAccelerated()) {
-                    continue;
-                }
-                for (var type : info.getSupportedTypes()) {
-                    if (AVC.equalsIgnoreCase(type)) {
-                        var capabilities = info.getCapabilitiesForType(type);
-                        if (capabilities.isFormatSupported(format)) {
-                            if (capabilities.isFeatureSupported(
-                                    MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency)) {
-                                format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
-                            }
-                            return decode(extractor, format, info.getName(), output);
-                        }
-                    }
-                }
+            var info = chooseDecoder(format, allowSoftware);
+            var capabilities = info.getCapabilitiesForType(AVC);
+            if (capabilities.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency)) {
+                format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
             }
-            throw new IOException("没有支持该文件的 H.264 硬件解码器");
+            String backend = info.isHardwareAccelerated() ? "硬解" : "软解";
+            int frames = decode(extractor, format, info.getName(), output);
+            return backend + " · " + info.getName() + " · 已向 Surface 提交 " + frames + " 帧";
         } finally {
             extractor.release();
         }
+    }
+
+    private static MediaCodecInfo chooseDecoder(MediaFormat format, boolean allowSoftware)
+            throws IOException {
+        MediaCodecInfo software = null;
+        for (var info : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
+            if (info.isEncoder()) {
+                continue;
+            }
+            for (var type : info.getSupportedTypes()) {
+                if (AVC.equalsIgnoreCase(type) && info.getCapabilitiesForType(type).isFormatSupported(format)) {
+                    if (info.isHardwareAccelerated()) {
+                        return info;
+                    }
+                    if (allowSoftware && software == null && info.isSoftwareOnly()) {
+                        software = info;
+                    }
+                }
+            }
+        }
+        if (software != null) {
+            return software;
+        }
+        throw new IOException(allowSoftware ? "没有支持该文件的 H.264 解码器"
+                : "没有支持该文件的 H.264 硬件解码器");
     }
 
     private static MediaFormat selectVideo(MediaExtractor extractor) throws IOException {
@@ -66,7 +82,7 @@ final class HardwareDecoder {
         throw new IOException("文件中没有 H.264 视频轨");
     }
 
-    private static String decode(MediaExtractor extractor, MediaFormat format, String name,
+    private static int decode(MediaExtractor extractor, MediaFormat format, String name,
             Surface surface) throws IOException, InterruptedException {
         var codec = MediaCodec.createByCodecName(name);
         try {
@@ -114,7 +130,7 @@ final class HardwareDecoder {
                     if (frames == 0) {
                         throw new IOException("解码器未输出画面");
                     }
-                    return name + " · 已向 Surface 提交 " + frames + " 帧";
+                    return frames;
                 }
             }
             throw new IOException("解码未在 25 秒内结束");

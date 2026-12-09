@@ -7,6 +7,7 @@ import android.os.Bundle;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -19,6 +20,7 @@ public final class ProbeActivity extends Activity implements SurfaceHolder.Callb
     private TextView status;
     private SurfaceHolder surface;
     private Uri clip;
+    private CheckBox softwareFallback;
     private final ExecutorService decoder = Executors.newSingleThreadExecutor();
     private Future<?> playback;
     private boolean resumed;
@@ -50,12 +52,15 @@ public final class ProbeActivity extends Activity implements SurfaceHolder.Callb
             pending = clip != null;
             startPlayback();
         });
+        softwareFallback = new CheckBox(this);
+        softwareFallback.setText("可回退软件解码");
         status = new TextView(this);
         status.setText("选择 Windows 验证程序生成的 MP4。");
         var screen = new SurfaceView(this);
         screen.getHolder().addCallback(this);
         layout.addView(choose);
         layout.addView(replay);
+        layout.addView(softwareFallback);
         layout.addView(status);
         layout.addView(screen, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(layout);
@@ -116,10 +121,11 @@ public final class ProbeActivity extends Activity implements SurfaceHolder.Callb
         int run = ++generation;
         var uri = clip;
         var output = surface.getSurface();
-        status.setText("正在验证硬件解码…");
+        boolean allowSoftware = softwareFallback.isChecked();
+        status.setText("正在验证 H.264 解码…");
         playback = decoder.submit(() -> {
             try {
-                var result = HardwareDecoder.play(this, uri, output);
+                var result = HardwareDecoder.play(this, uri, output, allowSoftware);
                 showResult(run, result);
             } catch (InterruptedException stopped) {
                 Thread.currentThread().interrupt();
@@ -134,7 +140,7 @@ public final class ProbeActivity extends Activity implements SurfaceHolder.Callb
         if (playback != null) {
             playback.cancel(true);
             playback = null;
-            status.setText("可重新运行硬解验证。");
+            status.setText("可重新运行 H.264 解码验证。");
         }
     }
 

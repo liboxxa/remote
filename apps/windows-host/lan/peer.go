@@ -1,0 +1,67 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"net"
+	"time"
+
+	"github.com/pion/webrtc/v4"
+)
+
+var h264Codec = webrtc.RTPCodecCapability{
+	MimeType:     webrtc.MimeTypeH264,
+	ClockRate:    90000,
+	SDPFmtpLine:  "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f",
+	RTCPFeedback: []webrtc.RTCPFeedback{{Type: "nack"}},
+}
+
+func newLANPeer(ip net.IP) (*webrtc.PeerConnection, error) {
+	settings := webrtc.SettingEngine{}
+	settings.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
+	settings.SetIncludeLoopbackCandidate(ip.IsLoopback())
+	settings.SetIPFilter(func(candidate net.IP) bool { return candidate.Equal(ip) })
+	settings.SetRemoteIPFilter(func(candidate net.IP) bool {
+		return candidate.To4() != nil && (candidate.IsPrivate() || (ip.IsLoopback() && candidate.IsLoopback()))
+	})
+	settings.SetSCTPMaxMessageSize(1024)
+	settings.SetICETimeouts(5*time.Second, 5*time.Second, 2*time.Second)
+
+	codecs := &webrtc.MediaEngine{}
+	if err := codecs.RegisterCodec(webrtc.RTPCodecParameters{
+		RTPCodecCapability: h264Codec,
+		PayloadType:        102,
+	}, webrtc.RTPCodecTypeVideo); err != nil {
+		return nil, err
+	}
+	api := webrtc.NewAPI(webrtc.WithSettingEngine(settings), webrtc.WithMediaEngine(codecs))
+	return api.NewPeerConnection(webrtc.Configuration{})
+}
+
+func answerPeer(ctx context.Context, peer *webrtc.PeerConnection, offerSDP string) (string, error) {
+	if err := peer.SetRemoteDescription(webrtc.SessionDescription{
+		Type: webrtc.SDPTypeOffer, SDP: offerSDP,
+	}); err != nil {
+		return "", err
+	}
+	answer, err := peer.CreateAnswer(nil)
+	if err != nil {
+		return "", err
+	}
+	gathered := webrtc.GatheringCompletePromise(peer)
+	if err := peer.SetLocalDescription(answer); err != nil {
+		return "", err
+	}
+	timeout, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	select {
+	case <-timeout.Done():
+		return "", timeout.Err()
+	case <-gathered:
+	}
+	local := peer.LocalDescription()
+	if local == nil {
+		return "", errors.New("ICE contained no local description")
+	}
+	return local.SDP, nil
+}
