@@ -25,6 +25,7 @@ type sessionRecovery struct {
 	ctx     context.Context
 	stop    context.CancelFunc
 	input   *remoteInput
+	audio   *sessionAudio
 	restart chan<- restartRequest
 
 	mu          sync.Mutex
@@ -84,6 +85,12 @@ func (s *sessionRecovery) state(state webrtc.PeerConnectionState) {
 }
 
 func (s *sessionRecovery) message(channel *webrtc.DataChannel, message string, now time.Time) {
+	if command, audio := strings.CutPrefix(message, "audio/"); audio {
+		if s.audio != nil {
+			s.audio.command(command)
+		}
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch {
@@ -151,6 +158,9 @@ func (s *sessionRecovery) pause(now time.Time) {
 	}
 	s.suspended = now
 	s.pendingSync = ""
+	if s.audio != nil {
+		s.audio.setPaused(true)
+	}
 	if err := s.input.suspend(); err != nil {
 		log.Printf("Could not suspend remote input: %v", err)
 		s.stop()
@@ -168,6 +178,9 @@ func (s *sessionRecovery) resume() {
 		return
 	}
 	s.suspended = time.Time{}
+	if s.audio != nil {
+		s.audio.setPaused(false)
+	}
 	log.Print("Network recovered; sharing continues.")
 	if s.controls == nil {
 		return

@@ -506,6 +506,11 @@ public class ControllerActivity extends Activity {
                     audioButton.setVisibility(View.VISIBLE);
                 } else if ("audio-playback".equals(message)) {
                     if (playAudio) Log.i("RomateAudio", "Decoded system audio playing");
+                } else if ("audio-stopped".equals(message)) {
+                    if (!playAudio) Log.i("RomateAudio", "Windows system audio stopped");
+                } else if ("audio-failed".equals(message)) {
+                    playAudio = false;
+                    audioButton.setText("重试声音");
                 } else if ("control".equals(message)) {
                     controlGranted = true;
                     showDesktop();

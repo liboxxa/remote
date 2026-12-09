@@ -62,6 +62,6 @@
 
 ## Windows 系统声音
 
-- 在隔离 Android 模拟器用 `--desktop --audio-capture <音频采集程序>` 验证实际桌面与系统声音。Windows 批准 `allow-audio` 后，脚本播放短时合成音，打开 Android 声音，检查实际正在播放的解码音轨出现非静音能量，然后静音并断开。
+- 在隔离 Android 模拟器用 `--desktop --audio-capture <音频采集程序>` 验证实际桌面与系统声音。Windows 批准 `allow-audio` 后，脚本先确认采集进程尚未启动，再播放短时合成音，打开 Android 声音，检查实际正在播放的解码音轨出现非静音能量。随后静音，等候 Windows 停发回执并检查该进程已经退出。再开启声音后重复检测。与旧端点混用时，`--legacy-audio` 验证原有的接收端静音。
 - 另用 `--withhold-audio` 保留可用采集程序并选择 `allow`，核对仍能播放桌面画面且 Android 未提供声音开关。Go 测试验证审批命令、音频 SDP 和管道帧边界。
 - 分别测量真机扬声器、默认输出设备切换、长时间音画同步和端到端时延。 [构建和运行](BUILD_GUIDE.md#windows-系统声音)

@@ -13,6 +13,6 @@ Windows 使用 DXGI 获得主显示器纹理。D3D11 将较大画面在 GPU 上�
 
 ## Windows 系统音频
 
-Windows 为每次会话单独批准系统音频。可靠会话通道建立后，独立采集进程通过 WASAPI Loopback 读取默认播放端点，转换为 48 kHz 双声道。PCM 队列最多缓存三个 20 毫秒帧，libopus 以 96 kbps 为目标码率输出 20 毫秒包。Pion 将 Opus 和 H.264 通过同一个 WebRTC 会话发送。采集进程停止时仍可继续观看视频。 [WASAPI 环回采集](https://learn.microsoft.com/en-us/windows/win32/coreaudio/loopback-recording) · [Opus RTP 封装](https://www.rfc-editor.org/rfc/rfc7587.html)
+Windows 为每次会话单独批准系统音频。两端支持按需控制时，Android 开启声音后，独立采集进程通过 WASAPI Loopback 读取默认播放端点，转换为 48 kHz 双声道。PCM 队列最多缓存三个 20 毫秒帧，libopus 以 96 kbps 为目标码率输出 20 毫秒包。Pion 将 Opus 和 H.264 通过同一个 WebRTC 会话发送。采集进程停止时仍可继续观看视频。 [WASAPI 环回采集](https://learn.microsoft.com/en-us/windows/win32/coreaudio/loopback-recording) · [Opus RTP 封装](https://www.rfc-editor.org/rfc/rfc7587.html)
 
-Android 收到音频后在会话栏显示「开启声音」。播放开关只影响 Android 扬声器，Windows 已批准的音轨继续传输。断开会话会停止 Windows 采集。 [音频验收步骤](TEST_PLAN.md#windows-系统声音)
+Android 收到审批后的音频能力后显示「开启声音」。静音会立即关闭 Android 播放，同时请求 Windows 停止采集和发送。Windows 发回采集结束回执，断开会话时也会回收采集进程。 [声音控制协议](PROTOCOL.md#系统音频控制) · [音频验收步骤](TEST_PLAN.md#windows-系统声音)

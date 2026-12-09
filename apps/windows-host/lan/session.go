@@ -40,17 +40,20 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 	if err != nil {
 		return "", nil, err
 	}
-	var audio *webrtc.TrackLocalStaticSample
-	if sources.audio != nil && acceptsSystemAudio(offerSDP) {
-		audio, err = addSampleTrack(peer, opusCodec, "system-audio")
-		if err != nil {
-			return "", nil, err
-		}
-	}
-	ready := make(chan struct{})
+	ready := make(chan *webrtc.DataChannel, 1)
 	controls := make(chan *webrtc.DataChannel, 1)
 	input := newRemoteInput(lifetime)
 	recovery := &sessionRecovery{ctx: lifetime, stop: stop, input: input, restart: restart}
+	if accepts, onDemand := acceptsSystemAudio(offerSDP); sources.audio != nil && accepts {
+		audio, err := webrtc.NewTrackLocalStaticRTP(opusCodec, "system-audio", "romate")
+		if err != nil {
+			return "", nil, err
+		}
+		if err := addSessionTrack(peer, audio); err != nil {
+			return "", nil, err
+		}
+		recovery.audio = newSessionAudio(onDemand, captureOpus(audio, sources.audio))
+	}
 	peer.OnConnectionStateChange(recovery.state)
 	bindSessionChannels(peer, stop, ready, controls, recovery, factory != nil)
 	writeVideo := func(sample media.Sample) error {
@@ -85,31 +88,25 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 		}()
 		timeout, cancel := context.WithTimeout(lifetime, 15*time.Second)
 		defer cancel()
+		var session *webrtc.DataChannel
 		select {
 		case <-timeout.Done():
 			return
-		case <-ready:
+		case session = <-ready:
 		}
 		if lifetime.Err() != nil {
 			return
 		}
-		if audio != nil {
+		if recovery.audio != nil {
 			done := make(chan struct{})
 			audioDone = done
 			go func() {
 				defer close(done)
-				var started sync.Once
-				err := sources.audio(lifetime, func(sample media.Sample) error {
-					started.Do(func() { log.Print("Windows system audio sharing is active.") })
-					err := audio.WriteSample(sample)
-					if err != nil && recovery.inRecovery() {
-						return nil
+				recovery.audio.run(lifetime, func(message string) {
+					if session.ReadyState() == webrtc.DataChannelStateOpen && session.BufferedAmount() < 1024 {
+						_ = session.SendText(message)
 					}
-					return err
 				})
-				if err != nil && lifetime.Err() == nil {
-					log.Printf("System audio stopped: %v", err)
-				}
 			}()
 		}
 
@@ -149,9 +146,13 @@ func addSampleTrack(peer *webrtc.PeerConnection, codec webrtc.RTPCodecCapability
 	if err != nil {
 		return nil, err
 	}
+	return track, addSessionTrack(peer, track)
+}
+
+func addSessionTrack(peer *webrtc.PeerConnection, track webrtc.TrackLocal) error {
 	sender, err := peer.AddTrack(track)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	go func() {
 		for {
@@ -160,7 +161,7 @@ func addSampleTrack(peer *webrtc.PeerConnection, codec webrtc.RTPCodecCapability
 			}
 		}
 	}()
-	return track, nil
+	return nil
 }
 
 func playSession(ctx context.Context, source mediaSource, sample func(media.Sample) error) {
@@ -170,7 +171,7 @@ func playSession(ctx context.Context, source mediaSource, sample func(media.Samp
 }
 
 func bindSessionChannels(peer *webrtc.PeerConnection, stop context.CancelFunc,
-	ready chan<- struct{}, controls chan<- *webrtc.DataChannel, recovery *sessionRecovery, canControl bool) {
+	ready chan<- *webrtc.DataChannel, controls chan<- *webrtc.DataChannel, recovery *sessionRecovery, canControl bool) {
 	var hasSession, hasHealth, hasInput, hasMotion atomic.Bool
 	peer.OnDataChannel(func(channel *webrtc.DataChannel) {
 		reliable := channel.Ordered() && channel.MaxRetransmits() == nil && channel.MaxPacketLifeTime() == nil
@@ -182,7 +183,7 @@ func bindSessionChannels(peer *webrtc.PeerConnection, stop context.CancelFunc,
 			if reliable && hasSession.CompareAndSwap(false, true) {
 				channel.OnOpen(func() {
 					recovery.start()
-					close(ready)
+					ready <- channel
 				})
 				channel.OnClose(stop)
 				channel.OnMessage(func(message webrtc.DataChannelMessage) {

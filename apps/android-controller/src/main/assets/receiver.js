@@ -26,7 +26,37 @@ window.setReceiverAudio = function (id, enabled) {
     receiver.playAudio = enabled;
     receiver.audioLogged = false;
     screenVideo.muted = !enabled || Boolean(receiver.recovering);
+    if (receiver.audioOnDemand) {
+        receiver.audioSequence++;
+        sendAudioRequest(receiver);
+    }
 };
+
+function sendAudioRequest(receiver) {
+    if (receiver.audioSequence === receiver.sentAudioSequence) return;
+    const action = receiver.playAudio ? 'on' : 'off';
+    if (sendSession(receiver.control, `audio/${action}/${receiver.audioSequence}`)) {
+        receiver.sentAudioSequence = receiver.audioSequence;
+    }
+}
+
+function handleAudioMessage(receiver, message) {
+    if (message === 'audio/1') {
+        receiver.audioOnDemand = true;
+        receiver.audioReady = true;
+        RomateLink.report(receiver.id, 'audio-ready');
+        return;
+    }
+    const response = /^audio\/(stopped|failed)\/([1-9]\d{0,9})$/.exec(message);
+    if (!receiver.audioOnDemand || !response || Number(response[2]) !== receiver.audioSequence) return;
+    if (response[1] === 'stopped' && !receiver.playAudio) {
+        RomateLink.report(receiver.id, 'audio-stopped');
+    } else if (response[1] === 'failed' && receiver.playAudio) {
+        receiver.playAudio = false;
+        screenVideo.muted = true;
+        RomateLink.report(receiver.id, 'audio-failed');
+    }
+}
 
 function reportAudio(receiver, reports) {
     const inbound = reports.find(report => report.type === 'inbound-rtp' && report.kind === 'audio' &&
@@ -118,11 +148,13 @@ async function reportStats(receiver) {
 }
 
 function sendSession(channel, value) {
-    if (channel.readyState !== 'open' || channel.bufferedAmount > 256) return;
+    if (channel.readyState !== 'open' || channel.bufferedAmount > 256) return false;
     try {
         channel.send(value);
+        return true;
     } catch {
         // SCTP 关闭和恢复时限负责结束会话。
+        return false;
     }
 }
 
@@ -189,7 +221,8 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
             id, peer, control, pulse, input, metrics: null, monitor: null,
             supported: false, lastProbe: 0, recovering: 0, resumeFrames: null,
             canRestart: false, restartRound: 0, nextRound: 1, tryRestartAfter: 0, remoteSDP: null,
-            remoteMedia: new MediaStream(), audioReady: false, playAudio: false, audioLogged: false, audioEnergy: 0
+            remoteMedia: new MediaStream(), audioReady: false, playAudio: false, audioLogged: false, audioEnergy: 0,
+            audioOnDemand: false, audioSequence: 0, sentAudioSequence: 0
         };
         session = receiver;
         control.onopen = () => {
@@ -206,6 +239,8 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
                 receiver.lastProbe = performance.now();
             } else if (signalRestart && /^restart-key\/[A-Za-z0-9_-]{43}$/.test(data)) {
                 RomateLink.enableRestart(id, data.slice('restart-key/'.length));
+            } else if (data.startsWith('audio/')) {
+                handleAudioMessage(receiver, data);
             }
         };
         pulse.onmessage = ({ data }) => {
@@ -216,7 +251,9 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
             }
         };
         receiver.monitor = setInterval(() => {
-            if (!receiver.supported || session !== receiver) return;
+            if (session !== receiver) return;
+            if (receiver.audioOnDemand) sendAudioRequest(receiver);
+            if (!receiver.supported) return;
             const now = performance.now();
             if (receiver.recovering && now - receiver.recovering >= 20000) {
                 RomateLink.report(id, 'recovery-expired');
@@ -262,7 +299,8 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
         await peer.setLocalDescription(await peer.createOffer());
         const offer = await localOffer(peer, iceServers.length ? 15000 : 8000);
         if (session?.id === id) {
-            RomateLink.sendOffer(id, offer.sdp);
+            const description = offer.sdp.replace(/^m=/m, 'a=x-romate-audio-control:1\r\nm=');
+            RomateLink.sendOffer(id, description);
         }
     } catch (error) {
         if (session?.id === id) {
