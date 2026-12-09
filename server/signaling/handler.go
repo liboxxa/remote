@@ -1,0 +1,249 @@
+package signaling
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"io"
+	"mime"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/liboxxa/romate/internal/rendezvous"
+)
+
+const capacity = 256
+
+type Handler struct {
+	enrollment [32]byte
+	ice        ICE
+	now        func() time.Time
+	active     chan struct{}
+	mu         sync.Mutex
+	rooms      map[string]*room
+}
+
+type room struct {
+	expires       time.Time
+	host, guest   [32]byte
+	offer, answer message
+	finished      chan struct{}
+}
+
+type message struct {
+	ready  chan struct{}
+	sealed []byte
+}
+
+func New(enrollment string, ice ICE) (*Handler, error) {
+	if !rendezvous.ValidToken(enrollment, 32) {
+		return nil, errors.New("enrollment must be a 32-byte unpadded base64url token")
+	}
+	return &Handler{enrollment: sha256.Sum256([]byte(enrollment)), ice: ice, now: time.Now,
+		rooms: make(map[string]*room), active: make(chan struct{}, 128)}, nil
+}
+
+func (h *Handler) Sweep() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.purge(h.now())
+}
+
+func (h *Handler) purge(now time.Time) {
+	for id, room := range h.rooms {
+		if !now.Before(room.expires) {
+			close(room.finished)
+			delete(h.rooms, id)
+		}
+	}
+}
+
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if r.TLS == nil || r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.RawPath != "" {
+		http.NotFound(w, r)
+		return
+	}
+	if r.URL.Path == "/healthz" && r.Method == http.MethodGet {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	path, ok := strings.CutPrefix(r.URL.Path, rendezvous.Path)
+	id, part, subresource := strings.Cut(path, "/")
+	if !ok || !rendezvous.ValidToken(id, 16) || (subresource && part != rendezvous.Offer &&
+		part != rendezvous.Answer && part != rendezvous.ICE) {
+		http.NotFound(w, r)
+		return
+	}
+
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok || !rendezvous.ValidToken(token, 32) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	supplied := sha256.Sum256([]byte(token))
+	if !subresource {
+		if r.Method != http.MethodPut {
+			w.Header().Set("Allow", http.MethodPut)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		} else if !matches(supplied, h.enrollment) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		} else {
+			h.register(w, r, id)
+		}
+		return
+	}
+
+	h.mu.Lock()
+	room := h.rooms[id]
+	active := room != nil && h.now().Before(room.expires)
+	h.mu.Unlock()
+	if !active {
+		http.NotFound(w, r)
+		return
+	}
+	host, guest := matches(supplied, room.host), matches(supplied, room.guest)
+	if !host && !guest {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if part == rendezvous.ICE {
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		name := id + "-guest"
+		if host {
+			name = id + "-host"
+		}
+		reply := h.ice.config(name, room.expires.Add(15*time.Minute))
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(reply)
+		return
+	}
+	slot, publisher := &room.offer, guest
+	if part == rendezvous.Answer {
+		slot, publisher = &room.answer, host
+	}
+	switch {
+	case r.Method == http.MethodPut && publisher:
+		h.publish(w, r, room, slot)
+	case r.Method == http.MethodGet && !publisher:
+		h.await(w, r, room, slot)
+	default:
+		http.Error(w, "operation not allowed for this role", http.StatusForbidden)
+	}
+}
+
+func (h *Handler) register(w http.ResponseWriter, r *http.Request, id string) {
+	if !contentType(r, "application/json") {
+		http.Error(w, "expected application/json", http.StatusUnsupportedMediaType)
+		return
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512))
+	decoder.DisallowUnknownFields()
+	var req rendezvous.Registration
+	if err := decoder.Decode(&req); err != nil || decoder.Decode(new(any)) != io.EOF ||
+		!rendezvous.ValidToken(req.Host, 32) || !rendezvous.ValidToken(req.Guest, 32) ||
+		req.Host == req.Guest {
+		http.Error(w, "invalid registration", http.StatusBadRequest)
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	now := h.now()
+	h.purge(now)
+	if h.rooms[id] != nil {
+		http.Error(w, "room already exists", http.StatusConflict)
+		return
+	}
+	if len(h.rooms) >= capacity {
+		http.Error(w, "signaling capacity reached", http.StatusServiceUnavailable)
+		return
+	}
+	h.rooms[id] = &room{
+		expires: now.Add(rendezvous.TTL), host: sha256.Sum256([]byte(req.Host)), guest: sha256.Sum256([]byte(req.Guest)),
+		offer: message{ready: make(chan struct{})}, answer: message{ready: make(chan struct{})}, finished: make(chan struct{}),
+	}
+	w.WriteHeader(http.StatusCreated)
+}
+
+func (h *Handler) publish(w http.ResponseWriter, r *http.Request, room *room, slot *message) {
+	if !contentType(r, rendezvous.Binary) {
+		http.Error(w, "expected binary sealed SDP", http.StatusUnsupportedMediaType)
+		return
+	}
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, rendezvous.MaxBox))
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		http.Error(w, "sealed SDP too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	if err != nil || len(data) <= 28 {
+		http.Error(w, "invalid sealed SDP", http.StatusBadRequest)
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.now().Before(room.expires) {
+		http.NotFound(w, r)
+		return
+	}
+	if slot == &room.answer && room.offer.sealed == nil {
+		http.Error(w, "offer required first", http.StatusConflict)
+		return
+	}
+	if slot.sealed == nil {
+		slot.sealed = data
+		close(slot.ready)
+	} else if !bytes.Equal(slot.sealed, data) {
+		http.Error(w, "message already written", http.StatusConflict)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) await(w http.ResponseWriter, r *http.Request, room *room, slot *message) {
+	select {
+	case h.active <- struct{}{}:
+		defer func() { <-h.active }()
+	default:
+		http.Error(w, "polling capacity reached", http.StatusServiceUnavailable)
+		return
+	}
+	wait := time.NewTimer(min(rendezvous.PollWait, room.expires.Sub(h.now())))
+	defer wait.Stop()
+	select {
+	case <-r.Context().Done():
+	case <-room.finished:
+		http.NotFound(w, r)
+	case <-wait.C:
+		if h.now().Before(room.expires) {
+			w.WriteHeader(http.StatusNoContent)
+		} else {
+			http.NotFound(w, r)
+		}
+	case <-slot.ready:
+		if !h.now().Before(room.expires) {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", rendezvous.Binary)
+		_, _ = w.Write(slot.sealed)
+	}
+}
+
+func contentType(r *http.Request, expected string) bool {
+	value, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	return err == nil && value == expected
+}
+
+func matches(a, b [32]byte) bool {
+	return subtle.ConstantTimeCompare(a[:], b[:]) == 1
+}

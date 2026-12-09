@@ -145,10 +145,13 @@ def verify_control(adb, find_node, tap, host, dimensions):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Verify LAN video using the isolated Romate emulator")
+    parser = argparse.ArgumentParser(description="Verify Romate video using the isolated Android emulator")
     parser.add_argument("--adb", default="adb")
     parser.add_argument("--serial", default="emulator-5586")
-    parser.add_argument("--listen", required=True)
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--listen")
+    target.add_argument("--signal")
+    parser.add_argument("--signal-ca")
     parser.add_argument("--host", default="out/windows/Release/romate-lan-host.exe")
     parser.add_argument("--encoder", default="out/windows/Release/romate-nvenc-probe.exe")
     parser.add_argument("--desktop", action="store_true", help="verify the actual supervised desktop")
@@ -173,12 +176,20 @@ def main():
 
     def find_node(predicate, timeout=30):
         deadline = time.monotonic() + timeout
+        last_error = None
         while time.monotonic() < deadline:
-            for node in nodes():
+            try:
+                visible_nodes = nodes()
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ET.ParseError) as error:
+                last_error = error
+                visible_nodes = ()
+            else:
+                last_error = None
+            for node in visible_nodes:
                 if predicate(node.attrib):
                     return node.attrib
             time.sleep(0.3)
-        raise RuntimeError("expected Romate screen state did not appear")
+        raise RuntimeError("expected Romate screen state did not appear") from last_error
 
     def tap(node):
         x1, y1, x2, y2 = map(int, re.findall(r"\d+", node["bounds"]))
@@ -193,7 +204,13 @@ def main():
         adb("shell", "input", "keyevent", "KEYCODE_BACK")
         tap(find_node(lambda n: n.get("text") == "连接" and n.get("enabled") == "true", 12))
 
-    command = [args.host, "-listen", args.listen, "-encoder", args.encoder]
+    command = [args.host, "-encoder", args.encoder]
+    if args.signal:
+        command += ["-signal", args.signal]
+        if args.signal_ca:
+            command += ["-signal-ca", args.signal_ca]
+    else:
+        command += ["-listen", args.listen]
     if not args.desktop:
         command.append("-test-pattern")
     if args.desktop:
@@ -227,13 +244,14 @@ def main():
             host.stdin.flush()
 
         try:
-            invitation = host_line(lambda line: line.startswith("romate1 "))
-            wrong_pin = invitation[:-1] + ("0" if invitation[-1] != "0" else "1")
-            paste(wrong_pin)
-            failure = find_node(lambda n: n.get("text", "").startswith("连接失败"), 20)
-            if not any(term in failure["text"].lower() for term in ("fingerprint", "certificate", "证书")):
-                raise RuntimeError("a mismatched certificate pin did not cause a TLS error")
-            print("Android rejected the incorrect TLS certificate pin.", flush=True)
+            invitation = host_line(lambda line: line.startswith(("romate1 ", "romate2 ")))
+            if not invitation.endswith(" -"):
+                wrong_pin = invitation[:-1] + ("0" if invitation[-1] != "0" else "1")
+                paste(wrong_pin)
+                failure = find_node(lambda n: n.get("text", "").startswith("连接失败"), 20)
+                if not any(term in failure["text"].lower() for term in ("fingerprint", "certificate", "证书")):
+                    raise RuntimeError("a mismatched certificate pin did not cause a TLS error")
+                print("Android rejected the incorrect TLS certificate pin.", flush=True)
 
             paste(invitation)
             awaiting = find_node(lambda n: n.get("text", "").startswith("等待主机确认"), 15)
@@ -252,7 +270,7 @@ def main():
             if args.control:
                 verify_control(adb, find_node, tap, host, (int(stats[1]), int(stats[2])))
                 return
-            if find_node(lambda n: "已解码" in n.get("text", ""))["text"].startswith("键鼠已授权"):
+            if video["text"].startswith("键鼠已授权"):
                 raise RuntimeError("view-only approval enabled the Android input controls")
             tap(find_node(lambda n: n.get("text") == "断开" and n.get("enabled") == "true"))
             find_node(lambda n: n.get("text") == "已断开。", 12)

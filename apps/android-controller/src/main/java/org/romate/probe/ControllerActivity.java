@@ -52,7 +52,7 @@ public final class ControllerActivity extends Activity {
     private Button connect;
     private Button disconnect;
     private WebView receiver;
-    private LanOffer current;
+    private SessionOffer current;
     private int generation;
     private boolean submitted;
     private boolean ready;
@@ -82,7 +82,7 @@ public final class ControllerActivity extends Activity {
         var name = appearance.label("Romate", 25, SessionAppearance.INK, true);
         name.setAccessibilityHeading(true);
         header.addView(name, new LinearLayout.LayoutParams(0, appearance.dp(44), 1));
-        mode = appearance.label("局域网", 12, SessionAppearance.CYAN, true);
+        mode = appearance.label("远程桌面", 12, SessionAppearance.CYAN, true);
         mode.setGravity(Gravity.CENTER);
         mode.setPadding(appearance.dp(12), appearance.dp(5), appearance.dp(12), appearance.dp(5));
         mode.setBackground(appearance.shape(0x66204860, 0x7769b8ce, 14));
@@ -119,7 +119,7 @@ public final class ControllerActivity extends Activity {
         invitation.setOnFocusChangeListener((view, focused) -> view.setBackground(
                 appearance.shape(0xc00a1827, focused ? SessionAppearance.CYAN : 0x886487a5, 12)));
         invitation.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        invitation.setFilters(new InputFilter[] { new InputFilter.LengthFilter(220) });
+        invitation.setFilters(new InputFilter[] { new InputFilter.LengthFilter(512) });
         invitation.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         invitation.setSaveEnabled(false);
         addSpaced(card, invitation, appearance.dp(6), appearance.dp(48));
@@ -197,7 +197,7 @@ public final class ControllerActivity extends Activity {
 
     private void connect() {
         try {
-            current = new LanOffer(invitation.getText().toString());
+            current = SessionOffer.from(invitation.getText().toString());
         } catch (IllegalArgumentException invalid) {
             footer.setVisibility(View.VISIBLE);
             status.setText(invalid.getMessage());
@@ -210,16 +210,32 @@ public final class ControllerActivity extends Activity {
         disconnect.setVisibility(View.VISIBLE);
         mode.setText("连接中");
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        status.setText("正在准备局域网连接…");
+        status.setText("正在准备连接…");
         int id = ++generation;
-        receiver.evaluateJavascript("window.connectReceiver(" + id + ")", null);
+        SessionOffer offered = current;
+        offerWorker.execute(() -> {
+            try {
+                String ice = offered.iceServers().toString();
+                runOnUiThread(() -> {
+                    if (id == generation && current == offered) {
+                        receiver.evaluateJavascript("window.connectReceiver(" + id + "," + ice + ")", null);
+                    }
+                });
+            } catch (Exception failure) {
+                runOnUiThread(() -> {
+                    if (id == generation && current == offered) {
+                        stop("连接失败 · " + failure.getMessage());
+                    }
+                });
+            }
+        });
     }
 
     private void stop(String reason) {
         ++generation;
         controlGranted = false;
         if (current != null) {
-            LanOffer stopped = current;
+            SessionOffer stopped = current;
             stopped.cancel(cancellations);
             current = null;
         }
@@ -227,7 +243,7 @@ public final class ControllerActivity extends Activity {
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         connect.setEnabled(ready);
         disconnect.setVisibility(View.GONE);
-        mode.setText("局域网");
+        mode.setText("远程桌面");
         receiver.setVisibility(View.INVISIBLE);
         landing.setVisibility(View.VISIBLE);
         footer.setVisibility(View.VISIBLE);
@@ -296,10 +312,10 @@ public final class ControllerActivity extends Activity {
                     return;
                 }
                 submitted = true;
-                LanOffer offered = current;
+                SessionOffer offered = current;
                 offerWorker.execute(() -> {
                     try {
-                        String confirmation = LanOffer.confirmation(sdp);
+                        String confirmation = SessionOffer.confirmation(sdp);
                         update(id, "等待主机确认 · 核对码 " + confirmation);
                         String answer = offered.exchange(sdp);
                         runOnUiThread(() -> {

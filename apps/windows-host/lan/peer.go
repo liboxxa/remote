@@ -27,6 +27,10 @@ func newLANPeer(ip net.IP) (*webrtc.PeerConnection, error) {
 	settings.SetSCTPMaxMessageSize(1024)
 	settings.SetICETimeouts(5*time.Second, 5*time.Second, 2*time.Second)
 
+	return newVideoPeer(settings, webrtc.Configuration{})
+}
+
+func newVideoPeer(settings webrtc.SettingEngine, config webrtc.Configuration) (*webrtc.PeerConnection, error) {
 	codecs := &webrtc.MediaEngine{}
 	if err := codecs.RegisterCodec(webrtc.RTPCodecParameters{
 		RTPCodecCapability: h264Codec,
@@ -35,7 +39,7 @@ func newLANPeer(ip net.IP) (*webrtc.PeerConnection, error) {
 		return nil, err
 	}
 	api := webrtc.NewAPI(webrtc.WithSettingEngine(settings), webrtc.WithMediaEngine(codecs))
-	return api.NewPeerConnection(webrtc.Configuration{})
+	return api.NewPeerConnection(config)
 }
 
 func answerPeer(ctx context.Context, peer *webrtc.PeerConnection, offerSDP string) (string, error) {
@@ -52,7 +56,7 @@ func answerPeer(ctx context.Context, peer *webrtc.PeerConnection, offerSDP strin
 	if err := peer.SetLocalDescription(answer); err != nil {
 		return "", err
 	}
-	timeout, cancel := context.WithTimeout(ctx, 5*time.Second)
+	timeout, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	select {
 	case <-timeout.Done():
@@ -64,4 +68,19 @@ func answerPeer(ctx context.Context, peer *webrtc.PeerConnection, offerSDP strin
 		return "", errors.New("ICE contained no local description")
 	}
 	return local.SDP, nil
+}
+
+func newConfiguredWANPeer(iceServers []webrtc.ICEServer) (*webrtc.PeerConnection, error) {
+	settings := webrtc.SettingEngine{}
+	settings.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4, webrtc.NetworkTypeUDP6})
+	settings.SetIPFilter(func(candidate net.IP) bool {
+		return candidate.IsGlobalUnicast()
+	})
+	settings.SetRemoteIPFilter(func(candidate net.IP) bool {
+		return candidate.IsGlobalUnicast()
+	})
+	settings.SetRelayAcceptanceMinWait(1500 * time.Millisecond)
+	settings.SetSCTPMaxMessageSize(1024)
+	settings.SetICETimeouts(5*time.Second, 8*time.Second, 2*time.Second)
+	return newVideoPeer(settings, webrtc.Configuration{ICEServers: iceServers})
 }

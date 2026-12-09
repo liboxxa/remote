@@ -17,3 +17,7 @@ Windows 主机明确展示连接请求，手动批准、Pion 连接及可靠数�
 启动主机时通过 `-enable-control` 开放审批选项，仍需操作者在本机输入 `control <核对码>`。原有 `allow <核对码>` 只允许观看。Windows 在接受输入前确认非管理员交互进程、WinSta0 的 Default 桌面，并显示可关闭的状态窗口。每个输入批次确认桌面仍在正常状态。Win32 SendInput 保留系统 UIPI 权限检查。关闭状态窗口、停止会话或离开正常输入桌面会触发清理。
 
 可靠通道只接受受限键码、按键状态、三种鼠标按键、滚轮、有限长度 Unicode 文字和清理命令。移动通道按独立序号丢弃陈旧数据，不能驱动按键。输入速率有上限，僵持释放在权限可用时短暂重试并记录失败。主机只跟踪本会话成功注入的按下状态。实体键鼠同时介入时共享 Windows 输入状态。 [Microsoft SendInput](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-sendinput)
+
+## 跨网邀请
+
+Windows 通过可信渠道把高熵邀请交给预期的访客，Android 同时核对信令服务的 TLS 身份。凭借仅端点持有的邀请种子验证 SDP 及其中的 DTLS 指纹，信令服务保管角色凭证的哈希和加密内容。Windows 先验证提议，再展示本地授权及核对码。TURN 传输受 WebRTC 的 DTLS/SRTP 保护。邀请一旦泄露，取得它的人可发起待批准的访客请求。邀请应在三分钟内使用，避免写入共享日志。 [会合 API](API.md) · [RFC 8827](https://www.rfc-editor.org/rfc/rfc8827.html)

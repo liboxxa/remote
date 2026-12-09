@@ -29,3 +29,9 @@
 ### 控制与断线释放
 
 对隔离 `RomateLanApi35` 模拟器，执行 `scripts/Test-LanEmulator.py --desktop` 和 `--desktop --control`。分别验证 `allow` 与 `control` 的差异。控制测试启动专用 Windows 窗口，验证状态窗口可见、模拟器点击与预期文字抵达，再在鼠标仍按下时强制终止 Android 进程，确认宿主收到鼠标抬起并退出。Go Pion 测试验证可靠键盘释放、错误权限拒绝及陈旧移动包丢弃。
+
+## Phase 2 跨网信令与中继
+
+- 在隔离模拟器上执行 [跨网邀请测试](BUILD_GUIDE.md#在模拟器验证跨网邀请)，核对证书指纹检查、核对码、授权后的 H.264 解码和主动断开。
+- 在仓库根目录运行 `go test -count=1 ./internal/rendezvous ./server/signaling`，验证密文篡改、越权、重放和到期。TURN 用例使用信令生成的两种角色凭证、强制两个 Pion 端仅选中继并核对实际数据回传。
+- 部署测试信令和 Coturn 后，将 Windows 与 Android 分别接入独立网络，记录连接所选候选类型、网络协议、首帧时间和 TCP/TLS 兜底行为。

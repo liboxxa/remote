@@ -1,0 +1,95 @@
+package rendezvous
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"time"
+)
+
+type Client struct {
+	Origin string
+	HTTP   *http.Client
+}
+
+func (c Client) Register(ctx context.Context, id, enrollment string, credentials Registration) error {
+	encoded, err := json.Marshal(credentials)
+	if err != nil {
+		return err
+	}
+	_, _, err = c.request(ctx, http.MethodPut, id, "", enrollment, "application/json", encoded, http.StatusCreated)
+	return err
+}
+
+func (c Client) Candidates(ctx context.Context, id, token string) (Configuration, error) {
+	data, _, err := c.request(ctx, http.MethodGet, id, ICE, token, "", nil, http.StatusOK)
+	if err != nil {
+		return Configuration{}, err
+	}
+	var config Configuration
+	err = json.Unmarshal(data, &config)
+	return config, err
+}
+
+func (c Client) Publish(ctx context.Context, id, direction, token string, box []byte) error {
+	_, _, err := c.request(ctx, http.MethodPut, id, direction, token, Binary, box, http.StatusNoContent)
+	return err
+}
+
+func (c Client) Await(ctx context.Context, id, direction, token string) ([]byte, error) {
+	for {
+		body, status, err := c.request(ctx, http.MethodGet, id, direction, token, "", nil,
+			http.StatusOK, http.StatusNoContent)
+		if err != nil {
+			return nil, err
+		}
+		if status == http.StatusOK {
+			return body, nil
+		}
+		timer := time.NewTimer(250 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+func (c Client) request(ctx context.Context, method, id, suffix, token, content string, body []byte,
+	accepted ...int) ([]byte, int, error) {
+	target := c.Origin + Path + id
+	if suffix != "" {
+		target += "/" + suffix
+	}
+	request, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(body))
+	if err != nil {
+		return nil, 0, err
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	if content != "" {
+		request.Header.Set("Content-Type", content)
+	}
+	// 复制客户端配置，确保用例或部署方的默认行为不会转发凭据。
+	client := *c.HTTP
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	response, err := client.Do(request)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer response.Body.Close()
+	for _, expected := range accepted {
+		if response.StatusCode == expected {
+			data, err := io.ReadAll(io.LimitReader(response.Body, MaxBox+1))
+			if len(data) > MaxBox {
+				return nil, response.StatusCode, errors.New("signaling response exceeds maximum size")
+			}
+			return data, response.StatusCode, err
+		}
+	}
+	return nil, response.StatusCode, fmt.Errorf("signaling %s %s returned HTTP %d", method, suffix, response.StatusCode)
+}

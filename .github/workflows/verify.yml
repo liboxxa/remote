@@ -32,21 +32,46 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.3'
-          cache-dependency-path: apps/windows-host/lan/go.sum
-      - name: Verify LAN authorization and WebRTC transport
-        working-directory: apps/windows-host/lan
+          cache-dependency-path: go.sum
+      - name: Verify host authorization, signaling and WebRTC transport
         run: |
           go mod verify
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go test -count=1 ./...
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go build -trimpath -o ../../../out/windows/Release/romate-lan-host.exe .
+          go build -trimpath -o out/windows/Release/romate-lan-host.exe ./apps/windows-host/lan
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go build -trimpath -o out/windows/Release/romate-signaling.exe ./cmd/romate-signaling
       - uses: actions/upload-artifact@v4
         with:
           name: romate-windows-lan
           path: |
             out/windows/Release/romate-lan-host.exe
             out/windows/Release/romate-nvenc-probe.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: romate-signaling-windows
+          path: out/windows/Release/romate-signaling.exe
+          if-no-files-found: error
+
+  signaling-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache-dependency-path: go.sum
+      - name: Verify signaling and build Linux service
+        run: |
+          go mod verify
+          go test -race -count=1 ./server/signaling ./internal/rendezvous
+          CGO_ENABLED=0 go build -trimpath -o out/romate-signaling ./cmd/romate-signaling
+      - uses: actions/upload-artifact@v4
+        with:
+          name: romate-signaling-linux
+          path: out/romate-signaling
           if-no-files-found: error
 
   android:

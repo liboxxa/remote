@@ -24,6 +24,11 @@ func prepareSession(request, lifetime context.Context, stop context.CancelFunc, 
 	if err != nil {
 		return "", nil, err
 	}
+	return prepareSessionWithPeer(request, lifetime, stop, peer, source, offerSDP, factory)
+}
+
+func prepareSessionWithPeer(request, lifetime context.Context, stop context.CancelFunc, peer *webrtc.PeerConnection,
+	source videoSource, offerSDP string, factory inputFactory) (string, <-chan struct{}, error) {
 	negotiated := false
 	defer func() {
 		if !negotiated {

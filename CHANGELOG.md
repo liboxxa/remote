@@ -1,5 +1,10 @@
 # 变更记录
 
+## 未发布 · Phase 2
+
+- 添加短期跨网邀请、端点加密的 SDP 和独立 HTTPS 信令。
+- 允许配置信令下发 STUN 和短期 TURN 凭证，延续主机逐次批准。
+
 ## 未发布 · Phase 1
 
 - 接入 Windows DXGI/NVENC 到 Android 的局域网 H.264 实时播放。

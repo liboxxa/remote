@@ -1,5 +1,28 @@
 # 部署设计
 
-Phase 2 计划提供 Go 信令、PostgreSQL、独立 Coturn 和 HTTPS 接入的 Compose 配置。生产环境要求域名、TLS、持久化卷、健康检查、TURN 短期凭证、出网控制、会话限额及可观测性。配置和密钥通过部署环境注入。启用云资源或修改关键生产配置前取得授权。
+## HTTPS 信令服务
+
+可独立运行的 Go 服务在内存中保存短期会合。部署时使用域名和受系统信任的完整 TLS 证书链。TLS 在信令服务终止，也可经 TCP 代理转发。主机和信令服务各自从环境读取同一个 `ROMATE_ENROLLMENT_TOKEN`，对应 32 个随机字节的无填充 Base64url。邀请分发给 Android，注册令牌只分发给受信任的 Windows 主机。
+
+```sh
+CGO_ENABLED=0 go build -trimpath -o out/romate-signaling ./cmd/romate-signaling
+./out/romate-signaling -listen 0.0.0.0:8443 -cert /etc/romate/tls/fullchain.pem -key /etc/romate/tls/privkey.pem
+```
+
+运行命令前由服务管理器注入注册令牌。由非特权账户运行，用 TLS 探测 `GET /healthz` 并期待 `204`。受信任证书工作时，Windows 主机用 `-signal https://signal.example.com:8443`。实验室自签证书操作见 [构建指南](BUILD_GUIDE.md#在模拟器验证跨网邀请)。
+
+## STUN 和 TURN
+
+`ROMATE_STUN_URLS` 和 `ROMATE_TURN_URLS` 支持空格分隔的地址列表，总数最多八个。启用 TURN 时，`ROMATE_TURN_SECRET` 需包含另一组 32 个随机字节的无填充 Base64url，并与 Coturn 的 `static-auth-secret` 一致。信令签发的角色凭证在邀请到期后十五分钟到期。
+
+```sh
+export ROMATE_STUN_URLS='stun:turn.example.com:3478'
+export ROMATE_TURN_URLS='turn:turn.example.com:3478?transport=udp turns:turn.example.com:5349?transport=tcp'
+turnserver -c /etc/turnserver.conf
+```
+
+示例命令中的 ICE 地址由信令进程读取，Coturn 自身读取其配置文件。以 [Coturn 配置示例](../infra/coturn/turnserver.conf.example) 为起点，替换域名、证书路径和密钥，按部署环境配置公网地址及出网限制。示例使用 3478/UDP、5349/TCP 和 49160–49359/UDP，分别用于 STUN 或 TURN、TLS TURN、媒体中继。限额按实际带宽预算调整。 [Coturn 配置参考](https://github.com/coturn/coturn/blob/master/examples/etc/turnserver.conf)
+
+当前服务适合单实例测试。持久设备账户、自动证书续期、集中审计、连续监控及公开部署验收仍待完成。启用云资源或修改生产配置前取得授权。
 
 部署现状见 [进度](PROGRESS.md)。

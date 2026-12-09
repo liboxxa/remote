@@ -53,16 +53,38 @@ node benchmarks/webrtc/serve.mjs
 
 ## 局域网观看与键鼠
 
-需要已构建的 `romate-nvenc-probe.exe` 和 Go 1.27.3。Go 模块位于 `apps/windows-host/lan`。
+需要已构建的 `romate-nvenc-probe.exe` 和 Go 1.27.3。以下命令在仓库根目录运行。
 
 ```powershell
-Push-Location apps/windows-host/lan
 go test ./...
-go build -trimpath -o ../../../out/windows/Release/romate-lan-host.exe .
-Pop-Location
+go build -trimpath -o out/windows/Release/romate-lan-host.exe ./apps/windows-host/lan
 ./out/windows/Release/romate-lan-host.exe -listen 192.168.1.30:8443 -encoder ./out/windows/Release/romate-nvenc-probe.exe
 ```
 
 将示例地址替换为主机的局域网 IPv4。通过可信渠道把终端里的完整邀请交给 Android，在 APK 首屏粘贴并连接。核对双方屏幕上的八位码，在 Windows 终端输入 `allow <核对码>`。Android 状态栏会显示视频尺寸和已解码帧数。任一端可断开，Windows 也可输入 `stop`。若需键鼠控制，在启动行追加 `-enable-control`，再在 Windows 输入 `control <核对码>`。Android 显示「键鼠控制」后，可直接点按画面，或打开工具条上的「键盘」。Windows 的控制状态窗口可立即关闭连接。若重打包后出现防火墙询问，参照 [网络访问排障](TROUBLESHOOTING.md#windows-重打包后出现网络访问提示)。安装 APK 后，可从「本地解码测试」进入离线 MP4 诊断。默认仅选择硬件解码器，可勾选软件回退来验证兼容性。
 
 无真机时，可创建 Android API 35 的 `RomateLanApi35` 测试模拟器，安装调试 APK，再从工作区运行 `python scripts/Test-LanEmulator.py --listen <Windows IPv4:端口> --desktop`。脚本只操作指定测试 AVD，使用测试驱动批准连接，输出验证结果。追加 `--control` 验证鼠标、文字输入和断线释放。该模式会打开一个专用 Windows 测试窗口。省略 `--desktop` 时使用生成图案。
+
+## 在模拟器验证跨网邀请
+
+替换示例 IP 为模拟器能访问的 Windows 局域网 IPv4。生成独立的一天期实验室证书，并在启动信令和主机的两个 PowerShell 会话中注入相同的 `ROMATE_ENROLLMENT_TOKEN`。重复测试时为实验室证书指定新目录。
+
+```powershell
+go build -trimpath -o out/windows/Release/romate-signaling.exe ./cmd/romate-signaling
+./scripts/New-SignalingTestCertificate.ps1 -Address 192.168.1.30
+./out/windows/Release/romate-signaling.exe -listen 192.168.1.30:8443 -cert out/signaling-test/server.pem -key out/signaling-test/server-key.pem
+```
+
+在另一个终端运行自动验证。Android 依次尝试错误指纹与正确邀请。主机校验访客提交的加密提议后显示核对码，测试驱动代为批准。
+
+```powershell
+python scripts/Test-LanEmulator.py --signal https://192.168.1.30:8443 --signal-ca out/signaling-test/server.pem --desktop
+```
+
+手动验证时运行 Windows 主机程序并生成邀请。
+
+```powershell
+./out/windows/Release/romate-lan-host.exe -signal https://192.168.1.30:8443 -signal-ca out/signaling-test/server.pem -encoder ./out/windows/Release/romate-nvenc-probe.exe
+```
+
+粘贴终端输出的 `romate2` 邀请，并按局域网流程批准观看或启用并批准控制。运行信令服务的窗口可用 Ctrl+C 结束。

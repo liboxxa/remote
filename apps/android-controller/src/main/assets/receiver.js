@@ -35,7 +35,7 @@ function localOffer(peer, deadlineMs) {
         }
         const timer = setTimeout(() => {
             cleanup();
-            reject(new Error('局域网候选地址收集超时'));
+            reject(new Error('网络候选地址收集超时'));
         }, deadlineMs);
         peer.addEventListener('icegatheringstatechange', gathered);
         gathered();
@@ -60,10 +60,10 @@ async function reportStats(receiver) {
     }
 }
 
-window.connectReceiver = async function (id) {
+window.connectReceiver = async function (id, iceServers = []) {
     window.stopReceiver();
     try {
-        const peer = new RTCPeerConnection({ iceServers: [] });
+        const peer = new RTCPeerConnection({ iceServers });
         const control = peer.createDataChannel('romate-session/1');
         const input = openDesktopInput(peer, () => RomateLink.report(id, 'control'),
             () => RomateLink.report(id, 'ended'));
@@ -95,7 +95,7 @@ window.connectReceiver = async function (id) {
             }
         };
         await peer.setLocalDescription(await peer.createOffer());
-        const offer = await localOffer(peer, 8000);
+        const offer = await localOffer(peer, iceServers.length ? 15000 : 8000);
         if (session?.id === id) {
             RomateLink.sendOffer(id, offer.sdp);
         }

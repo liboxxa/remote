@@ -1,6 +1,6 @@
 # Romate
 
-Romate 面向 Android 手机和平板控制 Windows 10/11，目标是高清、低延迟、稳定的局域网和公网远程桌面。当前已实现经 Windows 主机确认的 Android 局域网观看和键鼠控制。
+Romate 面向 Android 手机和平板控制 Windows 10/11，目标是高清、低延迟、稳定的局域网和公网远程桌面。当前支持经 Windows 主机确认的局域网观看和键鼠控制，跨网邀请、ICE 和 TURN 已进入集成验证。
 
 - [进度](docs/PROGRESS.md) · [任务](docs/TASKS.md) · [交接](docs/HANDOFF.md) · [路线](docs/ROADMAP.md)
 - [背景](docs/PROJECT_BACKGROUND.md) · [需求](docs/REQUIREMENTS.md) · [架构](docs/ARCHITECTURE.md) · [技术选型](docs/TECH_STACK.md)
@@ -12,6 +12,7 @@ Romate 面向 Android 手机和平板控制 Windows 10/11，目标是高清、�
 ## 快速启动
 
 - 局域网连接：构建 Windows Pion 主机和 Android APK，粘贴一次性邀请并在 Windows 分别批准观看或键鼠控制。
+- 跨网邀请：启动 [HTTPS 信令](docs/DEPLOYMENT.md)，使用同一个 Android 连接页打开主机生成的短期邀请。
 - Windows 采集诊断：编译并运行 DXGI 探针，生成 H.264 验证片段。
 - Android 本地解码诊断：在 Android 11+ 真机或模拟器播放验证片段，观察解码器和输出帧数。
 - WebRTC：运行本地验证页面，观察实际编解码器、连接路径和数据通道回显。
