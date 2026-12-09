@@ -21,7 +21,7 @@ import (
 
 const declinedAnswer = "ROMATE2:DECLINED"
 
-func runWAN(parent context.Context, endpoint, ca string, source videoSource, pattern, enableControl bool,
+func runWAN(parent context.Context, endpoint, ca string, source videoSource, pattern, enableControl, directory bool,
 	device *hostDevice, commands <-chan string) error {
 	origin, err := rendezvous.Origin(endpoint)
 	if err != nil {
@@ -37,19 +37,41 @@ func runWAN(parent context.Context, endpoint, ca string, source videoSource, pat
 	} else if !rendezvous.ValidToken(enrollment, 32) {
 		return errors.New("ROMATE_ENROLLMENT_TOKEN must contain the signaling service enrollment token")
 	}
+	if directory && (deviceToken == "" || device.mode != rendezvous.DirectoryMode) {
+		return errors.New("-directory requires a registered host credential and an existing device identity in bound mode")
+	}
 	httpClient, pin, err := signalingClient(ca)
 	if err != nil {
 		return err
 	}
 	defer httpClient.CloseIdleConnections()
 	client := rendezvous.Client{Origin: origin, HTTP: httpClient}
-
-	lifetime, stop := context.WithCancel(parent)
-	defer stop()
+	if directory {
+		return runDirectory(parent, client, deviceToken, device, source, pattern, enableControl, commands)
+	}
+	if deviceToken != "" {
+		lease, err := rendezvous.RandomToken(16)
+		if err != nil {
+			return err
+		}
+		release, err := maintainPresence(parent, client, deviceToken, lease, "")
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
 	invitation, err := rendezvous.NewInvitation()
 	if err != nil {
 		return err
 	}
+	return runWANRoom(parent, client, enrollment, pin, invitation, "", device, source, pattern, enableControl, commands, nil)
+}
+
+func runWANRoom(parent context.Context, client rendezvous.Client, enrollment, pin string,
+	invitation rendezvous.Invitation, expectedController string, device *hostDevice, source videoSource,
+	pattern, enableControl bool, commands <-chan string, ready func(context.Context) error) error {
+	lifetime, stop := context.WithCancel(parent)
+	defer stop()
 	host, err := rendezvous.RandomToken(32)
 	if err != nil {
 		return err
@@ -68,23 +90,27 @@ func runWAN(parent context.Context, endpoint, ca string, source videoSource, pat
 	if err != nil {
 		return err
 	}
-	if deviceToken != "" {
-		release, err := maintainPresence(lifetime, client, deviceToken)
-		if err != nil {
+	if ready != nil {
+		if err := ready(exchange); err != nil {
 			return err
 		}
-		defer release()
+	} else {
+		announce(pattern)
+		fmt.Println("Copy this one-use signaling invitation directly to the controller. Expires in three minutes.")
+		code := invitation.Code(client.Origin, pin)
+		if device != nil {
+			code = "romate3" + strings.TrimPrefix(code, "romate2") + " " + device.id + " " + device.mode
+		}
+		fmt.Println(code)
 	}
 
-	announce(pattern)
-	fmt.Println("Copy this one-use signaling invitation directly to the controller. Expires in three minutes.")
-	code := invitation.Code(origin, pin)
-	if device != nil {
-		code = "romate3" + strings.TrimPrefix(code, "romate2") + " " + device.id + " " + device.mode
+	wait := exchange
+	if expectedController != "" {
+		var endWait context.CancelFunc
+		wait, endWait = context.WithTimeout(exchange, 60*time.Second)
+		defer endWait()
 	}
-	fmt.Println(code)
-
-	box, err := client.Await(exchange, invitation.ID, rendezvous.Offer, host)
+	box, err := client.Await(wait, invitation.ID, rendezvous.Offer, host)
 	if err != nil {
 		return err
 	}
@@ -100,6 +126,9 @@ func runWAN(parent context.Context, endpoint, ca string, source videoSource, pat
 			device.mode, invitation.ID, device.id)
 		if err != nil {
 			return err
+		}
+		if expectedController != "" && controllerID != expectedController {
+			return publishDecline(exchange, client, invitation, host)
 		}
 		known, err := device.knows(controllerID)
 		if err != nil {
@@ -167,12 +196,8 @@ func runWAN(parent context.Context, endpoint, ca string, source videoSource, pat
 	return nil
 }
 
-func maintainPresence(parent context.Context, client rendezvous.Client, token string) (func(), error) {
-	lease, err := rendezvous.RandomToken(16)
-	if err != nil {
-		return nil, err
-	}
-	if err := client.Presence(parent, token, lease, true); err != nil {
+func maintainPresence(parent context.Context, client rendezvous.Client, token, lease, proof string) (func(), error) {
+	if err := client.Presence(parent, token, lease, proof, true); err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(parent)
@@ -187,7 +212,7 @@ func maintainPresence(parent context.Context, client rendezvous.Client, token st
 				return
 			case <-tick.C:
 				probe, stop := context.WithTimeout(ctx, 5*time.Second)
-				err := client.Presence(probe, token, lease, true)
+				err := client.Presence(probe, token, lease, proof, true)
 				stop()
 				if err != nil && ctx.Err() == nil {
 					log.Printf("Device presence update failed: %v", err)
@@ -200,7 +225,7 @@ func maintainPresence(parent context.Context, client rendezvous.Client, token st
 		<-done
 		offline, stop := context.WithTimeout(context.Background(), 2*time.Second)
 		defer stop()
-		_ = client.Presence(offline, token, lease, false)
+		_ = client.Presence(offline, token, lease, "", false)
 	}, nil
 }
 

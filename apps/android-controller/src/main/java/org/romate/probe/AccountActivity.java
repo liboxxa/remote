@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.Intent;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -149,6 +150,8 @@ public final class AccountActivity extends Activity {
             if (device == null) continue;
             String name = device.optString("name", "Windows");
             String id = device.optString("id");
+            String lease = device.optString("lease");
+            String proof = device.optString("proof");
             var row = new LinearLayout(this);
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setPadding(appearance.dp(12), 0, 0, 0);
@@ -166,6 +169,9 @@ public final class AccountActivity extends Activity {
             });
             row.addView(remove, new LinearLayout.LayoutParams(-2, -1));
             add(row);
+            if (online && !lease.isEmpty() && !proof.isEmpty()) {
+                button("连接 " + name, true, () -> requestConnection(id, lease, proof));
+            }
         }
         button("添加 Windows", true, this::addDevice);
         button("刷新", false, this::refresh);
@@ -176,6 +182,14 @@ public final class AccountActivity extends Activity {
             account = null;
             showLogin();
         }, true));
+    }
+
+    private void requestConnection(String id, String lease, String proof) {
+        status.setText("正在请求 Windows…");
+        var preferences = getSharedPreferences("bound-windows-v1", MODE_PRIVATE);
+        work(() -> account.connectDevice(id, lease, proof, preferences), invitation ->
+                startActivity(new Intent(this, DirectorySessionActivity.class)
+                        .putExtra(DirectorySessionActivity.INVITATION, invitation)), true);
     }
 
     private void confirmRemoval(String id, String name) {

@@ -27,6 +27,10 @@ func (d *Directory) serve(w http.ResponseWriter, r *http.Request, removeRooms fu
 		d.setPresence(w, r, token, lease)
 		return
 	}
+	if path, ok := strings.CutPrefix(r.URL.Path, rendezvous.HostConnectionPath); ok {
+		d.hostConnections(w, r, token, path)
+		return
+	}
 	user := d.operator(token)
 	if user == "" {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -44,9 +48,14 @@ func (d *Directory) serve(w http.ResponseWriter, r *http.Request, removeRooms fu
 	case "/v1/devices":
 		d.devices(w, r, user)
 	default:
-		id, ok := strings.CutPrefix(r.URL.Path, "/v1/devices/")
+		path, ok := strings.CutPrefix(r.URL.Path, "/v1/devices/")
+		id, tail, nested := strings.Cut(path, "/")
 		if !ok || !rendezvous.ValidToken(id, 16) {
 			http.NotFound(w, r)
+			return
+		}
+		if nested {
+			d.operatorConnections(w, r, sha256.Sum256([]byte(token)), user, id, tail)
 			return
 		}
 		if !method(w, r, http.MethodDelete) {
@@ -176,13 +185,37 @@ func (d *Directory) setPresence(w http.ResponseWriter, r *http.Request, token, l
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	d.mu.Lock()
-	if r.Method == http.MethodPut {
-		d.online[id] = presence{lease, d.now().Add(presenceTTL)}
-	} else if d.online[id].lease == lease {
-		delete(d.online, id)
+	var publication rendezvous.DirectoryPublication
+	if r.Method == http.MethodPut && r.ContentLength != 0 {
+		if !decodeJSON(w, r, &publication, 2048) {
+			return
+		}
+		if len(publication.Proof) == 0 || len(publication.Proof) > rendezvous.MaxDirectoryProof {
+			http.Error(w, "invalid directory publication", http.StatusBadRequest)
+			return
+		}
 	}
-	d.mu.Unlock()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	old := d.online[id]
+	if r.Method == http.MethodPut {
+		if !d.hasDevice(id) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if old.lease != lease || !d.now().Before(old.expires) {
+			d.removePresence(id, old)
+			old = presence{lease: lease, proof: publication.Proof, wake: make(chan struct{})}
+		}
+		if old.proof != publication.Proof {
+			http.Error(w, "immutable directory publication", http.StatusConflict)
+			return
+		}
+		old.expires = d.now().Add(presenceTTL)
+		d.online[id] = old
+	} else if old.lease == lease {
+		d.removePresence(id, old)
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

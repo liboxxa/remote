@@ -25,11 +25,16 @@ final class RendezvousCrypto {
     }
 
     private byte[] key(String label) throws GeneralSecurityException {
+        return deriveKey(seed, id.getBytes(StandardCharsets.UTF_8), "romate2/" + label);
+    }
+
+    static byte[] deriveKey(byte[] input, byte[] salt, String info) throws GeneralSecurityException {
         var mac = Mac.getInstance("HmacSHA256");
-        mac.init(new SecretKeySpec(id.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
-        byte[] prk = mac.doFinal(seed);
+        mac.init(new SecretKeySpec(salt, "HmacSHA256"));
+        byte[] prk = mac.doFinal(input);
         mac.init(new SecretKeySpec(prk, "HmacSHA256"));
-        mac.update(("romate2/" + label).getBytes(StandardCharsets.UTF_8));
+        Arrays.fill(prk, (byte) 0);
+        mac.update(info.getBytes(StandardCharsets.UTF_8));
         mac.update((byte) 1);
         return mac.doFinal();
     }

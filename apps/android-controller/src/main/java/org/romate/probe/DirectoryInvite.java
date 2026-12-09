@@ -1,0 +1,94 @@
+package org.romate.probe;
+
+import android.content.SharedPreferences;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyPairGenerator;
+import java.security.SecureRandom;
+import java.security.spec.ECGenParameterSpec;
+import java.util.Arrays;
+import java.util.Base64;
+
+import javax.crypto.Cipher;
+import javax.crypto.KeyAgreement;
+import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
+
+final class DirectoryInvite implements AutoCloseable {
+    private static final SecureRandom RANDOM = new SecureRandom();
+    private static final Base64.Encoder ENCODE = Base64.getUrlEncoder().withoutPadding();
+    private static final String MODE = "bound";
+    private static final String LABEL = "romate-directory-seed/1";
+    final String room;
+    final String proof;
+    private final String host;
+    private final byte[] seed;
+
+    private DirectoryInvite(String room, String host, byte[] seed, String proof) {
+        this.room = room;
+        this.host = host;
+        this.seed = seed;
+        this.proof = proof;
+    }
+
+    static DirectoryInvite create(String registered, String lease, String publication, SharedPreferences bindings)
+            throws Exception {
+        if (!registered.matches("[A-Za-z0-9_-]{22}") || !lease.matches("[A-Za-z0-9_-]{22}")
+                || publication.length() > 768) {
+            throw new IOException("在线设备信息无效，请刷新列表");
+        }
+        var device = DeviceProof.load();
+        String host = DeviceProof.sender(publication);
+        if (!device.id.equals(bindings.getString(host, ""))) {
+            throw new IOException("请先用一次性邀请绑定此 Windows 设备");
+        }
+        String recipient = DeviceProof.verifySigned(publication, "directory-key", MODE, lease, host, registered);
+        if (!recipient.matches("[A-Za-z0-9_-]{122}")) throw new IOException("Windows 临时密钥无效");
+        var generator = KeyPairGenerator.getInstance("EC");
+        generator.initialize(new ECGenParameterSpec("secp256r1"));
+        var ephemeral = generator.generateKeyPair();
+        var agreement = KeyAgreement.getInstance("ECDH");
+        agreement.init(ephemeral.getPrivate());
+        agreement.doPhase(DeviceProof.p256Key(Base64.getUrlDecoder().decode(recipient)), true);
+        String room = ENCODE.encodeToString(random(16));
+        byte[] digest = SessionOffer.sha256(
+                String.join("\n", LABEL, lease, room, host, device.id).getBytes(StandardCharsets.UTF_8));
+        byte[] shared = agreement.generateSecret();
+        byte[] key;
+        try {
+            key = RendezvousCrypto.deriveKey(shared, digest, LABEL);
+        } finally {
+            Arrays.fill(shared, (byte) 0);
+        }
+        var cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        byte[] nonce = random(12);
+        try {
+            cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"), new GCMParameterSpec(128, nonce));
+        } finally {
+            Arrays.fill(key, (byte) 0);
+        }
+        cipher.updateAAD(digest);
+        byte[] seed = random(32);
+        byte[] encrypted = cipher.doFinal(seed);
+        byte[] box = Arrays.copyOf(nonce, nonce.length + encrypted.length);
+        System.arraycopy(encrypted, 0, box, nonce.length, encrypted.length);
+        String envelope = ENCODE.encodeToString(ephemeral.getPublic().getEncoded()) + "\n" + ENCODE.encodeToString(box);
+        return new DirectoryInvite(room, host, seed, device.sign("directory-request", MODE, room, host, envelope));
+    }
+
+    String invitation(String origin, String pin) {
+        return String.join(" ", "romate3", origin, room, ENCODE.encodeToString(seed), pin, host, MODE);
+    }
+
+    private static byte[] random(int length) {
+        byte[] value = new byte[length];
+        RANDOM.nextBytes(value);
+        return value;
+    }
+
+    @Override
+    public void close() {
+        Arrays.fill(seed, (byte) 0);
+    }
+}

@@ -80,7 +80,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.directory != nil && (strings.HasPrefix(r.URL.Path, "/v1/accounts/") ||
 		r.URL.Path == "/v1/devices" || strings.HasPrefix(r.URL.Path, "/v1/devices/") ||
-		strings.HasPrefix(r.URL.Path, rendezvous.PresencePath)) {
+		strings.HasPrefix(r.URL.Path, rendezvous.PresencePath) ||
+		strings.HasPrefix(r.URL.Path, rendezvous.HostConnectionPath)) {
 		h.directory.serve(w, r, h.removeDeviceRooms)
 		return
 	}

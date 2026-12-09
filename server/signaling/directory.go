@@ -24,14 +24,15 @@ const (
 var usernamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{2,31}$`)
 
 type Directory struct {
-	db      *bolt.DB
-	now     func() time.Time
-	signup  [32]byte
-	workers chan struct{}
-	mu      sync.Mutex
-	logins  map[[32]byte]login
-	limits  map[string]attempts
-	online  map[string]presence
+	db       *bolt.DB
+	now      func() time.Time
+	signup   [32]byte
+	workers  chan struct{}
+	mu       sync.Mutex
+	logins   map[[32]byte]login
+	limits   map[string]attempts
+	online   map[string]presence
+	requests map[string]directoryRequest
 }
 
 type login struct {
@@ -47,6 +48,10 @@ type attempts struct {
 type presence struct {
 	lease   string
 	expires time.Time
+	proof   string
+	request string
+	used    bool
+	wake    chan struct{}
 }
 
 func OpenDirectory(path, signup string) (*Directory, error) {
@@ -58,7 +63,7 @@ func OpenDirectory(path, signup string) (*Directory, error) {
 		return nil, err
 	}
 	d := &Directory{db: db, now: time.Now, workers: make(chan struct{}, 4), logins: make(map[[32]byte]login),
-		limits: make(map[string]attempts), online: make(map[string]presence)}
+		limits: make(map[string]attempts), online: make(map[string]presence), requests: make(map[string]directoryRequest)}
 	if signup != "" {
 		d.signup = sha256.Sum256([]byte(signup))
 	}
@@ -85,7 +90,12 @@ func (d *Directory) sweep() {
 	}
 	for id, value := range d.online {
 		if !now.Before(value.expires) {
-			delete(d.online, id)
+			d.removePresence(id, value)
+		}
+	}
+	for id, value := range d.requests {
+		if !now.Before(value.expires) || !now.Before(d.logins[value.session].expires) {
+			d.discardRequest(id, value)
 		}
 	}
 }

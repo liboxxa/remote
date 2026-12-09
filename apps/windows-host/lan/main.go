@@ -26,6 +26,7 @@ func main() {
 	signaling := flag.String("signal", "", "HTTPS signaling origin for an attended cross-network session")
 	signalCA := flag.String("signal-ca", "", "trust one private signaling certificate and pin it in the invitation")
 	deviceDir := flag.String("device-dir", "", "local NTFS directory for Windows identity and controller bindings")
+	directory := flag.Bool("directory", false, "listen for connection requests from the online device list")
 	pairDevice := flag.Bool("pair-device", false, "permit binding a controller after local confirmation")
 	listDevices := flag.Bool("list-devices", false, "list trusted controller IDs without starting a session")
 	forgetDevice := flag.String("forget-device", "", "revoke a controller ID without starting a session")
@@ -50,13 +51,13 @@ func main() {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
-	if err := run(ctx, *address, *signaling, *signalCA, *encoder, *pattern, *control, device, os.Stdin); err != nil {
+	if err := run(ctx, *address, *signaling, *signalCA, *encoder, *pattern, *control, *directory, device, os.Stdin); err != nil {
 		log.Print(err)
 		os.Exit(1)
 	}
 }
 
-func run(parent context.Context, address, signaling, ca, encoder string, pattern, enableControl bool,
+func run(parent context.Context, address, signaling, ca, encoder string, pattern, enableControl, directory bool,
 	device *hostDevice, console io.Reader) error {
 	if pattern && enableControl {
 		return errors.New("keyboard and mouse require live desktop capture")
@@ -84,7 +85,10 @@ func run(parent context.Context, address, signaling, ca, encoder string, pattern
 		if address != "" {
 			return errors.New("-listen and -signal are mutually exclusive")
 		}
-		return runWAN(ctx, signaling, ca, source, pattern, enableControl, device, readConsole(ctx, stop, console))
+		return runWAN(ctx, signaling, ca, source, pattern, enableControl, directory, device, readConsole(ctx, stop, console))
+	}
+	if directory {
+		return errors.New("-directory requires -signal")
 	}
 	if ca != "" {
 		return errors.New("-signal-ca requires -signal")

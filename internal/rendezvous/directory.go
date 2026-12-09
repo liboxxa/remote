@@ -1,0 +1,106 @@
+package rendezvous
+
+import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/ecdh"
+	"crypto/ecdsa"
+	"crypto/hkdf"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"errors"
+	"strings"
+)
+
+const (
+	DirectoryMode        = "bound"
+	DirectoryKeyKind     = "directory-key"
+	DirectoryRequestKind = "directory-request"
+	HostConnectionPath   = "/v1/host/connections/"
+	MaxDirectoryProof    = 768
+)
+
+type DirectoryPublication struct {
+	Proof string `json:"proof"`
+}
+
+type DirectoryRequest struct {
+	ID    string `json:"id"`
+	Proof string `json:"proof"`
+}
+
+type DirectoryDecision struct {
+	Ready bool `json:"ready"`
+}
+
+func DirectoryPublicKey(key *ecdh.PrivateKey) (string, error) {
+	der, err := x509.MarshalPKIXPublicKey(key.PublicKey())
+	if err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(der), nil
+}
+
+func DirectorySeedContext(lease, room, host, guest string) [32]byte {
+	return sha256.Sum256([]byte(strings.Join([]string{"romate-directory-seed/1", lease, room, host, guest}, "\n")))
+}
+
+func directoryCipher(key *ecdh.PrivateKey, public string, digest [32]byte) (cipher.AEAD, error) {
+	if len(public) != 122 {
+		return nil, errors.New("invalid directory ephemeral key length")
+	}
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(public)
+	if err != nil {
+		return nil, err
+	}
+	parsed, err := x509.ParsePKIXPublicKey(raw)
+	if err != nil {
+		return nil, err
+	}
+	peer, ok := parsed.(*ecdsa.PublicKey)
+	if !ok || peer.Curve.Params().BitSize != 256 {
+		return nil, errors.New("invalid directory key type")
+	}
+	ecdhKey, err := peer.ECDH()
+	if err != nil {
+		return nil, err
+	}
+	secret, err := key.ECDH(ecdhKey)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(secret)
+	material, err := hkdf.Key(sha256.New, secret, digest[:], "romate-directory-seed/1", 32)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(material)
+	block, err := aes.NewCipher(material)
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCM(block)
+}
+
+func OpenDirectorySeed(key *ecdh.PrivateKey, envelope string, digest [32]byte) ([32]byte, error) {
+	var seed [32]byte
+	public, box, ok := strings.Cut(envelope, "\n")
+	if !ok || len(box) != 80 {
+		return seed, errors.New("invalid directory seed length")
+	}
+	encrypted, err := base64.RawURLEncoding.Strict().DecodeString(box)
+	if err != nil {
+		return seed, err
+	}
+	aead, err := directoryCipher(key, public, digest)
+	if err != nil {
+		return seed, err
+	}
+	size := aead.NonceSize()
+	raw, err := aead.Open(seed[:0], encrypted[:size], encrypted[size:], digest[:])
+	if err != nil || len(raw) != len(seed) {
+		return [32]byte{}, errors.New("could not authenticate directory seed")
+	}
+	return seed, nil
+}

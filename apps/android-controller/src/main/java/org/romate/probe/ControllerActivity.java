@@ -32,7 +32,7 @@ import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
 
-public final class ControllerActivity extends Activity {
+public class ControllerActivity extends Activity {
     private static final String ORIGIN = "https://romate.invalid";
     private static final String PAGE = ORIGIN + "/receiver.html";
     private static final Map<String, String> ASSETS = Map.of(
@@ -61,10 +61,12 @@ public final class ControllerActivity extends Activity {
     private boolean submitted;
     private boolean ready;
     private boolean controlGranted;
+    private String startupInvitation;
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        startupInvitation = takeStartupInvitation();
         if (getActionBar() != null) {
             getActionBar().hide();
         }
@@ -206,9 +208,17 @@ public final class ControllerActivity extends Activity {
         mode.setText(controlGranted ? "键鼠控制" : "仅观看");
     }
 
+    protected String takeStartupInvitation() {
+        return null;
+    }
+
     private void connect() {
+        connect(invitation.getText().toString());
+    }
+
+    private void connect(String value) {
         try {
-            current = SessionOffer.from(invitation.getText().toString(), bindings);
+            current = SessionOffer.from(value, bindings);
         } catch (IllegalArgumentException invalid) {
             footer.setVisibility(View.VISIBLE);
             status.setText(invalid.getMessage());
@@ -327,6 +337,11 @@ public final class ControllerActivity extends Activity {
         public void onPageFinished(WebView view, String url) {
             ready = PAGE.equals(url);
             connect.setEnabled(ready && current == null);
+            if (ready && current == null && startupInvitation != null) {
+                String value = startupInvitation;
+                startupInvitation = null;
+                connect(value);
+            }
         }
     }
 

@@ -1,0 +1,99 @@
+package main
+
+import (
+	"context"
+	"crypto/ecdh"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"time"
+
+	"github.com/liboxxa/romate/internal/rendezvous"
+)
+
+func runDirectory(ctx context.Context, client rendezvous.Client, token string, device *hostDevice,
+	source videoSource, pattern, enableControl bool, commands <-chan string) error {
+	announce(pattern)
+	fmt.Println("Waiting for requests from the online device list. Confirm every sharing session locally.")
+	for ctx.Err() == nil {
+		err := directoryRound(ctx, client, token, device, source, pattern, enableControl, commands)
+		if ctx.Err() != nil {
+			return nil
+		}
+		if err == nil || errors.Is(err, context.DeadlineExceeded) {
+			continue
+		}
+		var failed *rendezvous.StatusError
+		if errors.As(err, &failed) && failed.Code == http.StatusUnauthorized {
+			return err
+		}
+		log.Printf("Directory session ended: %v", err)
+		timer := time.NewTimer(time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+		case <-timer.C:
+		}
+	}
+	return nil
+}
+
+func directoryRound(parent context.Context, client rendezvous.Client, token string, device *hostDevice,
+	source videoSource, pattern, enableControl bool, commands <-chan string) error {
+	id, _, _ := rendezvous.SplitDeviceToken(token)
+	lease, err := rendezvous.RandomToken(16)
+	if err != nil {
+		return err
+	}
+	key, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		return err
+	}
+	public, err := rendezvous.DirectoryPublicKey(key)
+	if err != nil {
+		return err
+	}
+	proof, err := rendezvous.SignDevice(device.key, rendezvous.DirectoryKeyKind, rendezvous.DirectoryMode, lease, id, public)
+	if err != nil {
+		return err
+	}
+	release, err := maintainPresence(parent, client, token, lease, proof)
+	if err != nil {
+		return err
+	}
+	defer release()
+	idle, stop := context.WithTimeout(parent, 2*time.Minute)
+	defer stop()
+	var request rendezvous.DirectoryRequest
+	for request.ID == "" {
+		request, err = client.DirectoryRequest(idle, token, lease)
+		if err != nil {
+			return err
+		}
+	}
+	stop()
+	guest, envelope, err := rendezvous.VerifyDevice(request.Proof, rendezvous.DirectoryRequestKind,
+		rendezvous.DirectoryMode, request.ID, device.id)
+	if err != nil {
+		return client.DirectoryDecide(parent, token, lease, request.ID, false)
+	}
+	known, err := device.knows(guest)
+	if err != nil {
+		return err
+	}
+	if !known {
+		return client.DirectoryDecide(parent, token, lease, request.ID, false)
+	}
+	seed, err := rendezvous.OpenDirectorySeed(key, envelope, rendezvous.DirectorySeedContext(lease, request.ID, device.id, guest))
+	if err != nil {
+		return client.DirectoryDecide(parent, token, lease, request.ID, false)
+	}
+	err = runWANRoom(parent, client, token, "", rendezvous.Invitation{ID: request.ID, Seed: seed}, guest,
+		device, source, pattern, enableControl, commands, func(ctx context.Context) error {
+			return client.DirectoryDecide(ctx, token, lease, request.ID, true)
+		})
+	clear(seed[:])
+	return err
+}

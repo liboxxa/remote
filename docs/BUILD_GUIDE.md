@@ -114,4 +114,8 @@ $env:ROMATE_DEVICE_TOKEN = Read-Host -MaskInput 'Windows 注册凭证'
 Remove-Item Env:ROMATE_DEVICE_TOKEN
 ```
 
-已有端点绑定时省略 `-pair-device`。测试自签证书时追加 `-signal-ca`。运行中的 Windows 主机会在列表显示「在线」，退出后标为「离线」。Android 从连接页输入 Windows 终端给出的短期邀请。账号设备列表和端点信任各自保留身份，首次访问仍需核对并在 Windows 批准。
+测试自签证书时追加 `-signal-ca`。运行中的 Windows 主机会在列表显示「在线」，退出后标为「离线」。首次访问时，从 Android 连接页输入 Windows 终端给出的短期邀请，核对并批准以保存两端的端点身份。
+
+### 从在线设备列表连接
+
+首次绑定完成后，在 Windows 启动命令中以 `-directory` 取代 `-pair-device`，保留同一个 `-device-dir` 和此前登记的 `ROMATE_DEVICE_TOKEN`。登录 Android 账号页后，点击在线 Windows 设备下的「连接」。在 Windows 核对并输入 `allow <核对码>`，使用已启用的键鼠控制时按既有流程输入 `control <核对码>`。Android 断开后，Windows 继续等待请求。使用 Android 返回键回到账号页，或在 Windows 输入 `stop` 停止监听。

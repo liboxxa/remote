@@ -35,3 +35,18 @@
 | `/v1/host/presence/{lease}` | PUT / DELETE | Windows 设备凭证 | 刷新或结束本次在线租约，返回 `204` |
 
 设备凭证由 16 字节设备 ID、点、32 字节随机密钥组成，两段均使用无填充 Base64url。租约使用独立的 16 字节随机值，Windows 每 15 秒更新。信令以最近一次续期后 45 秒为有效期，旧租约的结束请求无法清除新租约。移除设备会关闭它在信令上的未过期会合，后续心跳和会合注册随即失效。已建立的媒体连接可使用 Windows 主机的断开控制结束。
+
+## 从目录发起连接
+
+Windows 的目录模式在租约 `PUT` 时附带 `{"proof":"…"}`。该签名证明使用 `directory-key`、`bound`、租约 ID、Windows 身份 ID 和登记设备 ID，签名正文是 Base64url 的临时 P-256 SPKI DER。可接收连接的目录项包含 `lease` 与 `proof`。
+
+| 路径 | 方法 | 凭证 | 请求与结果 |
+| --- | --- | --- | --- |
+| `/v1/devices/{device}/connections` | POST | 所属账号的操作员会话 | `{"id":"…","lease":"…","proof":"…"}`，成功返回 `201` |
+| `/v1/devices/{device}/connections/{id}` | GET / DELETE | 创建该请求的操作员会话 | 等待返回 `204`，主机反馈返回 `200` 和 `{"ready":true}` 或 `{"ready":false}`。删除返回 `204` |
+| `/v1/host/connections/{lease}` | GET | 对应 Windows 设备凭证 | 最多八秒长轮询，返回请求 `id` 和 `proof`，无请求返回 `204` |
+| `/v1/host/connections/{lease}/{id}` | PUT | 对应 Windows 设备凭证 | 发布 `{"ready":true}` 或 `{"ready":false}`，成功返回 `204` |
+
+目录请求 ID 是独立的 16 字节随机 Base64url 值，同时作为会合 ID。Android 以 `directory-request` 和 `bound` 签名，接收方为 Windows 持久身份。签名正文包含 Android 临时 P-256 SPKI DER 和密文，两部分均为无填充 Base64url，以 LF 分隔。ECDH 共享秘密以 HKDF-SHA256 派生 32 字节 AES 密钥，info 为 `romate-directory-seed/1`。salt 与 AES-GCM 的附加数据均为 UTF-8 串 `romate-directory-seed/1\n<租约>\n<会合ID>\n<Windows身份ID>\n<Android身份ID>` 的 SHA-256。密文结构为 12 字节 nonce、32 字节加密种子和 16 字节认证标签。
+
+服务器保留目录请求 90 秒，每个 Windows 租约只处理一次请求。Windows 返回 `ready` 时表示会合已准备好，Android 随后使用原有 `romate3` 签名会合。Windows 对该会合单独进行桌面共享审批。

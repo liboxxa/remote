@@ -60,14 +60,31 @@ final class DeviceProof {
     }
 
     String sign(String mode, String room, String host, String sdp) throws GeneralSecurityException {
+        return sign("offer", mode, room, host, sdp);
+    }
+
+    String sign(String kind, String mode, String room, String peer, String body) throws GeneralSecurityException {
         var signature = Signature.getInstance("SHA256withECDSA");
         signature.initSign(entry.getPrivateKey());
-        signature.update(transcript("offer", mode, room, id, host, sdp));
+        signature.update(transcript(kind, mode, room, id, peer, body));
         return ENCODER.encodeToString(entry.getCertificate().getPublicKey().getEncoded())
-                + "\n" + ENCODER.encodeToString(signature.sign()) + "\n" + sdp;
+                + "\n" + ENCODER.encodeToString(signature.sign()) + "\n" + body;
     }
 
     String verify(String packet, String mode, String room, String host, String offer) throws Exception {
+        return verifySigned(packet, "answer/" + digest(offer.getBytes(StandardCharsets.UTF_8)), mode, room, host, id);
+    }
+
+    static String sender(String packet) throws GeneralSecurityException {
+        int delimiter = packet.indexOf('\n');
+        if (delimiter != 122 || !packet.substring(0, delimiter).matches("[A-Za-z0-9_-]{122}")) {
+            throw new GeneralSecurityException("Windows 设备证明格式无效");
+        }
+        return digest(Base64.getUrlDecoder().decode(packet.substring(0, delimiter)));
+    }
+
+    static String verifySigned(String packet, String kind, String mode, String room, String host, String peer)
+            throws Exception {
         String[] fields = packet.split("\n", 3);
         if (fields.length != 3 || !fields[0].matches("[A-Za-z0-9_-]{122}")
                 || !fields[1].matches("[A-Za-z0-9_-]{1,96}") || fields[2].isEmpty()) {
@@ -77,6 +94,17 @@ final class DeviceProof {
         if (!host.equals(digest(publicKey))) {
             throw new GeneralSecurityException("Windows 设备身份与邀请不匹配");
         }
+        ECPublicKey key = p256Key(publicKey);
+        var signature = Signature.getInstance("SHA256withECDSA");
+        signature.initVerify(key);
+        signature.update(transcript(kind, mode, room, host, peer, fields[2]));
+        if (!signature.verify(Base64.getUrlDecoder().decode(fields[1]))) {
+            throw new GeneralSecurityException("Windows 设备身份验证失败");
+        }
+        return fields[2];
+    }
+
+    static ECPublicKey p256Key(byte[] publicKey) throws Exception {
         var key = (ECPublicKey) KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(publicKey));
         var parameters = AlgorithmParameters.getInstance("EC");
         parameters.init(new ECGenParameterSpec("secp256r1"));
@@ -87,13 +115,6 @@ final class DeviceProof {
                 || key.getParams().getCofactor() != p256.getCofactor()) {
             throw new GeneralSecurityException("Windows 设备密钥必须使用 P-256");
         }
-        var signature = Signature.getInstance("SHA256withECDSA");
-        signature.initVerify(key);
-        signature.update(transcript("answer/" + digest(offer.getBytes(StandardCharsets.UTF_8)),
-                mode, room, host, id, fields[2]));
-        if (!signature.verify(Base64.getUrlDecoder().decode(fields[1]))) {
-            throw new GeneralSecurityException("Windows 设备身份验证失败");
-        }
-        return fields[2];
+        return key;
     }
 }

@@ -17,6 +17,15 @@ type Client struct {
 	HTTP   *http.Client
 }
 
+type StatusError struct {
+	Method string
+	Code   int
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("signaling %s returned HTTP %d", e.Method, e.Code)
+}
+
 const PresencePath = "/v1/host/presence/"
 
 func SplitDeviceToken(token string) (id, secret string, valid bool) {
@@ -24,12 +33,45 @@ func SplitDeviceToken(token string) (id, secret string, valid bool) {
 	return id, secret, separated && ValidToken(id, 16) && ValidToken(secret, 32)
 }
 
-func (c Client) Presence(ctx context.Context, token, lease string, online bool) error {
+func (c Client) Presence(ctx context.Context, token, lease, proof string, online bool) error {
 	method := http.MethodPut
+	var body []byte
 	if !online {
 		method = http.MethodDelete
+	} else if proof != "" {
+		var err error
+		body, err = json.Marshal(DirectoryPublication{Proof: proof})
+		if err != nil {
+			return err
+		}
 	}
-	_, _, err := c.send(ctx, method, PresencePath+lease, token, "", nil, http.StatusNoContent)
+	_, _, err := c.send(ctx, method, PresencePath+lease, token, "application/json", body, http.StatusNoContent)
+	return err
+}
+
+func (c Client) DirectoryRequest(ctx context.Context, token, lease string) (DirectoryRequest, error) {
+	raw, code, err := c.send(ctx, http.MethodGet, HostConnectionPath+lease, token, "", nil,
+		http.StatusOK, http.StatusNoContent)
+	var request DirectoryRequest
+	if err != nil || code == http.StatusNoContent {
+		return request, err
+	}
+	if err := json.Unmarshal(raw, &request); err != nil {
+		return request, err
+	}
+	if !ValidToken(request.ID, 16) || len(request.Proof) == 0 || len(request.Proof) > MaxDirectoryProof {
+		return DirectoryRequest{}, errors.New("invalid directory request")
+	}
+	return request, nil
+}
+
+func (c Client) DirectoryDecide(ctx context.Context, token, lease, id string, ready bool) error {
+	body, err := json.Marshal(DirectoryDecision{Ready: ready})
+	if err != nil {
+		return err
+	}
+	_, _, err = c.send(ctx, http.MethodPut, HostConnectionPath+lease+"/"+id, token, "application/json", body,
+		http.StatusNoContent)
 	return err
 }
 
@@ -113,5 +155,5 @@ func (c Client) send(ctx context.Context, method, path, token, content string, b
 			return data, response.StatusCode, err
 		}
 	}
-	return nil, response.StatusCode, fmt.Errorf("signaling %s returned HTTP %d", method, response.StatusCode)
+	return nil, response.StatusCode, &StatusError{Method: method, Code: response.StatusCode}
 }

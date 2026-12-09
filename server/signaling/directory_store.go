@@ -37,6 +37,8 @@ type deviceSummary struct {
 	ID     string `json:"id"`
 	Name   string `json:"name"`
 	Online bool   `json:"online"`
+	Lease  string `json:"lease,omitempty"`
+	Proof  string `json:"proof,omitempty"`
 }
 
 func openDirectoryDB(path string) (*bolt.DB, error) {
@@ -136,7 +138,12 @@ func (d *Directory) revokeDevice(user, id string) error {
 	})
 	if err == nil {
 		d.mu.Lock()
-		delete(d.online, id)
+		d.removePresence(id, d.online[id])
+		for requestID, item := range d.requests {
+			if item.device == id {
+				delete(d.requests, requestID)
+			}
+		}
 		d.mu.Unlock()
 	}
 	return err
@@ -164,7 +171,11 @@ func (d *Directory) listDevices(user string) ([]deviceSummary, error) {
 	now := d.now()
 	d.mu.Lock()
 	for i := range devices {
-		devices[i].Online = now.Before(d.online[devices[i].ID].expires)
+		state := d.online[devices[i].ID]
+		devices[i].Online = now.Before(state.expires)
+		if devices[i].Online && !state.used && state.request == "" && state.proof != "" {
+			devices[i].Lease, devices[i].Proof = state.lease, state.proof
+		}
 	}
 	d.mu.Unlock()
 	sort.SliceStable(devices, func(i, j int) bool { return devices[i].Name < devices[j].Name })
@@ -195,4 +206,14 @@ func (d *Directory) hasDevice(id string) bool {
 		return nil
 	})
 	return err == nil
+}
+
+func (d *Directory) ownsDevice(user, id string) bool {
+	return d.db.View(func(tx *bolt.Tx) error {
+		owner := tx.Bucket(ownersBucket).Bucket([]byte(user))
+		if owner == nil || owner.Get([]byte(id)) == nil {
+			return errMissing
+		}
+		return nil
+	}) == nil
 }
