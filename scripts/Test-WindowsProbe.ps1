@@ -21,3 +21,4 @@ if ($LASTEXITCODE -eq 0 -or (Get-FileHash -LiteralPath $clip -Algorithm SHA256).
 if ($LASTEXITCODE -eq 0) { throw 'A missing fixture unexpectedly passed validation.' }
 
 Write-Output $clip
+exit 0
