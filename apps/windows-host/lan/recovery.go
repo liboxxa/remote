@@ -1,0 +1,214 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"fmt"
+	"log"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/pion/webrtc/v4"
+)
+
+const (
+	recoveryHello  = "recover/1"
+	heartbeatEvery = time.Second
+	heartbeatMiss  = 3 * time.Second
+	recoveryLimit  = 20 * time.Second
+)
+
+type sessionRecovery struct {
+	ctx   context.Context
+	stop  context.CancelFunc
+	input *remoteInput
+
+	mu          sync.Mutex
+	connected   bool
+	supported   bool
+	pulse       *webrtc.DataChannel
+	controls    *webrtc.DataChannel
+	lastReply   time.Time
+	suspended   time.Time
+	probes      [3]heartbeatProbe
+	sequence    uint64
+	inputEpoch  uint32
+	pendingSync string
+}
+
+type heartbeatProbe struct {
+	value string
+	sent  time.Time
+}
+
+func (s *sessionRecovery) attachPulse(channel *webrtc.DataChannel) {
+	s.mu.Lock()
+	s.pulse = channel
+	s.mu.Unlock()
+}
+
+func (s *sessionRecovery) start() {
+	go func() {
+		tick := time.NewTicker(heartbeatEvery)
+		defer tick.Stop()
+		for {
+			select {
+			case <-s.ctx.Done():
+				return
+			case now := <-tick.C:
+				s.tick(now)
+			}
+		}
+	}()
+}
+
+func (s *sessionRecovery) state(state webrtc.PeerConnectionState) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.connected = state == webrtc.PeerConnectionStateConnected
+	switch state {
+	case webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateClosed:
+		s.stop()
+	case webrtc.PeerConnectionStateDisconnected:
+		if !s.supported {
+			s.stop()
+		} else {
+			s.pause(time.Now())
+		}
+	}
+}
+
+func (s *sessionRecovery) message(channel *webrtc.DataChannel, message string, now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case message == "stop":
+		s.stop()
+	case message == recoveryHello:
+		if !s.supported {
+			s.supported, s.lastReply = true, now
+			s.send(channel, recoveryHello)
+		}
+	}
+}
+
+func (s *sessionRecovery) pulseReply(message string, now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.supported || message == "" {
+		return
+	}
+	if message == "pause" {
+		s.pause(now)
+		return
+	}
+	for index, probe := range s.probes {
+		if probe.value == message && now.Sub(probe.sent) <= heartbeatMiss && !probe.sent.Before(s.suspended) {
+			s.probes[index] = heartbeatProbe{}
+			s.lastReply = now
+			s.resume()
+			return
+		}
+	}
+}
+
+func (s *sessionRecovery) tick(now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.supported {
+		return
+	}
+	if now.Sub(s.lastReply) >= heartbeatMiss {
+		s.pause(now)
+	}
+	if !s.suspended.IsZero() && now.Sub(s.suspended) >= recoveryLimit {
+		log.Print("Network recovery window expired; sharing ended.")
+		s.stop()
+		return
+	}
+	if s.pulse != nil && s.pulse.ReadyState() == webrtc.DataChannelStateOpen && s.pulse.BufferedAmount() < 256 {
+		s.sequence++
+		probe := heartbeatProbe{value: "probe/" + strconv.FormatUint(s.sequence, 16), sent: now}
+		if s.pulse.SendText(probe.value) == nil {
+			s.probes[s.sequence%uint64(len(s.probes))] = probe
+		}
+	}
+}
+
+// pause and resume run under s.mu. The input receiver uses an independent lock.
+func (s *sessionRecovery) pause(now time.Time) {
+	if !s.suspended.IsZero() {
+		return
+	}
+	s.suspended = now
+	s.pendingSync = ""
+	if err := s.input.suspend(); err != nil {
+		log.Printf("Could not suspend remote input: %v", err)
+		s.stop()
+		return
+	}
+	if s.controls != nil && s.controls.ReadyState() == webrtc.DataChannelStateOpen &&
+		s.controls.BufferedAmount() < 256 {
+		_ = s.controls.SendText("paused")
+	}
+	log.Print("Network interrupted; remote input suspended.")
+}
+
+func (s *sessionRecovery) resume() {
+	if s.suspended.IsZero() || !s.connected || !s.lastReply.After(s.suspended) {
+		return
+	}
+	s.suspended = time.Time{}
+	log.Print("Network recovered; sharing continues.")
+	if s.controls == nil {
+		return
+	}
+	var bytes [4]byte
+	if _, err := rand.Read(bytes[:]); err != nil {
+		s.stop()
+		return
+	}
+	s.inputEpoch = binary.LittleEndian.Uint32(bytes[:])
+	s.pendingSync = fmt.Sprintf("sync/%08x", s.inputEpoch)
+	s.send(s.controls, s.pendingSync)
+}
+
+func (s *sessionRecovery) grant(channel *webrtc.DataChannel) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.controls = channel
+	if s.suspended.IsZero() && s.input.enable() {
+		s.send(channel, "enabled")
+	}
+}
+
+func (s *sessionRecovery) inputMessage(message string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.supported || !strings.HasPrefix(message, "sync/") {
+		s.stop()
+		return
+	}
+	if s.pendingSync == "" || message != s.pendingSync || !s.suspended.IsZero() || !s.connected {
+		return
+	}
+	s.pendingSync = ""
+	if s.input.resumeAt(s.inputEpoch) && s.controls != nil {
+		s.send(s.controls, "enabled")
+	}
+}
+
+func (s *sessionRecovery) inRecovery() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.suspended.IsZero()
+}
+
+func (s *sessionRecovery) send(channel *webrtc.DataChannel, message string) {
+	if err := channel.SendText(message); err != nil {
+		s.stop()
+	}
+}

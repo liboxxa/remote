@@ -14,6 +14,7 @@ import (
 
 const (
 	sessionChannel = "romate-session/1"
+	healthChannel  = "romate-health/1"
 	inputChannel   = "romate-input/1"
 	motionChannel  = "romate-motion/1"
 )
@@ -50,16 +51,19 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 			}
 		}
 	}()
-	peer.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
-		if state == webrtc.PeerConnectionStateDisconnected || state == webrtc.PeerConnectionStateFailed {
-			stop()
-		}
-	})
-
 	ready := make(chan struct{})
 	controls := make(chan *webrtc.DataChannel, 1)
 	input := newRemoteInput(lifetime)
-	bindSessionChannels(peer, stop, ready, controls, input, factory != nil)
+	recovery := &sessionRecovery{ctx: lifetime, stop: stop, input: input}
+	peer.OnConnectionStateChange(recovery.state)
+	bindSessionChannels(peer, stop, ready, controls, recovery, factory != nil)
+	writeVideo := func(sample media.Sample) error {
+		err := track.WriteSample(sample)
+		if err != nil && recovery.inRecovery() {
+			return nil
+		}
+		return err
+	}
 	answer, err := answerPeer(request, peer, offerSDP)
 	if err != nil {
 		return "", nil, err
@@ -92,7 +96,7 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 
 		if factory == nil {
 			log.Print("Connected. Screen sharing is active. Type 'stop' to end.")
-			playSession(lifetime, source, track.WriteSample)
+			playSession(lifetime, source, writeVideo)
 			return
 		}
 
@@ -111,16 +115,11 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 		log.Print("Connected. Screen sharing is active. Remote keyboard and mouse approved. Type 'stop' to end.")
 		var granted sync.Once
 		playSession(lifetime, source, func(sample media.Sample) error {
-			if err := track.WriteSample(sample); err != nil {
+			if err := writeVideo(sample); err != nil {
 				return err
 			}
-			var notifyErr error
-			granted.Do(func() {
-				if input.enable() {
-					notifyErr = channel.SendText("enabled")
-				}
-			})
-			return notifyErr
+			granted.Do(func() { recovery.grant(channel) })
+			return nil
 		})
 	}()
 	return answer, closed, nil
@@ -133,18 +132,34 @@ func playSession(ctx context.Context, source videoSource, sample func(media.Samp
 }
 
 func bindSessionChannels(peer *webrtc.PeerConnection, stop context.CancelFunc,
-	ready chan<- struct{}, controls chan<- *webrtc.DataChannel, input *remoteInput, canControl bool) {
-	var hasSession, hasInput, hasMotion atomic.Bool
+	ready chan<- struct{}, controls chan<- *webrtc.DataChannel, recovery *sessionRecovery, canControl bool) {
+	var hasSession, hasHealth, hasInput, hasMotion atomic.Bool
 	peer.OnDataChannel(func(channel *webrtc.DataChannel) {
 		reliable := channel.Ordered() && channel.MaxRetransmits() == nil && channel.MaxPacketLifeTime() == nil
+		retransmits := channel.MaxRetransmits()
+		unreliable := !channel.Ordered() && retransmits != nil && *retransmits == 0 &&
+			channel.MaxPacketLifeTime() == nil
 		switch channel.Label() {
 		case sessionChannel:
 			if reliable && hasSession.CompareAndSwap(false, true) {
-				channel.OnOpen(func() { close(ready) })
+				channel.OnOpen(func() {
+					recovery.start()
+					close(ready)
+				})
 				channel.OnClose(stop)
 				channel.OnMessage(func(message webrtc.DataChannelMessage) {
-					if message.IsString && string(message.Data) == "stop" {
-						stop()
+					if message.IsString && len(message.Data) <= 32 {
+						recovery.message(channel, string(message.Data), time.Now())
+					}
+				})
+				return
+			}
+		case healthChannel:
+			if unreliable && hasHealth.CompareAndSwap(false, true) {
+				channel.OnOpen(func() { recovery.attachPulse(channel) })
+				channel.OnMessage(func(message webrtc.DataChannelMessage) {
+					if message.IsString && len(message.Data) <= 32 {
+						recovery.pulseReply(string(message.Data), time.Now())
 					}
 				})
 				return
@@ -155,10 +170,10 @@ func bindSessionChannels(peer *webrtc.PeerConnection, stop context.CancelFunc,
 				channel.OnClose(stop)
 				channel.OnMessage(func(message webrtc.DataChannelMessage) {
 					if message.IsString {
-						stop()
+						recovery.inputMessage(string(message.Data))
 						return
 					}
-					if err := input.reliable(message.Data); err != nil {
+					if err := recovery.input.reliable(message.Data); err != nil {
 						log.Printf("Remote keyboard or mouse stopped: %v", err)
 						stop()
 					}
@@ -166,12 +181,10 @@ func bindSessionChannels(peer *webrtc.PeerConnection, stop context.CancelFunc,
 				return
 			}
 		case motionChannel:
-			retransmits := channel.MaxRetransmits()
-			if canControl && !channel.Ordered() && retransmits != nil && *retransmits == 0 &&
-				channel.MaxPacketLifeTime() == nil && hasMotion.CompareAndSwap(false, true) {
+			if canControl && unreliable && hasMotion.CompareAndSwap(false, true) {
 				channel.OnMessage(func(message webrtc.DataChannelMessage) {
 					if !message.IsString {
-						if err := input.motion(message.Data); err != nil {
+						if err := recovery.input.motion(message.Data); err != nil {
 							log.Printf("Remote pointer stopped: %v", err)
 							stop()
 						}

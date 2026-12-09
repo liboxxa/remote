@@ -1,4 +1,5 @@
 import argparse
+import ipaddress
 import queue
 import re
 import subprocess
@@ -6,6 +7,7 @@ import tempfile
 from pathlib import Path
 import threading
 import time
+import uuid
 import xml.etree.ElementTree as ET
 
 ACTIVITY = "org.romate.probe/.ControllerActivity"
@@ -163,12 +165,23 @@ def main():
     parser.add_argument("--desktop", action="store_true", help="verify the actual supervised desktop")
     parser.add_argument("--control", action="store_true", help="test control with a dedicated Windows window")
     parser.add_argument("--expect-path", choices=("direct", "relay"))
+    parser.add_argument("--loss-seconds", type=int, choices=[*range(5, 19), *range(25, 31)],
+                        metavar="5-18|25-30", help="drop LAN UDP to test recovery or expiry")
     args = parser.parse_args()
     if args.control and not args.desktop:
         parser.error("--control requires --desktop")
     if ((args.device_dir and not args.signal)
             or ((args.pair_device or args.expect_revoked) and not args.device_dir)):
         parser.error("device binding requires --signal and --device-dir")
+    if args.loss_seconds is not None:
+        if not args.listen or args.control:
+            parser.error("--loss-seconds requires a LAN viewing session")
+        try:
+            udp_host = ipaddress.IPv4Address(args.listen.rsplit(":", 1)[0])
+        except ValueError:
+            parser.error("--loss-seconds requires a private IPv4 LAN host")
+        if not udp_host.is_private or udp_host.is_loopback:
+            parser.error("--loss-seconds requires a private IPv4 LAN host")
 
     def adb(*command):
         return subprocess.check_output(
@@ -181,7 +194,8 @@ def main():
     adb("shell", "am", "start", "-W", "-n", ACTIVITY)
 
     def nodes():
-        adb("shell", "uiautomator", "dump", "--compressed", WINDOW_XML)
+        if WINDOW_XML not in adb("shell", "uiautomator", "dump", "--compressed", WINDOW_XML):
+            return []
         return list(ET.fromstring(adb("exec-out", "cat", WINDOW_XML)).iter("node"))
 
     def find_node(predicate, timeout=30):
@@ -303,6 +317,58 @@ def main():
                 return
             if video["text"].startswith("键鼠已授权"):
                 raise RuntimeError("view-only approval enabled the Android input controls")
+            if args.loss_seconds:
+                rule_id = "romate-test-" + uuid.uuid4().hex
+                rules = [(chain, "-p", "udp", side, str(udp_host), "-m", "comment",
+                          "--comment", rule_id, "-j", "DROP")
+                         for chain, side in (("OUTPUT", "-d"), ("INPUT", "-s"))]
+                installed = []
+                try:
+                    for rule in rules:
+                        adb("shell", "su", "0", "iptables", "-w", "2", "-I", *rule)
+                        installed.append(rule)
+                    blocked_at = time.monotonic()
+                    find_node(lambda n: n.get("text", "").startswith("网络暂时中断"), 12)
+                    host_line(lambda line: "Network interrupted" in line)
+                    time.sleep(max(0, args.loss_seconds - (time.monotonic() - blocked_at)))
+                    if args.loss_seconds >= 25:
+                        find_node(lambda n: "网络恢复超时" in n.get("text", "")
+                                  or n.get("text") == "主机会话已结束。", 26)
+                        host_line(lambda line: "Network recovery window expired" in line)
+                        if host.wait(timeout=6) != 0:
+                            raise RuntimeError("Windows host did not close the expired session")
+                        print("A prolonged UDP outage closed the approved session.", flush=True)
+                        return
+                finally:
+                    failures = []
+                    for rule in reversed(installed):
+                        try:
+                            adb("shell", "su", "0", "iptables", "-w", "2", "-D", *rule)
+                        except subprocess.SubprocessError as error:
+                            failures.append(error)
+                    if failures:
+                        raise RuntimeError("Could not remove this test's isolated-emulator UDP rules") from failures[0]
+                restored = time.monotonic()
+                marker = "UDP_restored_" + rule_id
+                adb("shell", "log", "-p", "i", "-t", "RomateTest", marker)
+                def fresh(n):
+                    count = re.search(r"已解码 (\d+) 帧", n.get("text", ""))
+                    return count is not None and int(count[1]) > int(stats[3])
+                result = find_node(fresh, 17)
+                observed = time.monotonic() - restored
+                host_line(lambda line: "Network recovered" in line)
+                log = adb("logcat", "-d", "-v", "monotonic", "-s", "RomateTest:I", "RomateRecovery:I")
+                samples = list(re.finditer(r"(?m)^\s*(\d+\.\d+)\s+\d+\s+\d+\s+I\s+"
+                                           r"(RomateTest|RomateRecovery): (.*)$", log))
+                timestamp = next((float(item[1]) for item in reversed(samples)
+                                  if item[2] == "RomateTest" and item[3] == marker), None)
+                if timestamp is not None:
+                    resumed = next((float(item[1]) for item in samples if item[2] == "RomateRecovery"
+                                    and item[3] == "Video resumed" and float(item[1]) >= timestamp), None)
+                    if resumed is not None:
+                        print(f"Android monotonic log confirmed recovery after {resumed - timestamp:.2f}s.", flush=True)
+                print(f"Android showed resumed decoding {observed:.2f}s after UDP returned. "
+                      f"{result['text']}", flush=True)
             tap(find_node(lambda n: n.get("text") == "断开" and n.get("enabled") == "true"))
             find_node(lambda n: n.get("text") == "已断开。", 12)
             if host.wait(timeout=12) != 0:

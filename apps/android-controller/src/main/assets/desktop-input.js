@@ -17,12 +17,14 @@ for (const letter of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') virtualKeys.set('Key' + lette
 for (let i = 0; i < 10; i++) virtualKeys.set('Digit' + i, 48 + i);
 for (let i = 1; i <= 12; i++) virtualKeys.set('F' + i, 111 + i);
 
-function openDesktopInput(peer, granted, failed) {
+function openDesktopInput(peer, granted, paused, failed) {
     const reliable = peer.createDataChannel('romate-input/1');
     const motion = peer.createDataChannel('romate-motion/1', { ordered: false, maxRetransmits: 0 });
     const events = new AbortController();
     const pressed = new Set();
     let active = false;
+    let transportReady = true;
+    let serverReady = false;
     let epoch = 0;
     let sequence = 0;
     let frame = 0;
@@ -78,10 +80,14 @@ function openDesktopInput(peer, granted, failed) {
         send(packet.buffer);
     }
 
-    function release() {
+    function clearLocalInput() {
         clearMotion();
         drag = undefined;
         pressed.clear();
+    }
+
+    function release() {
+        clearLocalInput();
         if (active) {
             const packet = new DataView(new ArrayBuffer(5));
             packet.setUint8(0, 5);
@@ -100,11 +106,46 @@ function openDesktopInput(peer, granted, failed) {
         rightButton.setAttribute('aria-pressed', 'false');
     }
 
-    reliable.addEventListener('message', event => {
-        if (!events.signal.aborted && event.data === 'enabled' && !active) {
+    function suspend() {
+        const wasActive = active;
+        active = false;
+        clearLocalInput();
+        right = false;
+        composing = false;
+        tools.hidden = true;
+        textEntry.value = '';
+        textEntry.hidden = true;
+        rightButton.setAttribute('aria-pressed', 'false');
+        if (wasActive) paused();
+    }
+
+    function activate() {
+        if (!active && serverReady && transportReady && !events.signal.aborted) {
             active = true;
             tools.hidden = false;
             granted();
+        }
+    }
+
+    reliable.addEventListener('message', event => {
+        if (events.signal.aborted || typeof event.data !== 'string') return;
+        if (event.data === 'enabled') {
+            serverReady = true;
+            activate();
+        } else if (event.data === 'paused') {
+            serverReady = false;
+            suspend();
+        } else if (/^sync\/[a-f0-9]{8}$/.test(event.data)) {
+            serverReady = false;
+            suspend();
+            epoch = Number.parseInt(event.data.slice(5), 16);
+            sequence = 0;
+            try {
+                // 同一有序通道上的旧输入先于该确认到达主机。
+                reliable.send(event.data);
+            } catch {
+                failed();
+            }
         }
     }, { signal: events.signal });
     reliable.addEventListener('close', () => {
@@ -236,5 +277,15 @@ function openDesktopInput(peer, granted, failed) {
         send(new Uint8Array([1, 8, 0]));
     });
 
-    return { close };
+    return {
+        close,
+        transport(ready) {
+            transportReady = ready;
+            if (ready) activate();
+            else {
+                serverReady = false;
+                suspend();
+            }
+        }
+    };
 }

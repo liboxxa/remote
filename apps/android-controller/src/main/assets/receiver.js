@@ -7,9 +7,10 @@ window.stopReceiver = function () {
     if (previous) {
         previous.input.close();
         clearInterval(previous.metrics);
+        clearInterval(previous.monitor);
         if (previous.control.readyState === 'open') {
-            previous.control.send('stop');
             // 允许可靠通道发送停止消息。视频立即从页面移除。
+            sendSession(previous.control, 'stop');
             setTimeout(() => previous.peer.close(), 100);
         } else {
             previous.peer.close();
@@ -43,7 +44,7 @@ function localOffer(peer, deadlineMs) {
 }
 
 async function reportStats(receiver) {
-    if (session !== receiver || receiver.peer.connectionState !== 'connected') {
+    if (session !== receiver) {
         return;
     }
     try {
@@ -53,6 +54,21 @@ async function reportStats(receiver) {
             report.type === 'inbound-rtp' && report.kind === 'video' &&
             report.framesDecoded > 0);
         if (inbound && session === receiver && screenVideo.videoWidth && screenVideo.videoHeight) {
+            if (receiver.recovering) {
+                if (receiver.resumeFrames === null) {
+                    receiver.resumeFrames = inbound.framesDecoded;
+                    return;
+                }
+                if (receiver.peer.connectionState !== 'connected' ||
+                    receiver.lastProbe < receiver.recovering ||
+                    performance.now() - receiver.lastProbe > 3200 ||
+                    inbound.framesDecoded <= receiver.resumeFrames) return;
+                receiver.recovering = 0;
+                RomateLink.report(receiver.id, 'connected');
+                receiver.input.transport(true);
+            } else if (receiver.peer.connectionState !== 'connected') {
+                return;
+            }
             const transport = stats.get(inbound.transportId) ?? reports.find(report =>
                 report.type === 'transport' && report.dtlsState === 'connected' &&
                 report.selectedCandidatePairId);
@@ -70,15 +86,65 @@ async function reportStats(receiver) {
     }
 }
 
+function sendSession(channel, value) {
+    if (channel.readyState !== 'open' || channel.bufferedAmount > 256) return;
+    try {
+        channel.send(value);
+    } catch {
+        // SCTP 关闭和恢复时限负责结束会话。
+    }
+}
+
+function holdReceiver(receiver) {
+    if (receiver.recovering) return;
+    receiver.recovering = performance.now();
+    receiver.resumeFrames = null;
+    receiver.input.transport(false);
+    RomateLink.report(receiver.id, 'recovering');
+    sendSession(receiver.pulse, 'pause');
+}
+
 window.connectReceiver = async function (id, iceServers = []) {
     window.stopReceiver();
     try {
         const peer = new RTCPeerConnection({ iceServers });
         const control = peer.createDataChannel('romate-session/1');
+        const pulse = peer.createDataChannel('romate-health/1', { ordered: false, maxRetransmits: 0 });
         const input = openDesktopInput(peer, () => RomateLink.report(id, 'control'),
+            () => RomateLink.report(id, 'control-paused'),
             () => RomateLink.report(id, 'ended'));
-        const receiver = { id, peer, control, input, metrics: null };
+        const receiver = {
+            id, peer, control, pulse, input, metrics: null, monitor: null,
+            supported: false, lastProbe: 0, recovering: 0, resumeFrames: null
+        };
         session = receiver;
+        control.onopen = () => sendSession(control, 'recover/1');
+        control.onclose = () => {
+            if (session === receiver) RomateLink.report(id, 'ended');
+        };
+        control.onmessage = ({ data }) => {
+            if (session !== receiver || typeof data !== 'string') return;
+            if (data === 'recover/1') {
+                receiver.supported = true;
+                receiver.lastProbe = performance.now();
+            }
+        };
+        pulse.onmessage = ({ data }) => {
+            if (session === receiver && receiver.supported &&
+                typeof data === 'string' && /^probe\/[a-f0-9]{1,16}$/.test(data)) {
+                receiver.lastProbe = performance.now();
+                sendSession(pulse, data);
+            }
+        };
+        receiver.monitor = setInterval(() => {
+            if (!receiver.supported || session !== receiver) return;
+            const now = performance.now();
+            if (receiver.recovering && now - receiver.recovering >= 20000) {
+                RomateLink.report(id, 'recovery-expired');
+            } else if (now - receiver.lastProbe > 3200) {
+                holdReceiver(receiver);
+            }
+        }, 500);
         const transceiver = peer.addTransceiver('video', { direction: 'recvonly' });
         const h264 = RTCRtpReceiver.getCapabilities('video')?.codecs.filter(codec =>
             codec.mimeType.toLowerCase() === 'video/h264' &&
@@ -97,9 +163,10 @@ window.connectReceiver = async function (id, iceServers = []) {
                 return;
             }
             if (peer.connectionState === 'connected') {
-                RomateLink.report(id, 'connected');
-                clearInterval(receiver.metrics);
-                receiver.metrics = setInterval(() => reportStats(receiver), 1000);
+                if (!receiver.recovering) RomateLink.report(id, 'connected');
+                if (!receiver.metrics) receiver.metrics = setInterval(() => reportStats(receiver), 1000);
+            } else if (peer.connectionState === 'disconnected' && receiver.supported) {
+                holdReceiver(receiver);
             } else if (['disconnected', 'failed', 'closed'].includes(peer.connectionState)) {
                 RomateLink.report(id, 'ended');
             }

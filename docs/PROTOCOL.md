@@ -6,7 +6,7 @@ Windows 主机在显式指定的私有 IPv4 或回环地址上开启一次会话
 
 Android 校验会话证书指纹、有时效的证书及 IP 主机名，经 TLS POST `/v1/offer`。请求头使用 `Authorization: Bearer <令牌>`，JSON 为 `{"version":1,"sdp":"..."}`。主机核对令牌有效期和单次兑换。双方展示 offer SDP 的 SHA-256 前 4 字节，用户在 Windows 输入 `allow <核对码>` 后主机才返回相同结构的 SDP answer。
 
-媒体使用 H.264 Constrained Baseline Level 3.1，RTP 90000 Hz，WebRTC DTLS-SRTP 和局域网 UDP ICE。在远端打开可靠有序的 `romate-session/1` 数据通道前，Windows 编码进程保持停用。该通道接受文本 `stop`，客户端可主动终止会话。主机可输入 `stop` 或按 Ctrl+C，ICE 断开、协商超时和前后台切换也会终止当前会话。
+媒体使用 H.264 Constrained Baseline Level 3.1，RTP 90000 Hz，WebRTC DTLS-SRTP 和局域网 UDP ICE。在远端打开可靠有序的 `romate-session/1` 数据通道前，Windows 编码进程保持停用。该通道接受文本 `stop`，客户端可主动终止会话。主机可输入 `stop` 或按 Ctrl+C，连接失败、协商超时和 Android 退至后台也会结束当前会话。
 
 ## Windows 编码进程管道
 
@@ -27,3 +27,9 @@ Android 校验会话证书指纹、有时效的证书及 IP 主机名，经 TLS 
 | 释放保持状态 | 5 | `epoch:u32` |
 
 按钮、滚轮和释放消息的 `epoch` 从 1 开始递增。按钮和滚轮在可靠路径上自带坐标，独立于无序移动到达顺序。坐标以去掉画面黑边后的主显示器为基准，范围为 0–65535。未授权的会话关闭输入通道。控制结束时停止注入，尝试释放该会话尚持有的按键与鼠标按键。
+
+## 原会话恢复
+
+- 新端点通过 `romate-session/1` 互发 `recover/1`。独立的 `romate-health/1` 使用无序和零重传模式，主机发送短期 `probe/<序号>` 挑战，Android 回显。丢失心跳或 ICE 暂时断开时，主机保留原 WebRTC 会话最多 20 秒。Android 显示网络中断状态，并在收到新探测且实际解码新视频帧后恢复实时统计。
+- 主机进入等待恢复时停止键鼠注入，释放该会话尚持有的输入。确认原连接恢复后，主机在 `romate-input/1` 发送 `sync/<八位十六进制epoch>`。Android 清空本地输入状态并在同一有序通道回显。主机在接收回显前丢弃所有输入，完成同步后才发送 `enabled`。无序移动使用新 epoch。仅观看会话保持原审批权限。
+- 现有 `stop` 和关闭控制窗口始终可结束会话。支持旧客户端的即时断开方式。原候选对重新可用时可恢复，候选地址变更需要后续的 ICE Restart。 [RFC 8445](https://www.rfc-editor.org/rfc/rfc8445.html)

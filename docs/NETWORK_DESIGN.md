@@ -7,3 +7,5 @@ ICE 评估局域网和可用的 IPv6 直连、STUN UDP 穿透和 TURN 中继。�
 局域网端点使用指定私有 IPv4 的 TLS 1.3 单次邀请信令，协商 Pion 与 Android WebView 的主机候选。WebRTC 使用 UDP，数据通道与媒体由端点直接处理。
 
 跨网入口由受信任的 HTTPS 信令转交加密的 SDP。Windows 和 Android 使用相同 ICE 地址及各自的 TURN 凭证。Windows 支持 IPv4/IPv6 UDP 候选，并为直连检查留出时间，再提名中继候选。Android 从视频传输实际选定的候选对读取路径，任一端候选为 relay 时显示「中继」，并在可用时展示候选对网络往返时间。不同 NAT、TURN TCP/TLS 和网络切换仍需集成测试。 [部署](DEPLOYMENT.md)
+
+短暂丢包可在同一个已批准的 WebRTC 连接内恢复。数据通道心跳负责探测会话可用性，屏幕恢复以 Android 解码到新帧为准。链路恢复限时 20 秒。更换网络导致原候选对失效时，需补充加密的 ICE Restart 协商。 [恢复协议](PROTOCOL.md#原会话恢复) · [WebRTC ICE Restart](https://developer.mozilla.org/en-US/docs/Web/API/RTCPeerConnection/restartIce)

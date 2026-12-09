@@ -9,4 +9,5 @@
 - `cmd/romate-signaling` 提供 TLS 会合服务，`internal/rendezvous` 保存 Go 协议实现。Windows `wan.go` 和 Android `WanOffer` 处理跨网邀请。使用 `--signal` 复测本机 HTTPS 连接，使用根目录的 `go test ./...` 检查鉴权、加密和强制 TURN 中继。
 - Windows `device.go` 和 Android `DeviceProof` 管理本地持久身份。测试脚本在 `--signal` 模式支持 `--device-dir`、`--pair-device` 和 `--expect-revoked`。完成首次绑定、两端应用重启后重连、Windows 撤销后拒绝的模拟器验证。
 - `-accounts-db` 启用账号和设备目录。Windows 用 `-directory` 开启已绑定设备的列表连接，`directory.go` 管理轮询和每次连接的临时密钥。Android `DirectoryInvite` 处理签名与加密种子，`DirectorySessionActivity` 启动原有会话界面。 [构建指南](BUILD_GUIDE.md) · [部署](DEPLOYMENT.md)
-- 真机测试按用户安排后置。继续完成会话恢复以及跨实际公网的直连和中继测试。
+- `apps/windows-host/lan/recovery.go` 与 Android `receiver.js` 管理原会话的短时恢复，键鼠重新启用依赖有序通道同步。脚本 `--loss-seconds` 在隔离模拟器验证短断恢复及长断结束。
+- 真机测试按用户安排后置。继续完成候选地址变化后的 ICE Restart，以及跨实际公网的直连和中继测试。

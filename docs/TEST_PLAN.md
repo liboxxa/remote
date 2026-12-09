@@ -42,3 +42,9 @@
 - 运行 `go test -race -count=1 ./server/signaling ./internal/rendezvous`。验证登录限速、账号隔离、登录和在线过期、数据库关闭重开、设备移除后心跳和会合失效。
 - 按 [账号验证步骤](BUILD_GUIDE.md#使用账号查看在线设备) 在模拟器完成注册和登录。先查看新登记设备离线，再启动该 Windows 主机观测在线。从主机复制邀请，核对后批准并检查实际 H.264 播放。主机退出后核查离线，删除测试设备后确认原凭证失效。
 - 完成首次绑定后，使用 `-directory` 启动同一 Windows 主机。从设备列表点击连接，确认两端显示相同核对码，再批准并检查 H.264 解码。Android 断开后保持原 Windows 进程，第二次从设备列表发起连接并在 Windows 拒绝，核查 Android 显示主机拒绝。
+
+## 临时断网恢复
+
+- 使用已有的 `RomateLanApi35` 测试虚拟机和 LAN 观察会话。向 `scripts/Test-LanEmulator.py` 追加 `--loss-seconds 7`，脚本只临时丢弃该虚拟机与测试 Windows 主机之间的 UDP。核查中断状态、屏幕重新解码和 Android 手动断开。
+- 使用同一命令和 `--loss-seconds 26` 验证恢复时间用尽时自动结束已批准会话。脚本在两种情况下都清除自己添加的测试规则。
+- Go 双端 Pion 测试停止再恢复会话心跳，验证 Windows 释放当前持有的按键，丢弃屏蔽期间排队的输入，并在有序同步后再次接收输入。

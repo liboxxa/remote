@@ -94,11 +94,12 @@ func TestFramedVideo(t *testing.T) {
 }
 
 func TestPairedPeersTransmitH264(t *testing.T) {
-	t.Run("view only", func(t *testing.T) { testPairedPeers(t, false) })
-	t.Run("separate input grant", func(t *testing.T) { testPairedPeers(t, true) })
+	t.Run("view only", func(t *testing.T) { testPairedPeers(t, false, false) })
+	t.Run("separate input grant", func(t *testing.T) { testPairedPeers(t, true, false) })
+	t.Run("input recovery", func(t *testing.T) { testPairedPeers(t, true, true) })
 }
 
-func testPairedPeers(t *testing.T, control bool) {
+func testPairedPeers(t *testing.T, control, recoverControl bool) {
 	device := &testInput{keyDown: make(chan struct{}, 1)}
 	var factory inputFactory
 	if control {
@@ -106,7 +107,7 @@ func testPairedPeers(t *testing.T, control bool) {
 			return device, nil
 		}
 	}
-	deadline, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	deadline, cancel := context.WithTimeout(context.Background(), 18*time.Second)
 	defer cancel()
 	ctx, stop := context.WithCancel(deadline)
 	defer stop()
@@ -174,12 +175,35 @@ func testPairedPeers(t *testing.T, control bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var dropPongs atomic.Bool
+	established := make(chan struct{}, 1)
+	if recoverControl {
+		ordered, retries := false, uint16(0)
+		pulse, err := controller.CreateDataChannel(healthChannel, &webrtc.DataChannelInit{
+			Ordered: &ordered, MaxRetransmits: &retries,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		channel.OnOpen(func() { _ = channel.SendText(recoveryHello) })
+		pulse.OnMessage(func(message webrtc.DataChannelMessage) {
+			value := string(message.Data)
+			if message.IsString && strings.HasPrefix(value, "probe/") && !dropPongs.Load() {
+				if pulse.SendText(value) == nil {
+					select {
+					case established <- struct{}{}:
+					default:
+					}
+				}
+			}
+		})
+	}
 	input, err := controller.CreateDataChannel(inputChannel, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	rejected := make(chan struct{})
-	grant := make(chan string, 1)
+	grant := make(chan string, 4)
 	input.OnClose(func() { close(rejected) })
 	input.OnMessage(func(m webrtc.DataChannelMessage) {
 		if m.IsString {
@@ -236,13 +260,18 @@ func testPairedPeers(t *testing.T, control bool) {
 		t.Fatal("no H.264 RTP payload arrived")
 	}
 	if control {
-		select {
-		case mode := <-grant:
-			if mode != "enabled" {
-				t.Fatalf("unexpected permission message: %q", mode)
+		nextControlMessage := func() string {
+			t.Helper()
+			select {
+			case mode := <-grant:
+				return mode
+			case <-ctx.Done():
+				t.Fatal("authorized data channel did not receive the expected control message")
+				return ""
 			}
-		case <-ctx.Done():
-			t.Fatal("authorized data channel did not receive the input grant")
+		}
+		if mode := nextControlMessage(); mode != "enabled" {
+			t.Fatalf("unexpected permission message: %q", mode)
 		}
 		if err := input.Send([]byte{inputKey, 'A', 1}); err != nil {
 			t.Fatal(err)
@@ -251,6 +280,39 @@ func testPairedPeers(t *testing.T, control bool) {
 		case <-device.keyDown:
 		case <-ctx.Done():
 			t.Fatal("authorized key was not delivered")
+		}
+		if recoverControl {
+			select {
+			case <-established:
+			case <-ctx.Done():
+				t.Fatal("recovery heartbeat was not negotiated")
+			}
+			dropPongs.Store(true)
+			if mode := nextControlMessage(); mode != "paused" {
+				t.Fatalf("lost heartbeat did not pause input: %q", mode)
+			}
+			dropPongs.Store(false)
+			barrier := nextControlMessage()
+			if !strings.HasPrefix(barrier, "sync/") {
+				t.Fatalf("resumed connection did not require a new input barrier: %q", barrier)
+			}
+			if err := input.Send([]byte{inputKey, 'B', 1}); err != nil {
+				t.Fatal(err)
+			}
+			if err := input.SendText(barrier); err != nil {
+				t.Fatal(err)
+			}
+			if mode := nextControlMessage(); mode != "enabled" {
+				t.Fatalf("expected control after acknowledging the barrier, got %q", mode)
+			}
+			if err := input.Send([]byte{inputKey, 'C', 1}); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-device.keyDown:
+			case <-ctx.Done():
+				t.Fatal("newly authorized input was not delivered after recovery")
+			}
 		}
 	} else {
 		select {
@@ -269,7 +331,11 @@ func testPairedPeers(t *testing.T, control bool) {
 		t.Fatal("remote stop did not close the media process")
 	}
 	if control {
-		if got := strings.Join(device.seen, ","); got != "key 65 true,key 65 false,close" {
+		want := "key 65 true,key 65 false,close"
+		if recoverControl {
+			want = "key 65 true,key 65 false,key 67 true,key 67 false,close"
+		}
+		if got := strings.Join(device.seen, ","); got != want {
 			t.Fatalf("remote stop failed to release held key: %s", got)
 		}
 	} else if len(device.seen) != 0 {

@@ -67,6 +67,24 @@ func (r *remoteInput) enable() bool {
 	return r.enabled
 }
 
+func (r *remoteInput) suspend() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.enabled = false
+	if r.device != nil {
+		return r.release()
+	}
+	return nil
+}
+
+func (r *remoteInput) resumeAt(epoch uint32) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.epoch, r.motionSequence = epoch, 0
+	r.enabled = r.device != nil && r.ctx.Err() == nil
+	return r.enabled
+}
+
 func (r *remoteInput) reliable(data []byte) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

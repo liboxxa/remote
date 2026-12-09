@@ -65,6 +65,8 @@ go build -trimpath -o out/windows/Release/romate-lan-host.exe ./apps/windows-hos
 
 无真机时，可创建 Android API 35 的 `RomateLanApi35` 测试模拟器，安装调试 APK，再从工作区运行 `python scripts/Test-LanEmulator.py --listen <Windows IPv4:端口> --desktop`。脚本只操作指定测试 AVD，使用测试驱动批准连接，输出验证结果。追加 `--control` 验证鼠标、文字输入和断线释放。该模式会打开一个专用 Windows 测试窗口。省略 `--desktop` 时使用生成图案。
 
+使用支持 `su 0` 的同一个隔离模拟器，追加 `--expect-path direct --loss-seconds 7` 可测试短时 UDP 中断后继续解码。将秒数改为 `26` 可验证会话超时退出。脚本仅为该虚拟机到指定测试主机的 UDP 安装临时规则，并在结束时移除。 [验收步骤](TEST_PLAN.md#临时断网恢复)
+
 ## 在模拟器验证跨网邀请
 
 替换示例 IP 为模拟器能访问的 Windows 局域网 IPv4。生成独立的一天期实验室证书，并在启动信令和主机的两个 PowerShell 会话中注入相同的 `ROMATE_ENROLLMENT_TOKEN`。重复测试时为实验室证书指定新目录。

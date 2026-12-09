@@ -25,7 +25,7 @@ func newLANPeer(ip net.IP) (*webrtc.PeerConnection, error) {
 		return candidate.To4() != nil && (candidate.IsPrivate() || (ip.IsLoopback() && candidate.IsLoopback()))
 	})
 	settings.SetSCTPMaxMessageSize(1024)
-	settings.SetICETimeouts(5*time.Second, 5*time.Second, 2*time.Second)
+	settings.SetICETimeouts(4*time.Second, 22*time.Second, time.Second)
 
 	return newVideoPeer(settings, webrtc.Configuration{})
 }
@@ -81,6 +81,6 @@ func newConfiguredWANPeer(iceServers []webrtc.ICEServer) (*webrtc.PeerConnection
 	})
 	settings.SetRelayAcceptanceMinWait(1500 * time.Millisecond)
 	settings.SetSCTPMaxMessageSize(1024)
-	settings.SetICETimeouts(5*time.Second, 8*time.Second, 2*time.Second)
+	settings.SetICETimeouts(4*time.Second, 22*time.Second, time.Second)
 	return newVideoPeer(settings, webrtc.Configuration{ICEServers: iceServers})
 }

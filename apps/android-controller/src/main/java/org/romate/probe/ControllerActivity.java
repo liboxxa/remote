@@ -7,6 +7,7 @@ import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.text.InputFilter;
 import android.text.InputType;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
@@ -61,6 +62,7 @@ public class ControllerActivity extends Activity {
     private boolean submitted;
     private boolean ready;
     private boolean controlGranted;
+    private boolean recovering;
     private String startupInvitation;
 
     @Override
@@ -273,6 +275,7 @@ public class ControllerActivity extends Activity {
     private void stop(String reason) {
         ++generation;
         controlGranted = false;
+        recovering = false;
         if (current != null) {
             SessionOffer stopped = current;
             stopped.cancel(cancellations);
@@ -403,8 +406,22 @@ public class ControllerActivity extends Activity {
                     showDesktop();
                     status.setText("已连接 · 键鼠已授权");
                 } else if ("connected".equals(message)) {
+                    if (recovering) {
+                        recovering = false;
+                        Log.i("RomateRecovery", "Video resumed");
+                    }
                     showDesktop();
                     status.setText("已连接 · 观看 Windows 桌面");
+                } else if ("recovering".equals(message)) {
+                    recovering = true;
+                    controlGranted = false;
+                    mode.setText("正在恢复");
+                    status.setText("网络暂时中断，正在等待恢复…");
+                } else if ("control-paused".equals(message)) {
+                    controlGranted = false;
+                    mode.setText("仅观看");
+                } else if ("recovery-expired".equals(message)) {
+                    stop("网络恢复超时，会话已结束。");
                 } else {
                     stop("ended".equals(message) ? "主机会话已结束。"
                             : "连接失败 · " + (message == null ? "协商错误" : message));
