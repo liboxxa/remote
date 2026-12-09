@@ -1,0 +1,13 @@
+/out/
+/build/
+**/build/
+**/.gradle/
+**/.idea/
+/local.properties
+**/local.properties
+/.env
+/.env.*
+*.pfx
+*.pem
+*.jks
+*.keystore
