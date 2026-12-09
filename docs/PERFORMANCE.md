@@ -23,5 +23,8 @@ Windows 11 24H2（26100），NVIDIA GeForce RTX 4070 Laptop GPU，驱动 616.56�
 | Media Foundation GPU 能力探针 | 同一台 Windows 机器 | 硬件 H.264 候选数为 0。 |
 | Edge WebRTC 默认协商 | 同一浏览器内两个端点，320×180，host/host UDP，测试图案 | VP8，解码 16 帧，接收 7174 字节，统计丢包 0，数据通道建立 998 ms，单次回显 1.8 ms。 |
 | Edge WebRTC 强制 H.264 | 同上，单独一次试验 | H.264，解码 15 帧，接收 2088 字节，统计丢包 0，数据通道建立 216 ms，单次回显 1.7 ms。 |
+| NVIDIA NVENC 测试纹理 | RTX 4070 Laptop GPU，320×180，D3D11 GPU 纹理，不作实时节拍 | 90 帧，1 帧 IDR，9472 字节，编码和提取循环耗时 55.29 ms。 |
+| NVIDIA NVENC 桌面帧 | 同一 GPU，2560×1600，交互桌面无主动动画，GPU 内复制 | 5.03 s 采到并编码 1 帧，IDR 1 帧，214014 字节。 |
+| Android APK 冒烟 | 独立 Android API 35 x86_64 模拟器，调试 APK | 安装成功，应用冷启动成功，`am start -W` 报告 `TotalTime: 1072 ms`。 |
 
-浏览器回显是同机 DataChannel 往返时间。端点画面到画面、输入到画面、持续帧率和跨网络带宽均待双端测量。验证命令见 [构建指南](BUILD_GUIDE.md)。
+浏览器回显是同机 DataChannel 往返时间。NVENC 测试纹理的吞吐来自低复杂度的 320×180 输入。桌面路径仅在低变化负载下确认了真实编码。端点画面到画面、输入到画面、持续帧率和跨网络带宽均待双端测量。验证命令见 [构建指南](BUILD_GUIDE.md)。

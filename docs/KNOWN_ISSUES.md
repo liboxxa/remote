@@ -1,7 +1,6 @@
 # 已知限制
 
-- 当前实现由独立的技术验证程序组成。Windows 到 Android 的实时远程控制、独立信令和中继、安装更新功能仍待开发。
-- 有权限的 Windows 11 交互会话可采集 DXGI。受限终端执行桌面复制返回 `0x80070005`。
-- 本机 Media Foundation 的硬件 H.264 候选数为 0。软件编码可正常测试。需进一步核对 GPU 厂商的硬件路径。
-- Android SDK 已能通过有权限的命令访问。离线 APK 构建已验证。本环境 Gradle 无法解析 AGP 8.11.1，ADB 未列出可用设备。
-- 私有远端已创建，提交与 CI 状态见进度文档。
+- 当前实现由分项技术验证程序组成。Windows 到 Android 的实时远程控制、独立信令和中继、安装更新功能仍待开发。
+- Windows 11 交互会话可以采集 DXGI。受限终端执行桌面复制返回 `0x80070005`。NVENC 桌面模式当前要求所选 NVIDIA 适配器拥有主显示器。
+- 本机 Media Foundation 的硬件 H.264 候选数为 0。该机器的 NVIDIA 编码能力已通过独立 NVENC 路径验证。Intel 与 AMD 编码兼容性待测。
+- Android SDK 离线 APK 构建及模拟器冷启动已验证。本环境 Gradle 无法解析 AGP 8.11.1，ADB 暂无可用 Android 真机。

@@ -14,6 +14,20 @@ cmake --build out/windows --config Release
 
 测试脚本生成 320×180、30 FPS、90 帧的 H.264 测试片段，校验实际解码帧数、尺寸、时间戳、拒绝覆盖和缺失文件错误，并在最后输出 MP4 路径。 `capture` 需要正常的交互桌面。运行时可让桌面播放动画以产生新画面。探针只输出元数据。`encoders` 列出 Media Foundation 硬件 H.264 候选。允许选择硬件的 `fixture <new.mp4> --allow-hardware` 可能回退，输出中的 `hardware_allowed` 只表示策略。
 
+### NVIDIA 硬件编码探针
+
+本机需有受支持的 64 位 NVIDIA GPU 和驱动。脚本取回固定版本且校验 SHA-256 的 NVENC 头文件。
+
+```powershell
+$headers = ./scripts/Get-NvencProbeHeader.ps1
+cmake -S apps/windows-host -B out/windows "-DROMATE_NVENC_INCLUDE_DIR:PATH=$headers"
+cmake --build out/windows --config Release
+./out/windows/Release/romate-nvenc-probe.exe
+./out/windows/Release/romate-nvenc-probe.exe --desktop
+```
+
+默认使用 90 张 D3D11 测试纹理。`--desktop` 在 Windows 交互桌面采样最多五秒或 90 帧，直接将显卡上的 DXGI 帧送入 NVENC。该模式要求 NVIDIA 适配器驱动主显示器。程序验证非空编码输出和 IDR，并输出计数及耗时。画面与码流不写盘或发送到网络。
+
 ## Android 验证 APK
 
 需要 JDK 17、SDK API 36 和 Build Tools 35.0.0。仓库根目录可执行 SDK 离线构建。

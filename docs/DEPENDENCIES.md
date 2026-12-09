@@ -11,4 +11,4 @@
 | [FreeRDP](https://github.com/FreeRDP/FreeRDP) | RDP 会话能力、互操作性和输入通道设计对照 | Apache-2.0 |
 | [Pion WebRTC](https://github.com/pion/webrtc) | Go 端 WebRTC 互操作测试候选 | MIT |
 
-先使用平台能力与浏览器内置 WebRTC 验证。上述项目的代码未引入。集成前记录具体版本和传递依赖。GPL/AGPL、LGPL 的分发或网络服务义务需按实际使用方式审查。宽松许可仍有版权和通知义务。商业发布前另行核查 H.264、HEVC 和 AV1 在目标市场的许可。项目自身的许可由所有者决定。
+先使用平台能力与浏览器内置 WebRTC 验证。上述项目的代码未引入。硬件探针可选使用 [NVENC API 头文件](https://github.com/FFmpeg/nv-codec-headers/tree/n12.2.72.0)，固定版本为 `n12.2.72.0`。该头文件采用 MIT 许可，构建脚本校验 SHA-256 并保留原版权声明。运行时使用操作系统上已安装的 NVIDIA 驱动库。集成前记录具体版本和传递依赖。GPL/AGPL、LGPL 的分发或网络服务义务需按实际使用方式审查。宽松许可仍有版权和通知义务。商业发布前另行核查 H.264、HEVC 和 AV1 在目标市场的许可。项目自身的许可由所有者决定。
