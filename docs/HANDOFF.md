@@ -8,4 +8,5 @@
 - Windows 重打包或路径改变后若出现网络访问弹窗，核对 Romate 主机路径并允许专用网络，详见 [排障](TROUBLESHOOTING.md)。
 - `cmd/romate-signaling` 提供 TLS 会合服务，`internal/rendezvous` 保存 Go 协议实现。Windows `wan.go` 和 Android `WanOffer` 处理跨网邀请。使用 `--signal` 复测本机 HTTPS 连接，使用根目录的 `go test ./...` 检查鉴权、加密和强制 TURN 中继。
 - Windows `device.go` 和 Android `DeviceProof` 管理本地持久身份。测试脚本在 `--signal` 模式支持 `--device-dir`、`--pair-device` 和 `--expect-revoked`。完成首次绑定、两端应用重启后重连、Windows 撤销后拒绝的模拟器验证。
-- 真机测试按用户安排后置，继续完成账号登录、设备在线状态及跨实际公网的直连和中继测试。 [构建指南](BUILD_GUIDE.md) · [部署](DEPLOYMENT.md)
+- `-accounts-db` 启用账号和设备目录。Android 账号页通过 HTTPS 注册和登录，Windows 以独立设备凭证发布在线状态并注册会合。设备目录尚未承担连接邀请的分发。 [构建指南](BUILD_GUIDE.md) · [部署](DEPLOYMENT.md)
+- 真机测试按用户安排后置，继续完成目录发起连接、会话恢复及跨实际公网的直连和中继测试。

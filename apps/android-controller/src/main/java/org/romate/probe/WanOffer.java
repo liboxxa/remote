@@ -37,13 +37,7 @@ final class WanOffer implements SessionOffer {
         if ("bound".equals(mode) && !bindings.contains(host)) {
             throw new IllegalArgumentException("此 Windows 设备尚未绑定");
         }
-        URI origin = URI.create(fields[1]);
-        if (!"https".equals(origin.getScheme()) || origin.getHost() == null || origin.getUserInfo() != null
-                || origin.getPort() == 0 || origin.getPort() > 65535 || origin.getQuery() != null
-                || origin.getFragment() != null
-                || !(origin.getRawPath().isEmpty() || "/".equals(origin.getRawPath()))) {
-            throw new IllegalArgumentException("信令地址必须为 HTTPS 主机地址");
-        }
+        URI origin = SignalHttp.origin(fields[1]);
         path = origin.resolve("/v1/rendezvous/" + fields[2] + "/");
         crypto = new RendezvousCrypto(fields[2], Base64.getUrlDecoder().decode(fields[3]));
         http = new SignalHttp(fields[4]);

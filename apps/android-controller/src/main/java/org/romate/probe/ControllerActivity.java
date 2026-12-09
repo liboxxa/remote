@@ -139,6 +139,9 @@ public final class ControllerActivity extends Activity {
         var probe = appearance.button("本地解码测试", false, false);
         probe.setOnClickListener(view -> startActivity(new Intent(this, ProbeActivity.class)));
         addSpaced(card, probe, appearance.dp(8), appearance.dp(48));
+        var account = appearance.button("账号与在线设备", false, false);
+        account.setOnClickListener(view -> startActivity(new Intent(this, AccountActivity.class)));
+        addSpaced(card, account, appearance.dp(8), appearance.dp(48));
 
         var center = new LinearLayout(this);
         center.setOrientation(LinearLayout.VERTICAL);

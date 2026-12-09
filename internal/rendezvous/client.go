@@ -8,12 +8,29 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
 type Client struct {
 	Origin string
 	HTTP   *http.Client
+}
+
+const PresencePath = "/v1/host/presence/"
+
+func SplitDeviceToken(token string) (id, secret string, valid bool) {
+	id, secret, separated := strings.Cut(token, ".")
+	return id, secret, separated && ValidToken(id, 16) && ValidToken(secret, 32)
+}
+
+func (c Client) Presence(ctx context.Context, token, lease string, online bool) error {
+	method := http.MethodPut
+	if !online {
+		method = http.MethodDelete
+	}
+	_, _, err := c.send(ctx, method, PresencePath+lease, token, "", nil, http.StatusNoContent)
+	return err
 }
 
 func (c Client) Register(ctx context.Context, id, enrollment string, credentials Registration) error {
@@ -62,11 +79,16 @@ func (c Client) Await(ctx context.Context, id, direction, token string) ([]byte,
 
 func (c Client) request(ctx context.Context, method, id, suffix, token, content string, body []byte,
 	accepted ...int) ([]byte, int, error) {
-	target := c.Origin + Path + id
+	target := Path + id
 	if suffix != "" {
 		target += "/" + suffix
 	}
-	request, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(body))
+	return c.send(ctx, method, target, token, content, body, accepted...)
+}
+
+func (c Client) send(ctx context.Context, method, path, token, content string, body []byte,
+	accepted ...int) ([]byte, int, error) {
+	request, err := http.NewRequestWithContext(ctx, method, c.Origin+path, bytes.NewReader(body))
 	if err != nil {
 		return nil, 0, err
 	}
@@ -91,5 +113,5 @@ func (c Client) request(ctx context.Context, method, id, suffix, token, content 
 			return data, response.StatusCode, err
 		}
 	}
-	return nil, response.StatusCode, fmt.Errorf("signaling %s %s returned HTTP %d", method, suffix, response.StatusCode)
+	return nil, response.StatusCode, fmt.Errorf("signaling %s returned HTTP %d", method, response.StatusCode)
 }

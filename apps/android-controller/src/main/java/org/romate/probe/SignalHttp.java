@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.Proxy;
 import java.net.URI;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
@@ -22,6 +23,17 @@ final class SignalHttp {
     private final AtomicReference<HttpsURLConnection> connection = new AtomicReference<>();
     private final SSLSocketFactory socketFactory;
     private volatile boolean cancelled;
+
+    static URI origin(String value) {
+        URI origin = URI.create(value);
+        if (!"https".equals(origin.getScheme()) || origin.getHost() == null || origin.getUserInfo() != null
+                || origin.getPort() == 0 || origin.getPort() > 65535 || origin.getRawQuery() != null
+                || origin.getRawFragment() != null
+                || !(origin.getRawPath().isEmpty() || "/".equals(origin.getRawPath()))) {
+            throw new IllegalArgumentException("信令地址必须为 HTTPS 主机地址");
+        }
+        return origin;
+    }
 
     static final class Reply {
         final int status;
@@ -73,7 +85,9 @@ final class SignalHttp {
             https.setInstanceFollowRedirects(false);
             https.setUseCaches(false);
             https.setRequestMethod(method);
-            https.setRequestProperty("Authorization", "Bearer " + bearer);
+            if (bearer != null && !bearer.isEmpty()) {
+                https.setRequestProperty("Authorization", "Bearer " + bearer);
+            }
             if (body != null) {
                 https.setRequestProperty("Content-Type", contentType);
                 https.setDoOutput(true);
@@ -87,7 +101,7 @@ final class SignalHttp {
                 }
             }
             int status = https.getResponseCode();
-            if (status != 200) return new Reply(status, new byte[0]);
+            if (status < 200 || status >= 300 || status == 204) return new Reply(status, new byte[0]);
             try (var stream = https.getInputStream()) {
                 var output = new ByteArrayOutputStream();
                 byte[] buffer = new byte[4096];

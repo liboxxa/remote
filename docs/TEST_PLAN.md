@@ -36,3 +36,8 @@
 - 在仓库根目录运行 `go test -count=1 ./internal/rendezvous ./server/signaling`，验证密文篡改、越权、重放和到期。TURN 用例使用信令生成的两种角色凭证、强制两个 Pion 端仅选中继并核对实际数据回传。
 - 跨网验证追加 `--device-dir <新的本机目录> --pair-device`，检查首次绑定。保留同一目录并省略 `--pair-device` 再执行一次，确认应用进程重启后识别原设备。用 Windows 主机的 `-list-devices` 找到测试控制设备 ID，通过 `-forget-device <ID>` 撤销，再执行一次并追加 `--expect-revoked`。在 Android 连接页的「已绑定设备」中解除该测试主机绑定并检查列表状态。
 - 部署测试信令和 Coturn 后，将 Windows 与 Android 分别接入独立网络，记录连接所选候选类型、网络协议、首帧时间和 TCP/TLS 兜底行为。
+
+## 账号和在线设备
+
+- 运行 `go test -race -count=1 ./server/signaling ./internal/rendezvous`。验证登录限速、账号隔离、登录和在线过期、数据库关闭重开、设备移除后心跳和会合失效。
+- 按 [账号验证步骤](BUILD_GUIDE.md#使用账号查看在线设备) 在模拟器完成注册和登录。先查看新登记设备离线，再启动该 Windows 主机观测在线。从主机复制邀请，核对后批准并检查实际 H.264 播放。主机退出后核查离线，删除测试设备后确认原凭证失效。

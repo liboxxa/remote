@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"strings"
@@ -27,7 +28,13 @@ func runWAN(parent context.Context, endpoint, ca string, source videoSource, pat
 		return err
 	}
 	enrollment := os.Getenv("ROMATE_ENROLLMENT_TOKEN")
-	if !rendezvous.ValidToken(enrollment, 32) {
+	deviceToken := os.Getenv("ROMATE_DEVICE_TOKEN")
+	if deviceToken != "" {
+		if _, _, ok := rendezvous.SplitDeviceToken(deviceToken); !ok || device == nil {
+			return errors.New("ROMATE_DEVICE_TOKEN must be a registered host credential, with -device-dir configured")
+		}
+		enrollment = deviceToken
+	} else if !rendezvous.ValidToken(enrollment, 32) {
 		return errors.New("ROMATE_ENROLLMENT_TOKEN must contain the signaling service enrollment token")
 	}
 	httpClient, pin, err := signalingClient(ca)
@@ -60,6 +67,13 @@ func runWAN(parent context.Context, endpoint, ca string, source videoSource, pat
 	config, err := client.Candidates(exchange, invitation.ID, host)
 	if err != nil {
 		return err
+	}
+	if deviceToken != "" {
+		release, err := maintainPresence(lifetime, client, deviceToken)
+		if err != nil {
+			return err
+		}
+		defer release()
 	}
 
 	announce(pattern)
@@ -151,6 +165,43 @@ func runWAN(parent context.Context, endpoint, ca string, source videoSource, pat
 	cancel()
 	<-closed
 	return nil
+}
+
+func maintainPresence(parent context.Context, client rendezvous.Client, token string) (func(), error) {
+	lease, err := rendezvous.RandomToken(16)
+	if err != nil {
+		return nil, err
+	}
+	if err := client.Presence(parent, token, lease, true); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(parent)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(15 * time.Second)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				probe, stop := context.WithTimeout(ctx, 5*time.Second)
+				err := client.Presence(probe, token, lease, true)
+				stop()
+				if err != nil && ctx.Err() == nil {
+					log.Printf("Device presence update failed: %v", err)
+				}
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+		offline, stop := context.WithTimeout(context.Background(), 2*time.Second)
+		defer stop()
+		_ = client.Presence(offline, token, lease, false)
+	}, nil
 }
 
 func publishDecline(ctx context.Context, client rendezvous.Client, invitation rendezvous.Invitation, host string) error {

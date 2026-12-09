@@ -47,7 +47,7 @@ func TestTemporaryTURNCredentialsRelayWebRTC(t *testing.T) {
 		t.Fatal(err)
 	}
 	enrollment := token(t)
-	handler, err := New(enrollment, ice)
+	handler, err := New(enrollment, ice, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

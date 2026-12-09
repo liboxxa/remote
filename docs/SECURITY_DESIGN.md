@@ -23,3 +23,7 @@ Windows 主机明确展示连接请求，手动批准、Pion 连接及可靠数�
 Windows 通过可信渠道把高熵邀请交给预期的访客，Android 同时核对信令服务的 TLS 身份。凭借仅端点持有的邀请种子验证 SDP 及其中的 DTLS 指纹，信令服务保管角色凭证的哈希和加密内容。Windows 先验证提议，再展示本地授权及核对码。TURN 传输受 WebRTC 的 DTLS/SRTP 保护。邀请一旦泄露，取得它的人可发起待批准的访客请求。邀请应在三分钟内使用，避免写入共享日志。 [会合 API](API.md) · [RFC 8827](https://www.rfc-editor.org/rfc/rfc8827.html)
 
 启用设备目录后，Windows 使用当前用户的 DPAPI 保护持久私钥，Android 使用 Android Keystore 签名。两端对具体会合、角色、对端身份和 SDP 签名，提议核对码也覆盖这些字段。首次绑定由 Windows 显式开启，并在两端核对后批准。普通绑定会话要求两端保存的设备 ID 与签名匹配，并继续逐次授权。撤销影响后续会话，当前会话使用现有断开操作结束。 [设备签名格式](API.md#绑定设备的邀请) · [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) · [Android Keystore](https://developer.android.com/privacy-and-security/keystore)
+
+## 操作员账号和在线状态
+
+账号密码通过 Argon2id 和各自的随机盐保存。登录按账号与来源网络限速，密码哈希计算最多四个并行。注册还要求独立的部署注册令牌。操作员会话与 Windows 注册使用不同的凭证，服务在发放后只保存其哈希。每个账号的云端设备目录仅对本账号可见，登记凭证只能用于该设备的信令注册和在线租约。账号登记与持久端点配对同时生效时，Windows 仍要求本机逐次批准。 [账号 API](API.md#操作员账号和注册设备) · [OWASP 密码存储](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)

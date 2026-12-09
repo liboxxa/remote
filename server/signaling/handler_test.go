@@ -34,7 +34,7 @@ func TestSessionOverTLS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler, err := New(enrollment, ice)
+	handler, err := New(enrollment, ice, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,10 +143,10 @@ func TestSessionOverTLS(t *testing.T) {
 }
 
 func TestTLSRequiredAndEnrollmentValidated(t *testing.T) {
-	if _, err := New(strings.Repeat("!", 43), ICE{}); err == nil {
+	if _, err := New(strings.Repeat("!", 43), ICE{}, nil); err == nil {
 		t.Fatal("invalid enrollment token accepted")
 	}
-	handler, err := New(token(t), ICE{})
+	handler, err := New(token(t), ICE{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

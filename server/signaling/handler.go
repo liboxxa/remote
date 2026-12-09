@@ -21,6 +21,7 @@ const capacity = 256
 type Handler struct {
 	enrollment [32]byte
 	ice        ICE
+	directory  *Directory
 	now        func() time.Time
 	active     chan struct{}
 	mu         sync.Mutex
@@ -29,6 +30,7 @@ type Handler struct {
 
 type room struct {
 	expires       time.Time
+	deviceID      string
 	host, guest   [32]byte
 	offer, answer message
 	finished      chan struct{}
@@ -39,15 +41,18 @@ type message struct {
 	sealed []byte
 }
 
-func New(enrollment string, ice ICE) (*Handler, error) {
-	if !rendezvous.ValidToken(enrollment, 32) {
+func New(enrollment string, ice ICE, directory *Directory) (*Handler, error) {
+	if !(enrollment == "" && directory != nil) && !rendezvous.ValidToken(enrollment, 32) {
 		return nil, errors.New("enrollment must be a 32-byte unpadded base64url token")
 	}
-	return &Handler{enrollment: sha256.Sum256([]byte(enrollment)), ice: ice, now: time.Now,
+	return &Handler{enrollment: sha256.Sum256([]byte(enrollment)), ice: ice, directory: directory, now: time.Now,
 		rooms: make(map[string]*room), active: make(chan struct{}, 128)}, nil
 }
 
 func (h *Handler) Sweep() {
+	if h.directory != nil {
+		h.directory.sweep()
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.purge(h.now())
@@ -73,6 +78,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	if h.directory != nil && (strings.HasPrefix(r.URL.Path, "/v1/accounts/") ||
+		r.URL.Path == "/v1/devices" || strings.HasPrefix(r.URL.Path, "/v1/devices/") ||
+		strings.HasPrefix(r.URL.Path, rendezvous.PresencePath)) {
+		h.directory.serve(w, r, h.removeDeviceRooms)
+		return
+	}
 	path, ok := strings.CutPrefix(r.URL.Path, rendezvous.Path)
 	id, part, subresource := strings.Cut(path, "/")
 	if !ok || !rendezvous.ValidToken(id, 16) || (subresource && part != rendezvous.Offer &&
@@ -82,7 +93,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok || !rendezvous.ValidToken(token, 32) {
+	if !ok {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -91,11 +102,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPut {
 			w.Header().Set("Allow", http.MethodPut)
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		} else if !matches(supplied, h.enrollment) {
+			return
+		}
+		deviceID, authorized := h.registrationHost(token, supplied)
+		if !authorized {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 		} else {
-			h.register(w, r, id)
+			h.register(w, r, id, deviceID)
 		}
+		return
+	}
+	if !rendezvous.ValidToken(token, 32) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
 
@@ -141,7 +159,28 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *Handler) register(w http.ResponseWriter, r *http.Request, id string) {
+func (h *Handler) registrationHost(token string, digest [32]byte) (string, bool) {
+	if rendezvous.ValidToken(token, 32) && matches(digest, h.enrollment) {
+		return "", true
+	}
+	if h.directory == nil {
+		return "", false
+	}
+	return h.directory.hostID(token)
+}
+
+func (h *Handler) removeDeviceRooms(deviceID string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for id, room := range h.rooms {
+		if room.deviceID == deviceID {
+			close(room.finished)
+			delete(h.rooms, id)
+		}
+	}
+}
+
+func (h *Handler) register(w http.ResponseWriter, r *http.Request, id, deviceID string) {
 	if !contentType(r, "application/json") {
 		http.Error(w, "expected application/json", http.StatusUnsupportedMediaType)
 		return
@@ -157,6 +196,10 @@ func (h *Handler) register(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if deviceID != "" && !h.directory.hasDevice(deviceID) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
 	now := h.now()
 	h.purge(now)
 	if h.rooms[id] != nil {
@@ -168,7 +211,8 @@ func (h *Handler) register(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	h.rooms[id] = &room{
-		expires: now.Add(rendezvous.TTL), host: sha256.Sum256([]byte(req.Host)), guest: sha256.Sum256([]byte(req.Guest)),
+		expires: now.Add(rendezvous.TTL), deviceID: deviceID,
+		host: sha256.Sum256([]byte(req.Host)), guest: sha256.Sum256([]byte(req.Guest)),
 		offer: message{ready: make(chan struct{})}, answer: message{ready: make(chan struct{})}, finished: make(chan struct{}),
 	}
 	w.WriteHeader(http.StatusCreated)
@@ -191,7 +235,7 @@ func (h *Handler) publish(w http.ResponseWriter, r *http.Request, room *room, sl
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if !h.now().Before(room.expires) {
+	if !room.available(h.now()) {
 		http.NotFound(w, r)
 		return
 	}
@@ -224,18 +268,27 @@ func (h *Handler) await(w http.ResponseWriter, r *http.Request, room *room, slot
 	case <-room.finished:
 		http.NotFound(w, r)
 	case <-wait.C:
-		if h.now().Before(room.expires) {
+		if room.available(h.now()) {
 			w.WriteHeader(http.StatusNoContent)
 		} else {
 			http.NotFound(w, r)
 		}
 	case <-slot.ready:
-		if !h.now().Before(room.expires) {
+		if !room.available(h.now()) {
 			http.NotFound(w, r)
 			return
 		}
 		w.Header().Set("Content-Type", rendezvous.Binary)
 		_, _ = w.Write(slot.sealed)
+	}
+}
+
+func (r *room) available(now time.Time) bool {
+	select {
+	case <-r.finished:
+		return false
+	default:
+		return now.Before(r.expires)
 	}
 }
 

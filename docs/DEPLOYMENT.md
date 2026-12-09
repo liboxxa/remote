@@ -11,6 +11,12 @@ CGO_ENABLED=0 go build -trimpath -o out/romate-signaling ./cmd/romate-signaling
 
 运行命令前由服务管理器注入注册令牌。由非特权账户运行，用 TLS 探测 `GET /healthz` 并期待 `204`。受信任证书工作时，Windows 主机用 `-signal https://signal.example.com:8443`。实验室自签证书操作见 [构建指南](BUILD_GUIDE.md#在模拟器验证跨网邀请)。
 
+### 账号和设备目录
+
+向服务追加 `-accounts-db /var/lib/romate/accounts.db`，用服务账户独占本地数据库目录并限制文件读取权限。账号和设备登记保存在 bbolt，登录会话和在线状态随服务进程重建。服务只允许一个实例打开该数据库文件。需要账号注册时，由服务管理器注入 `ROMATE_SIGNUP_TOKEN`。该令牌使用独立的 32 字节随机数，以无填充 Base64url 编码。登记完毕后可移除注册令牌并重启，已注册账号仍可登录。
+
+仅使用逐设备注册时，服务无需配置全局 `ROMATE_ENROLLMENT_TOKEN`。Windows 主机改用操作员创建的 `ROMATE_DEVICE_TOKEN`，并启用本地 `-device-dir`。每个凭证独立撤销。 [账号和设备操作](BUILD_GUIDE.md#使用账号查看在线设备) · [接口](API.md#操作员账号和注册设备)
+
 ## STUN 和 TURN
 
 `ROMATE_STUN_URLS` 和 `ROMATE_TURN_URLS` 支持空格分隔的地址列表，总数最多八个。启用 TURN 时，`ROMATE_TURN_SECRET` 需包含另一组 32 个随机字节的无填充 Base64url，并与 Coturn 的 `static-auth-secret` 一致。信令签发的角色凭证在邀请到期后十五分钟到期。
@@ -23,6 +29,6 @@ turnserver -c /etc/turnserver.conf
 
 示例命令中的 ICE 地址由信令进程读取，Coturn 自身读取其配置文件。以 [Coturn 配置示例](../infra/coturn/turnserver.conf.example) 为起点，替换域名、证书路径和密钥，按部署环境配置公网地址及出网限制。示例使用 3478/UDP、5349/TCP 和 49160–49359/UDP，分别用于 STUN 或 TURN、TLS TURN、媒体中继。限额按实际带宽预算调整。 [Coturn 配置参考](https://github.com/coturn/coturn/blob/master/examples/etc/turnserver.conf)
 
-当前服务适合单实例测试。持久设备账户、自动证书续期、集中审计、连续监控及公开部署验收仍待完成。启用云资源或修改生产配置前取得授权。
+当前服务适合单实例测试。自动证书续期、集中审计、连续监控及公开部署验收仍待完成。启用云资源或修改生产配置前取得授权。
 
 部署现状见 [进度](PROGRESS.md)。

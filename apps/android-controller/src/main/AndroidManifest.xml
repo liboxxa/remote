@@ -3,6 +3,8 @@
     <application android:label="Romate" android:allowBackup="false"
         android:usesCleartextTraffic="false">
         <activity android:name=".ProbeActivity" android:exported="false" />
+        <activity android:name=".AccountActivity" android:exported="false"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
         <activity android:name=".ControllerActivity" android:exported="true"
             android:theme="@android:style/Theme.Material.NoActionBar">
             <intent-filter>

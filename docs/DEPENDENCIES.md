@@ -14,3 +14,5 @@
 先使用平台能力与浏览器内置 WebRTC 验证。上述项目的代码未引入。硬件探针可选使用 [NVENC API 头文件](https://github.com/FFmpeg/nv-codec-headers/tree/n12.2.72.0)，固定版本为 `n12.2.72.0`。该头文件采用 MIT 许可，构建脚本校验 SHA-256 并保留原版权声明。运行时使用操作系统上已安装的 NVIDIA 驱动库。集成前记录具体版本和传递依赖。GPL/AGPL、LGPL 的分发或网络服务义务需按实际使用方式审查。宽松许可仍有版权和通知义务。商业发布前另行核查 H.264、HEVC 和 AV1 在目标市场的许可。项目自身的许可由所有者决定。
 
 Windows 主机使用 [Pion WebRTC v4.2.29](https://github.com/pion/webrtc/releases/tag/v4.2.29)（MIT），信令集成测试使用 [Pion TURN v5.1.3](https://github.com/pion/turn/releases/tag/v5.1.3)（MIT）。通过根目录的 `go.sum` 校验依赖。Android 初期使用系统 WebView 提供 WebRTC，应用内没有捆绑第三方 JavaScript 库。
+
+可选账号目录使用 [bbolt v1.4.3](https://github.com/etcd-io/bbolt/tree/v1.4.3)（MIT）持久化账号与设备。密码校验使用现有 [golang.org/x/crypto v0.48.0](https://pkg.go.dev/golang.org/x/crypto@v0.48.0/argon2)（BSD-3-Clause）的 Argon2id。

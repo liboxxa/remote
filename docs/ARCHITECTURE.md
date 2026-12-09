@@ -5,6 +5,7 @@ flowchart LR
   A[Android 控制端] <-->|WebRTC 媒体和数据通道| W[Windows 被控端]
   A <-->|认证与信令| S[Go 控制平面]
   W <-->|设备状态与信令| S
+  S -->|账号和设备登记| D[本地 bbolt]
   A <-->|直连不足时转发加密流量| T[Coturn]
   W <--> T
 ```
@@ -15,7 +16,9 @@ Phase 0 的 Windows 和 Android 验证程序独立运行。Phase 1 用本机可�
 - [连接路径](NETWORK_DESIGN.md)
 - [权限和密钥](SECURITY_DESIGN.md)
 
-现有 Phase 1 实现由 Windows 本地 NVENC 编码进程、Go/Pion 局域网端点和 Android 应用内 WebView 组成。端点间直接发送视频，无中心媒体服务。Android 原生层完成证书固定的 HTTPS 信令，WebView 只执行包内的 WebRTC 接收代码。Windows 按独立批准启用基本键鼠控制。持久设备身份和独立信令继续按阶段推进。
+Windows 本地 NVENC 编码进程、Go/Pion 端点和 Android WebView 建立媒体链路。Android 原生层负责 HTTPS 信令及设备签名，WebView 执行包内的 WebRTC 接收代码。Windows 按独立批准启用基本键鼠控制。
+
+跨网控制平面支持一次性邀请和可选账号目录。操作员从 Android 注册 Windows 设备，主机用独立凭证发布在线状态并创建会合。设备端身份和登录会话之间保持独立的权限检查。 [账号存储决策](adr/0002-account-directory-storage.md)
 
 ## 界面方向
 

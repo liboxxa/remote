@@ -19,13 +19,14 @@ func main() {
 	address := flag.String("listen", "127.0.0.1:8443", "HTTPS address")
 	cert := flag.String("cert", "", "PEM TLS certificate")
 	key := flag.String("key", "", "PEM TLS private key")
+	accounts := flag.String("accounts-db", "", "local database path for optional operator accounts and registered hosts")
 	flag.Parse()
-	if err := run(*address, *cert, *key); err != nil {
+	if err := run(*address, *cert, *key, *accounts); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(address, cert, key string) error {
+func run(address, cert, key, accounts string) error {
 	if cert == "" || key == "" {
 		return errors.New("-cert and -key are required")
 	}
@@ -33,7 +34,18 @@ func run(address, cert, key string) error {
 	if err != nil {
 		return err
 	}
-	handler, err := signaling.New(os.Getenv("ROMATE_ENROLLMENT_TOKEN"), ice)
+	var directory *signaling.Directory
+	signup := os.Getenv("ROMATE_SIGNUP_TOKEN")
+	if accounts != "" {
+		directory, err = signaling.OpenDirectory(accounts, signup)
+		if err != nil {
+			return err
+		}
+		defer directory.Close()
+	} else if signup != "" {
+		return errors.New("ROMATE_SIGNUP_TOKEN requires -accounts-db")
+	}
+	handler, err := signaling.New(os.Getenv("ROMATE_ENROLLMENT_TOKEN"), ice, directory)
 	if err != nil {
 		return err
 	}

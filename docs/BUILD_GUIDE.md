@@ -101,3 +101,17 @@ python scripts/Test-LanEmulator.py --signal https://192.168.1.30:8443 --signal-c
 ```
 
 撤销会拒绝随后发起的连接。已建立的会话可从 Windows 使用 `stop` 或关闭控制状态窗口结束。重装 Android 会重新生成设备密钥，需再次绑定。
+
+## 使用账号查看在线设备
+
+先按 [账号部署步骤](DEPLOYMENT.md#账号和设备目录) 启动信令服务。打开 Android 的「账号与在线设备」，输入 HTTPS 地址、账号和密码。使用实验室证书时填写 SHA-256 证书指纹。首次注册点击「注册」展开注册令牌字段，填写部署方分发的令牌，再点击「注册」。已有账号直接登录。
+
+在账号下点击「添加 Windows」，命名并生成注册凭证。安全保存凭证，然后在 Windows PowerShell 中输入它并按原流程启动主机。
+
+```powershell
+$env:ROMATE_DEVICE_TOKEN = Read-Host -MaskInput 'Windows 注册凭证'
+./out/windows/Release/romate-lan-host.exe -signal https://signal.example.com:8443 -device-dir out/local-device -pair-device -encoder ./out/windows/Release/romate-nvenc-probe.exe
+Remove-Item Env:ROMATE_DEVICE_TOKEN
+```
+
+已有端点绑定时省略 `-pair-device`。测试自签证书时追加 `-signal-ca`。运行中的 Windows 主机会在列表显示「在线」，退出后标为「离线」。Android 从连接页输入 Windows 终端给出的短期邀请。账号设备列表和端点信任各自保留身份，首次访问仍需核对并在 Windows 批准。
