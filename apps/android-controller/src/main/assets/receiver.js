@@ -48,12 +48,22 @@ async function reportStats(receiver) {
     }
     try {
         const stats = await receiver.peer.getStats();
-        const inbound = [...stats.values()].find(report =>
+        const reports = [...stats.values()];
+        const inbound = reports.find(report =>
             report.type === 'inbound-rtp' && report.kind === 'video' &&
             report.framesDecoded > 0);
         if (inbound && session === receiver && screenVideo.videoWidth && screenVideo.videoHeight) {
+            const transport = stats.get(inbound.transportId) ?? reports.find(report =>
+                report.type === 'transport' && report.dtlsState === 'connected' &&
+                report.selectedCandidatePairId);
+            const pair = stats.get(transport?.selectedCandidatePairId);
+            const local = stats.get(pair?.localCandidateId)?.candidateType;
+            const remote = stats.get(pair?.remoteCandidateId)?.candidateType;
+            const path = local === 'relay' || remote === 'relay' ? 'relay' : (local && remote ? 'direct' : '');
+            const rtt = pair?.currentRoundTripTime;
             RomateLink.updateVideo(receiver.id, inbound.framesDecoded,
-                screenVideo.videoWidth, screenVideo.videoHeight);
+                screenVideo.videoWidth, screenVideo.videoHeight, path,
+                Number.isFinite(rtt) && rtt >= 0 ? Math.round(rtt * 1000) : -1);
         }
     } catch {
         // 统计读取可与关闭并发，连接状态负责发送断开事件。

@@ -332,12 +332,15 @@ public final class ControllerActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void updateVideo(int id, int frames, int width, int height) {
+        public void updateVideo(int id, int frames, int width, int height, String path, int rttMillis) {
             if (frames > 0 && width > 0 && width <= 1280 && height > 0 && height <= 720) {
+                String route = "relay".equals(path) ? "中继" : "direct".equals(path) ? "直连" : "";
+                String network = route.isEmpty() ? "" : " · " + route
+                        + (rttMillis >= 0 ? " " + rttMillis + " ms" : "");
                 runOnUiThread(() -> {
                     if (id == generation && current != null) {
                         status.setText((controlGranted ? "键鼠已授权" : "已连接") + " · H.264 "
-                                + width + "×" + height + " · 已解码 " + frames + " 帧");
+                                + width + "×" + height + " · 已解码 " + frames + " 帧" + network);
                     }
                 });
             }

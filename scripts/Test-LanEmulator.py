@@ -99,7 +99,10 @@ def verify_control(adb, find_node, tap, host, dimensions):
                 except RuntimeError as error:
                     raise RuntimeError(f"the Windows test target at {(left, top, right, bottom)} is obscured "
                                        f"(control window: {window_rect(status)})") from error
-                adb("shell", "input", "tap", *video_point(desktop_point))
+                center = video_point(desktop_point)
+                if win.GetAncestor(win.WindowFromPoint(desktop_point), 2) != handle:
+                    raise RuntimeError("the Windows test target is obscured")
+                adb("shell", "input", "tap", *center)
                 await_event(lambda entries: "left-up" in entries)
                 if win.GetForegroundWindow() != handle:
                     raise RuntimeError("refusing to type outside the Windows test window")
@@ -156,6 +159,7 @@ def main():
     parser.add_argument("--encoder", default="out/windows/Release/romate-nvenc-probe.exe")
     parser.add_argument("--desktop", action="store_true", help="verify the actual supervised desktop")
     parser.add_argument("--control", action="store_true", help="test control with a dedicated Windows window")
+    parser.add_argument("--expect-path", choices=("direct", "relay"))
     args = parser.parse_args()
     if args.control and not args.desktop:
         parser.error("--control requires --desktop")
@@ -262,11 +266,15 @@ def main():
             print("Both endpoints displayed the same approval code.", flush=True)
             host_command(("control " if args.control else "allow ") + code[1])
             host_line(lambda line: "Screen sharing is active" in line)
-            video = find_node(lambda n: re.search(r"已解码 [1-9][0-9]* 帧", n.get("text", "")), 25)
+            expected_path = {"direct": "直连", "relay": "中继"}.get(args.expect_path, "")
+            video = find_node(lambda n: expected_path in n.get("text", "")
+                              and re.search(r"已解码 [1-9][0-9]* 帧", n.get("text", "")), 25)
             stats = re.search(r"H\.264 (\d+)×(\d+) · 已解码 (\d+) 帧", video["text"])
             if not stats:
                 raise RuntimeError("Android reported malformed decoded video statistics")
             print(f"Android decoded H.264 {stats[1]}x{stats[2]}, frames={stats[3]}.", flush=True)
+            if args.expect_path:
+                print(f"Android confirmed the {args.expect_path} WebRTC path.", flush=True)
             if args.control:
                 verify_control(adb, find_node, tap, host, (int(stats[1]), int(stats[2])))
                 return

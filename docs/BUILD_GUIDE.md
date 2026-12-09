@@ -78,7 +78,7 @@ go build -trimpath -o out/windows/Release/romate-signaling.exe ./cmd/romate-sign
 在另一个终端运行自动验证。Android 依次尝试错误指纹与正确邀请。主机校验访客提交的加密提议后显示核对码，测试驱动代为批准。
 
 ```powershell
-python scripts/Test-LanEmulator.py --signal https://192.168.1.30:8443 --signal-ca out/signaling-test/server.pem --desktop
+python scripts/Test-LanEmulator.py --signal https://192.168.1.30:8443 --signal-ca out/signaling-test/server.pem --desktop --expect-path direct
 ```
 
 手动验证时运行 Windows 主机程序并生成邀请。
@@ -87,4 +87,4 @@ python scripts/Test-LanEmulator.py --signal https://192.168.1.30:8443 --signal-c
 ./out/windows/Release/romate-lan-host.exe -signal https://192.168.1.30:8443 -signal-ca out/signaling-test/server.pem -encoder ./out/windows/Release/romate-nvenc-probe.exe
 ```
 
-粘贴终端输出的 `romate2` 邀请，并按局域网流程批准观看或启用并批准控制。运行信令服务的窗口可用 Ctrl+C 结束。
+粘贴终端输出的 `romate2` 邀请，并按局域网流程批准观看或启用并批准控制。Android 在取得候选对统计后，于会话栏显示「直连」或「中继」和可用的网络往返时间。需要断言中继时可使用 `--expect-path relay`。运行信令服务的窗口可用 Ctrl+C 结束。

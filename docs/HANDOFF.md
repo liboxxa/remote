@@ -7,4 +7,4 @@
 - 使用 `scripts/Test-LanEmulator.py --desktop` 验证仅观看。追加 `--control` 验证鼠标、键盘文本及模拟器应用意外结束。脚本启动专用 Windows 文本框核对输入。
 - Windows 重打包或路径改变后若出现网络访问弹窗，核对 Romate 主机路径并允许专用网络，详见 [排障](TROUBLESHOOTING.md)。
 - `cmd/romate-signaling` 提供 TLS 会合服务，`internal/rendezvous` 保存 Go 协议实现。Windows `wan.go` 和 Android `WanOffer` 处理跨网邀请。使用 `--signal` 复测本机 HTTPS 连接，使用根目录的 `go test ./...` 检查鉴权、加密和强制 TURN 中继。
-- 真机测试按用户安排后置。继续完成连接路径诊断、持久设备身份及跨实际公网的直连和中继测试。 [构建指南](BUILD_GUIDE.md) · [部署](DEPLOYMENT.md)
+- Android 在会话栏显示实际直连／中继和网络 RTT。真机测试按用户安排后置，继续完成持久设备身份及跨实际公网的直连和中继测试。 [构建指南](BUILD_GUIDE.md) · [部署](DEPLOYMENT.md)
