@@ -25,16 +25,39 @@ func main() {
 	control := flag.Bool("enable-control", false, "offer separate approval for keyboard and mouse")
 	signaling := flag.String("signal", "", "HTTPS signaling origin for an attended cross-network session")
 	signalCA := flag.String("signal-ca", "", "trust one private signaling certificate and pin it in the invitation")
+	deviceDir := flag.String("device-dir", "", "local NTFS directory for Windows identity and controller bindings")
+	pairDevice := flag.Bool("pair-device", false, "permit binding a controller after local confirmation")
+	listDevices := flag.Bool("list-devices", false, "list trusted controller IDs without starting a session")
+	forgetDevice := flag.String("forget-device", "", "revoke a controller ID without starting a session")
 	flag.Parse()
+	if *listDevices || *forgetDevice != "" {
+		if err := manageDevices(*deviceDir, *forgetDevice, *listDevices); err != nil {
+			log.Print(err)
+			os.Exit(1)
+		}
+		return
+	}
+	var device *hostDevice
+	if *pairDevice && *deviceDir == "" || *deviceDir != "" && *signaling == "" {
+		log.Fatal("device binding requires -device-dir and -signal")
+	}
+	if *deviceDir != "" {
+		var err error
+		device, err = loadHostDevice(*deviceDir, *pairDevice)
+		if err != nil {
+			log.Fatal(err)
+		}
+	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
-	if err := run(ctx, *address, *signaling, *signalCA, *encoder, *pattern, *control, os.Stdin); err != nil {
+	if err := run(ctx, *address, *signaling, *signalCA, *encoder, *pattern, *control, device, os.Stdin); err != nil {
 		log.Print(err)
 		os.Exit(1)
 	}
 }
 
-func run(parent context.Context, address, signaling, ca, encoder string, pattern, enableControl bool, console io.Reader) error {
+func run(parent context.Context, address, signaling, ca, encoder string, pattern, enableControl bool,
+	device *hostDevice, console io.Reader) error {
 	if pattern && enableControl {
 		return errors.New("keyboard and mouse require live desktop capture")
 	}
@@ -61,7 +84,7 @@ func run(parent context.Context, address, signaling, ca, encoder string, pattern
 		if address != "" {
 			return errors.New("-listen and -signal are mutually exclusive")
 		}
-		return runWAN(ctx, signaling, ca, source, pattern, enableControl, readConsole(ctx, stop, console))
+		return runWAN(ctx, signaling, ca, source, pattern, enableControl, device, readConsole(ctx, stop, console))
 	}
 	if ca != "" {
 		return errors.New("-signal-ca requires -signal")

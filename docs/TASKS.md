@@ -20,5 +20,6 @@
 | P1 | HTTPS 信令与加密 SDP 邀请 | VERIFIED | 本机信令与 Android API 35 模拟器完成授权、视频解码和主动断开 |
 | P1 | STUN 配置与短期 TURN 凭证 | IMPLEMENTED | 本地 TURN 强制中继交换 WebRTC 数据已通过，公网 Coturn 和限制 UDP 的网络待测 |
 | P1 | Android 会话路径与 RTT | IMPLEMENTED | 直连显示经模拟器验证，中继显示由浏览器统计替身覆盖 |
-| P1 | 持久设备身份及跨公网实测 | TODO | 分开记录 NAT、直连、TURN UDP 和 TURN TCP/TLS |
+| P1 | 跨网持久设备身份与本地绑定 | VERIFIED | 模拟器首次绑定、两端重启后的重新认证、Windows 撤销后的拒绝均通过 |
+| P1 | 账号登录、设备在线状态及跨公网实测 | TODO | 分开记录 NAT、直连、TURN UDP 和 TURN TCP/TLS |
 | P1 | 弱网、产品功能与发布 | TODO | 见 [路线](ROADMAP.md) |

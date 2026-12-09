@@ -21,7 +21,7 @@ import (
 const declinedAnswer = "ROMATE2:DECLINED"
 
 func runWAN(parent context.Context, endpoint, ca string, source videoSource, pattern, enableControl bool,
-	commands <-chan string) error {
+	device *hostDevice, commands <-chan string) error {
 	origin, err := rendezvous.Origin(endpoint)
 	if err != nil {
 		return err
@@ -64,7 +64,11 @@ func runWAN(parent context.Context, endpoint, ca string, source videoSource, pat
 
 	announce(pattern)
 	fmt.Println("Copy this one-use signaling invitation directly to the controller. Expires in three minutes.")
-	fmt.Println(invitation.Code(origin, pin))
+	code := invitation.Code(origin, pin)
+	if device != nil {
+		code = "romate3" + strings.TrimPrefix(code, "romate2") + " " + device.id + " " + device.mode
+	}
+	fmt.Println(code)
 
 	box, err := client.Await(exchange, invitation.ID, rendezvous.Offer, host)
 	if err != nil {
@@ -74,18 +78,35 @@ func runWAN(parent context.Context, endpoint, ca string, source videoSource, pat
 	if err != nil {
 		return err
 	}
+	var controllerID string
+	peerLabel := "encrypted signaling"
 	digest := sha256.Sum256([]byte(description))
-	check := hex.EncodeToString(digest[:4])
-	factory, approved := approveSession(exchange, "encrypted signaling", check, enableControl, commands)
+	if device != nil {
+		controllerID, description, err = rendezvous.VerifyDevice(description, rendezvous.Offer,
+			device.mode, invitation.ID, device.id)
+		if err != nil {
+			return err
+		}
+		known, err := device.knows(controllerID)
+		if err != nil {
+			return err
+		}
+		if !known && device.mode != "pair" {
+			return publishDecline(exchange, client, invitation, host)
+		}
+		peerLabel = "bound controller " + controllerID
+		if !known {
+			peerLabel = "new controller (will be bound on approval) " + controllerID
+		}
+		digest = rendezvous.DeviceTranscript(rendezvous.Offer, device.mode, invitation.ID,
+			controllerID, device.id, description)
+	}
+	factory, approved := approveSession(exchange, peerLabel, hex.EncodeToString(digest[:4]), enableControl, commands)
 	if !approved {
 		if exchange.Err() != nil {
 			return exchange.Err()
 		}
-		reply, err := invitation.Seal(rendezvous.Answer, declinedAnswer)
-		if err != nil {
-			return err
-		}
-		return client.Publish(exchange, invitation.ID, rendezvous.Answer, host, reply)
+		return publishDecline(exchange, client, invitation, host)
 	}
 
 	peer, err := newWANPeer(config)
@@ -100,6 +121,26 @@ func runWAN(parent context.Context, endpoint, ca string, source videoSource, pat
 		stop()
 		<-closed
 	}()
+	if device != nil {
+		answer, err = rendezvous.SignDevice(device.key, "answer/"+rendezvous.SHA256Hex([]byte(description)),
+			device.mode, invitation.ID, controllerID, answer)
+		if err != nil {
+			return err
+		}
+		if device.mode == "pair" {
+			if err := device.bind(controllerID); err != nil {
+				return err
+			}
+		} else {
+			known, err := device.knows(controllerID)
+			if err != nil {
+				return err
+			}
+			if !known {
+				return publishDecline(exchange, client, invitation, host)
+			}
+		}
+	}
 	reply, err := invitation.Seal(rendezvous.Answer, answer)
 	if err != nil {
 		return err
@@ -110,6 +151,14 @@ func runWAN(parent context.Context, endpoint, ca string, source videoSource, pat
 	cancel()
 	<-closed
 	return nil
+}
+
+func publishDecline(ctx context.Context, client rendezvous.Client, invitation rendezvous.Invitation, host string) error {
+	reply, err := invitation.Seal(rendezvous.Answer, declinedAnswer)
+	if err != nil {
+		return err
+	}
+	return client.Publish(ctx, invitation.ID, rendezvous.Answer, host, reply)
 }
 
 func signalingClient(ca string) (*http.Client, string, error) {

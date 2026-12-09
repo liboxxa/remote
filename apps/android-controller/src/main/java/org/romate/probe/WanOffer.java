@@ -1,5 +1,6 @@
 package org.romate.probe;
 
+import android.content.SharedPreferences;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -13,12 +14,28 @@ final class WanOffer implements SessionOffer {
     private final URI path;
     private final RendezvousCrypto crypto;
     private final SignalHttp http;
+    private final SharedPreferences bindings;
+    private final String room;
+    private final String host;
+    private final String mode;
+    private DeviceProof device;
 
-    WanOffer(String invitation) {
+    WanOffer(String invitation, SharedPreferences bindings) {
         String[] fields = invitation.trim().split("\\s+");
-        if (fields.length != 5 || !fields[0].equals("romate2")
+        boolean trusted = fields[0].equals("romate3");
+        if (!(trusted ? fields.length == 7 : fields.length == 5 && fields[0].equals("romate2"))
                 || !fields[2].matches("[A-Za-z0-9_-]{22}") || !fields[3].matches("[A-Za-z0-9_-]{43}")) {
-            throw new IllegalArgumentException("跨网邀请格式无效，请复制完整的 romate2 邀请");
+            throw new IllegalArgumentException("跨网邀请格式无效，请复制完整的邀请");
+        }
+        if (trusted && (!fields[5].matches("[0-9a-f]{64}") || !fields[6].matches("pair|bound"))) {
+            throw new IllegalArgumentException("跨网邀请中的设备身份无效");
+        }
+        this.bindings = bindings;
+        room = fields[2];
+        host = trusted ? fields[5] : "";
+        mode = trusted ? fields[6] : "";
+        if ("bound".equals(mode) && !bindings.contains(host)) {
+            throw new IllegalArgumentException("此 Windows 设备尚未绑定");
         }
         URI origin = URI.create(fields[1]);
         if (!"https".equals(origin.getScheme()) || origin.getHost() == null || origin.getUserInfo() != null
@@ -34,16 +51,34 @@ final class WanOffer implements SessionOffer {
 
     @Override
     public JSONArray iceServers() throws Exception {
+        if (!host.isEmpty()) {
+            device = DeviceProof.load();
+            if ("bound".equals(mode) && !device.id.equals(bindings.getString(host, ""))) {
+                throw new IOException("本机设备身份已变更，请重新绑定 Windows");
+            }
+        }
         var response = http.send(path.resolve("ice"), "GET", crypto.guestToken(), null, null, 16000, 8192);
         if (response.status != 200) throw new IOException("获取 ICE 配置失败（HTTP " + response.status + "）");
         return new JSONObject(response.utf8()).getJSONArray("iceServers");
     }
 
     @Override
+    public boolean pairing() {
+        return "pair".equals(mode);
+    }
+
+    @Override
+    public String comparisonCode(String sdp) {
+        if (device == null) return SessionOffer.confirmation(sdp);
+        return DeviceProof.digest(DeviceProof.transcript("offer", mode, room, device.id, host, sdp)).substring(0, 8);
+    }
+
+    @Override
     public String exchange(String sdp) throws Exception {
         String token = crypto.guestToken();
+        String message = device == null ? sdp : device.sign(mode, room, host, sdp);
         var offer = http.send(path.resolve("offer"), "PUT", token, "application/octet-stream",
-                crypto.seal("offer", sdp), 16000, RendezvousCrypto.MAX_BOX);
+                crypto.seal("offer", message), 16000, RendezvousCrypto.MAX_BOX);
         if (offer.status != 204) throw new IOException("提交跨网邀请失败（HTTP " + offer.status + "）");
         long end = System.nanoTime() + TimeUnit.MINUTES.toNanos(3);
         while (!http.cancelled() && System.nanoTime() < end) {
@@ -51,7 +86,15 @@ final class WanOffer implements SessionOffer {
                     16000, RendezvousCrypto.MAX_BOX);
             if (answer.status == 200) {
                 String description = crypto.open("answer", answer.body);
-                if ("ROMATE2:DECLINED".equals(description)) throw new IOException("Windows 主机拒绝了连接");
+                if ("ROMATE2:DECLINED".equals(description)) {
+                    throw new IOException("Windows 主机拒绝了连接或已解除设备绑定");
+                }
+                if (device != null) {
+                    description = device.verify(description, mode, room, host, sdp);
+                    if (pairing() && !http.cancelled() && !bindings.edit().putString(host, device.id).commit()) {
+                        throw new IOException("无法保存 Windows 设备绑定");
+                    }
+                }
                 return description;
             }
             if (answer.status != 204) throw new IOException("跨网邀请已失效（HTTP " + answer.status + "）");

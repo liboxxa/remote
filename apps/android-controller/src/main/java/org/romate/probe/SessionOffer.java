@@ -1,5 +1,6 @@
 package org.romate.probe;
 
+import android.content.SharedPreferences;
 import org.json.JSONArray;
 
 import java.nio.charset.StandardCharsets;
@@ -8,9 +9,9 @@ import java.util.Locale;
 import java.util.concurrent.Executor;
 
 interface SessionOffer {
-    static SessionOffer from(String invitation) {
+    static SessionOffer from(String invitation, SharedPreferences bindings) {
         String value = invitation.trim();
-        return value.matches("(?s)^romate2\\s.*") ? new WanOffer(value) : new LanOffer(value);
+        return value.matches("(?s)^romate[23]\\s.*") ? new WanOffer(value, bindings) : new LanOffer(value);
     }
 
     static String confirmation(String sdp) {
@@ -29,6 +30,14 @@ interface SessionOffer {
 
     default JSONArray iceServers() throws Exception {
         return new JSONArray();
+    }
+
+    default String comparisonCode(String sdp) {
+        return confirmation(sdp);
+    }
+
+    default boolean pairing() {
+        return false;
     }
 
     String exchange(String sdp) throws Exception;

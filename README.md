@@ -12,7 +12,7 @@ Romate 面向 Android 手机和平板控制 Windows 10/11，目标是高清、�
 ## 快速启动
 
 - 局域网连接：构建 Windows Pion 主机和 Android APK，粘贴一次性邀请并在 Windows 分别批准观看或键鼠控制。
-- 跨网邀请：启动 [HTTPS 信令](docs/DEPLOYMENT.md)，使用同一个 Android 连接页打开主机生成的短期邀请。
+- 跨网邀请：启动 [HTTPS 信令](docs/DEPLOYMENT.md)，使用同一个 Android 连接页打开主机生成的短期邀请。可启用 [设备绑定](docs/BUILD_GUIDE.md#绑定控制设备)，让两端在重新连接时验证保存的设备身份。
 - Windows 采集诊断：编译并运行 DXGI 探针，生成 H.264 验证片段。
 - Android 本地解码诊断：在 Android 11+ 真机或模拟器播放验证片段，观察解码器和输出帧数。
 - WebRTC：运行本地验证页面，观察实际编解码器、连接路径和数据通道回显。

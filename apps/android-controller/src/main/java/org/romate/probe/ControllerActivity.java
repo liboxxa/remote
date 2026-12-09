@@ -1,7 +1,9 @@
 package org.romate.probe;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.text.InputFilter;
 import android.text.InputType;
@@ -53,6 +55,8 @@ public final class ControllerActivity extends Activity {
     private Button disconnect;
     private WebView receiver;
     private SessionOffer current;
+    private SharedPreferences bindings;
+    private Button devices;
     private int generation;
     private boolean submitted;
     private boolean ready;
@@ -109,7 +113,7 @@ public final class ControllerActivity extends Activity {
         invitation.setId(View.generateViewId());
         invitationLabel.setLabelFor(invitation.getId());
         addSpaced(card, invitationLabel, appearance.dp(20), -2);
-        invitation.setHint("romate1 …");
+        invitation.setHint("粘贴邀请");
         invitation.setSingleLine();
         invitation.setTextSize(15);
         invitation.setTextColor(SessionAppearance.INK);
@@ -128,6 +132,10 @@ public final class ControllerActivity extends Activity {
         connect.setEnabled(false);
         connect.setOnClickListener(view -> connect());
         addSpaced(card, connect, appearance.dp(10), appearance.dp(48));
+        bindings = getSharedPreferences("bound-windows-v1", MODE_PRIVATE);
+        devices = appearance.button("已绑定设备", false, false);
+        devices.setOnClickListener(view -> showDevices());
+        addSpaced(card, devices, appearance.dp(8), appearance.dp(48));
         var probe = appearance.button("本地解码测试", false, false);
         probe.setOnClickListener(view -> startActivity(new Intent(this, ProbeActivity.class)));
         addSpaced(card, probe, appearance.dp(8), appearance.dp(48));
@@ -197,7 +205,7 @@ public final class ControllerActivity extends Activity {
 
     private void connect() {
         try {
-            current = SessionOffer.from(invitation.getText().toString());
+            current = SessionOffer.from(invitation.getText().toString(), bindings);
         } catch (IllegalArgumentException invalid) {
             footer.setVisibility(View.VISIBLE);
             status.setText(invalid.getMessage());
@@ -207,6 +215,7 @@ public final class ControllerActivity extends Activity {
         footer.setVisibility(View.VISIBLE);
         submitted = false;
         connect.setEnabled(false);
+        devices.setEnabled(false);
         disconnect.setVisibility(View.VISIBLE);
         mode.setText("连接中");
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -231,6 +240,23 @@ public final class ControllerActivity extends Activity {
         });
     }
 
+    private void showDevices() {
+        String[] ids = bindings.getAll().keySet().stream().sorted().toArray(String[]::new);
+        var dialog = new AlertDialog.Builder(this).setTitle("已绑定设备").setNegativeButton("关闭", null);
+        if (ids.length == 0) {
+            dialog.setMessage("还没有绑定 Windows 设备。").show();
+            return;
+        }
+        String[] names = java.util.Arrays.stream(ids).map(id -> "Windows · " + id.substring(0, 16))
+                .toArray(String[]::new);
+        dialog.setItems(names, (list, index) -> new AlertDialog.Builder(this)
+                .setTitle("解除设备绑定")
+                .setMessage(ids[index])
+                .setNegativeButton("取消", null)
+                .setPositiveButton("解除绑定", (confirmation, action) -> bindings.edit().remove(ids[index]).apply())
+                .show()).show();
+    }
+
     private void stop(String reason) {
         ++generation;
         controlGranted = false;
@@ -242,6 +268,7 @@ public final class ControllerActivity extends Activity {
         receiver.evaluateJavascript("window.stopReceiver()", null);
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         connect.setEnabled(ready);
+        devices.setEnabled(true);
         disconnect.setVisibility(View.GONE);
         mode.setText("远程桌面");
         receiver.setVisibility(View.INVISIBLE);
@@ -315,8 +342,9 @@ public final class ControllerActivity extends Activity {
                 SessionOffer offered = current;
                 offerWorker.execute(() -> {
                     try {
-                        String confirmation = SessionOffer.confirmation(sdp);
-                        update(id, "等待主机确认 · 核对码 " + confirmation);
+                        String confirmation = offered.comparisonCode(sdp);
+                        String purpose = offered.pairing() ? " · 绑定设备" : "";
+                        update(id, "等待主机确认" + purpose + " · 核对码 " + confirmation);
                         String answer = offered.exchange(sdp);
                         runOnUiThread(() -> {
                             if (id == generation && current != null) {

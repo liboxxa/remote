@@ -155,6 +155,9 @@ def main():
     target.add_argument("--listen")
     target.add_argument("--signal")
     parser.add_argument("--signal-ca")
+    parser.add_argument("--device-dir")
+    parser.add_argument("--pair-device", action="store_true")
+    parser.add_argument("--expect-revoked", action="store_true")
     parser.add_argument("--host", default="out/windows/Release/romate-lan-host.exe")
     parser.add_argument("--encoder", default="out/windows/Release/romate-nvenc-probe.exe")
     parser.add_argument("--desktop", action="store_true", help="verify the actual supervised desktop")
@@ -163,6 +166,9 @@ def main():
     args = parser.parse_args()
     if args.control and not args.desktop:
         parser.error("--control requires --desktop")
+    if ((args.device_dir and not args.signal)
+            or ((args.pair_device or args.expect_revoked) and not args.device_dir)):
+        parser.error("device binding requires --signal and --device-dir")
 
     def adb(*command):
         return subprocess.check_output(
@@ -213,6 +219,10 @@ def main():
         command += ["-signal", args.signal]
         if args.signal_ca:
             command += ["-signal-ca", args.signal_ca]
+        if args.device_dir:
+            command += ["-device-dir", args.device_dir]
+        if args.pair_device:
+            command.append("-pair-device")
     else:
         command += ["-listen", args.listen]
     if not args.desktop:
@@ -248,21 +258,34 @@ def main():
             host.stdin.flush()
 
         try:
-            invitation = host_line(lambda line: line.startswith(("romate1 ", "romate2 ")))
-            if not invitation.endswith(" -"):
-                wrong_pin = invitation[:-1] + ("0" if invitation[-1] != "0" else "1")
-                paste(wrong_pin)
+            invitation = host_line(lambda line: line.startswith(("romate1 ", "romate2 ", "romate3 ")))
+            fields = invitation.split()
+            pin_index = 3 if fields[0] == "romate1" else 4
+            pin = fields[pin_index]
+            if pin != "-":
+                fields[pin_index] = pin[:-1] + ("0" if pin[-1] != "0" else "1")
+                paste(" ".join(fields))
                 failure = find_node(lambda n: n.get("text", "").startswith("连接失败"), 20)
                 if not any(term in failure["text"].lower() for term in ("fingerprint", "certificate", "证书")):
                     raise RuntimeError("a mismatched certificate pin did not cause a TLS error")
                 print("Android rejected the incorrect TLS certificate pin.", flush=True)
 
             paste(invitation)
+            if args.expect_revoked:
+                find_node(lambda n: "已解除设备绑定" in n.get("text", ""), 25)
+                if host.wait(timeout=12) != 0:
+                    raise RuntimeError("revocation did not close the host attempt cleanly")
+                print("Windows rejected the revoked controller before approval.", flush=True)
+                return
             awaiting = find_node(lambda n: n.get("text", "").startswith("等待主机确认"), 15)
             request = host_line(lambda line: line.startswith("Incoming session request"))
             code = re.search(r"Compare code ([a-f0-9]{8})", request)
             if not code or code[1] not in awaiting["text"]:
                 raise RuntimeError("Android and Windows displayed different confirmation codes")
+            if args.device_dir:
+                expected = "new controller" if args.pair_device else "bound controller"
+                if expected not in request:
+                    raise RuntimeError("Windows did not recognize the expected controller binding state")
             print("Both endpoints displayed the same approval code.", flush=True)
             host_command(("control " if args.control else "allow ") + code[1])
             host_line(lambda line: "Screen sharing is active" in line)

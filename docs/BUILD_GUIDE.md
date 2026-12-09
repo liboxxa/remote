@@ -88,3 +88,16 @@ python scripts/Test-LanEmulator.py --signal https://192.168.1.30:8443 --signal-c
 ```
 
 粘贴终端输出的 `romate2` 邀请，并按局域网流程批准观看或启用并批准控制。Android 在取得候选对统计后，于会话栏显示「直连」或「中继」和可用的网络往返时间。需要断言中继时可使用 `--expect-path relay`。运行信令服务的窗口可用 Ctrl+C 结束。
+
+## 绑定控制设备
+
+为当前 Windows 用户准备一个本机 NTFS 目录保存设备身份与绑定。第一次连接在跨网主机命令末尾加入 `-device-dir out/local-device -pair-device`，将输出的 `romate3` 邀请发给 Android，确认 Android 显示「绑定设备」并核对两端的八位码，然后批准。测试时可用单独的目录。
+
+此后启动命令保留相同 `-device-dir`，省略 `-pair-device`，并分发新的邀请。每次仍在 Windows 批准观看或键鼠。Android 可从连接页「已绑定设备」查看 ID 并解除本机绑定。Windows 可在会话结束后列出或撤销控制设备。
+
+```powershell
+./out/windows/Release/romate-lan-host.exe -device-dir out/local-device -list-devices
+./out/windows/Release/romate-lan-host.exe -device-dir out/local-device -forget-device <控制设备的完整ID>
+```
+
+撤销会拒绝随后发起的连接。已建立的会话可从 Windows 使用 `stop` 或关闭控制状态窗口结束。重装 Android 会重新生成设备密钥，需再次绑定。

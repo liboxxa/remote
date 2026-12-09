@@ -10,7 +10,7 @@ Phase 1 连接需要主机本地确认。配对应绑定设备公钥和本次会
 
 主机开启临时自签 P-256 证书，Android 对邀请中的证书 DER SHA-256 做固定校验，继续使用系统主机名校验。HTTPS 不跟随重定向。双方先通过可信渠道交换邀请，HTTP 携带的 256 位令牌在两分钟内单次兑换。核对码关联同一个 SDP，其用途是帮助操作者确认屏幕上待处理的那次连接。证书指纹、邀请令牌与 WebRTC DTLS 指纹分别约束 TLS 服务、授权资格和媒体对端。
 
-Windows 主机明确展示连接请求，手动批准、Pion 连接及可靠数据通道打开后，才启动桌面编码。Android 退至后台或操作断开时终止会话。Android WebView 只加载包内资源。Windows WebRTC 的远端地址限私有 IPv4，回环仅用于回环绑定。持久化设备绑定及生产安全审查待后续交付。
+Windows 主机明确展示连接请求，手动批准、Pion 连接及可靠数据通道打开后，才启动桌面编码。Android 退至后台或操作断开时终止会话。Android WebView 只加载包内资源。Windows WebRTC 的远端地址限私有 IPv4，回环仅用于回环绑定。局域网持久绑定及生产安全审查待后续交付。
 
 ## 本地键鼠授权与释放
 
@@ -21,3 +21,5 @@ Windows 主机明确展示连接请求，手动批准、Pion 连接及可靠数�
 ## 跨网邀请
 
 Windows 通过可信渠道把高熵邀请交给预期的访客，Android 同时核对信令服务的 TLS 身份。凭借仅端点持有的邀请种子验证 SDP 及其中的 DTLS 指纹，信令服务保管角色凭证的哈希和加密内容。Windows 先验证提议，再展示本地授权及核对码。TURN 传输受 WebRTC 的 DTLS/SRTP 保护。邀请一旦泄露，取得它的人可发起待批准的访客请求。邀请应在三分钟内使用，避免写入共享日志。 [会合 API](API.md) · [RFC 8827](https://www.rfc-editor.org/rfc/rfc8827.html)
+
+启用设备目录后，Windows 使用当前用户的 DPAPI 保护持久私钥，Android 使用 Android Keystore 签名。两端对具体会合、角色、对端身份和 SDP 签名，提议核对码也覆盖这些字段。首次绑定由 Windows 显式开启，并在两端核对后批准。普通绑定会话要求两端保存的设备 ID 与签名匹配，并继续逐次授权。撤销影响后续会话，当前会话使用现有断开操作结束。 [设备签名格式](API.md#绑定设备的邀请) · [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) · [Android Keystore](https://developer.android.com/privacy-and-security/keystore)
