@@ -93,6 +93,17 @@ python scripts/Test-LanEmulator.py --signal https://192.168.1.30:8443 --signal-c
 
 粘贴终端输出的 `romate2` 邀请，并按局域网流程批准观看或启用并批准控制。Android 在取得候选对统计后，于会话栏显示「直连」或「中继」和可用的网络往返时间。需要断言中继时可使用 `--expect-path relay`。运行信令服务的窗口可用 Ctrl+C 结束。
 
+### 在模拟器验证 TURN 兜底
+
+使用同一台 Windows 电脑运行 HTTPS 信令、Windows 被控端和 TURN 测试进程。`scripts/fixtures/turn-relay` 只监听明确指定的私有 IPv4 地址，使用与信令服务相同的 `ROMATE_TURN_SECRET`，中继仅能发往该测试地址。在两个进程的环境中设置相同的随机密钥。下列 `<私有IPv4>` 指 Windows 主机用于模拟器测试的地址。
+
+```powershell
+go build -trimpath -o out/windows/Release/romate-test-turn.exe ./scripts/fixtures/turn-relay
+./out/windows/Release/romate-test-turn.exe -listen '<私有IPv4>:8478'
+```
+
+在信令服务进程的环境中配置 `$env:ROMATE_TURN_URLS='turn:<私有IPv4>:8478?transport=tcp'`，启动同一套测试信令服务。使用 `python scripts/Test-LanEmulator.py --signal <HTTPS地址> --signal-ca <测试证书> --desktop --expect-path direct --restart-relay tcp`。UDP 用例将信令服务 URL 的 `transport` 改为 `udp`，重启测试信令，然后使用 `--restart-relay udp --turn-udp-port 8478`。 [验收步骤](TEST_PLAN.md#turn-中继兜底)
+
 ## 绑定控制设备
 
 为当前 Windows 用户准备一个本机 NTFS 目录保存设备身份与绑定。第一次连接在跨网主机命令末尾加入 `-device-dir out/local-device -pair-device`，将输出的 `romate3` 邀请发给 Android，确认 Android 显示「绑定设备」并核对两端的八位码，然后批准。测试时可用单独的目录。

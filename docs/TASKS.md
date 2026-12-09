@@ -18,12 +18,13 @@
 | P0 | 局域网键鼠与断线释放 | VERIFIED | 模拟器发送实际点击和文字，强制终止后 Windows 释放鼠标。Go 测试覆盖键盘释放及仅观看拒绝输入 |
 | P1 | 基础 CI | VERIFIED | Windows 与 Android 作业均有通过记录 |
 | P1 | HTTPS 信令与加密 SDP 邀请 | VERIFIED | 本机信令与 Android API 35 模拟器完成授权、视频解码和主动断开 |
-| P1 | STUN 配置与短期 TURN 凭证 | IMPLEMENTED | 本地 TURN 强制中继交换 WebRTC 数据已通过，公网 Coturn 和限制 UDP 的网络待测 |
-| P1 | Android 会话路径与 RTT | IMPLEMENTED | 直连显示经模拟器验证，中继显示由浏览器统计替身覆盖 |
+| P1 | STUN 配置与短期 TURN 凭证 | IMPLEMENTED | 本地强制中继的数据通道测试和模拟器观看测试均已通过，实际公网 NAT 和 Coturn 待验收 |
+| P1 | Android 显示直连 UDP、中继 UDP/TCP 与 RTT | VERIFIED | 模拟器在实际视频会话中显示路径、协议和 RTT，TLS 显示随生产端点验收 |
 | P1 | 跨网持久设备身份与本地绑定 | VERIFIED | 模拟器首次绑定、两端重启后的重新认证、Windows 撤销后的拒绝均通过 |
 | P1 | 账号注册登录与在线设备 | VERIFIED | Android 模拟器看到实际 Windows 上线和退出，Go 覆盖账号隔离和租约过期 |
 | P1 | 从已绑定设备目录发起连接 | VERIFIED | 模拟器经 Windows 批准播放桌面，原进程接收并拒绝下一次请求 |
 | P1 | 原路径短时恢复与输入保护 | VERIFIED | 模拟器 7 秒丢包后恢复，26 秒丢包时结束，两端 Pion 验证输入释放和重新同步 |
 | P1 | ICE Restart 更换已批准会话的直连路径 | VERIFIED | 本机 HTTPS 信令和 Android API 35 隔离模拟器连续两次更换 UDP 端口，保留仅观看授权 |
+| P1 | 从直连切换到 TURN UDP 或 TCP | VERIFIED | 隔离模拟器分别屏蔽直连 UDP，原已批准会话经本机测试中继持续解码 |
 | P1 | 独立公网端点和真实网络切换 | TODO | 分开记录 NAT、直连、TURN UDP、TURN TCP/TLS 和 Wi-Fi/移动数据交接 |
 | P1 | 弱网、产品功能与发布 | TODO | 见 [路线](ROADMAP.md) |

@@ -53,3 +53,9 @@
 
 - 使用隔离模拟器连接本机 HTTPS 信令和 Windows 主机，运行 `scripts/Test-LanEmulator.py --signal <HTTPS地址> --signal-ca <测试证书> --desktop --expect-path direct --restart-ports`。脚本两次屏蔽当前 Windows 测试进程的 IPv4 UDP 端口，在两轮原端口都保持屏蔽的情况下，核对主机收到新心跳、模拟器继续通过直连解码、仅观看授权仍然生效，最后清除测试规则。
 - Go HTTPS 集成测试覆盖主机租约、角色、重放、跨轮密文拒绝以及会合到期。真实网络验收分别记录公网直连、TURN UDP 和 TURN TCP/TLS，以及 Android Wi-Fi 与移动数据切换。 [构建指南](BUILD_GUIDE.md)
+
+## TURN 中继兜底
+
+- 用独立的本机 TURN 测试进程和短期信令凭证启动会话。先等待 Android 在 Windows 对照核对码并批准后显示直连 H.264 画面。
+- 在 `RomateLanApi35` 内封堵到该 Windows 测试进程 IPv4 地址的直连 UDP。UDP 用例保留测试 TURN 监听端口，TCP 用例保持该地址的 UDP 封堵。旧路径继续封堵时，连续读取两次增加的解码帧数，要求状态栏显示预期的 `中继 UDP` 或 `中继 TCP`，且仅观看权限依然生效。Android 主动断开后检查 Windows 正常退出，脚本清理测试规则。
+- 在实际部署环境另测 Coturn、TURN TLS 及两端跨公网的可达性。 [复现命令](BUILD_GUIDE.md#在模拟器验证-turn-兜底)

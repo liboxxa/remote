@@ -11,4 +11,5 @@
 - `-accounts-db` 启用账号和设备目录。Windows 用 `-directory` 开启已绑定设备的列表连接，`directory.go` 管理轮询和每次连接的临时密钥。Android `DirectoryInvite` 处理签名与加密种子，`DirectorySessionActivity` 启动原有会话界面。 [构建指南](BUILD_GUIDE.md) · [部署](DEPLOYMENT.md)
 - `apps/windows-host/lan/recovery.go` 与 Android `receiver.js` 管理原会话的短时恢复，键鼠重新启用依赖有序通道同步。脚本 `--loss-seconds` 在隔离模拟器验证短断恢复及长断结束。
 - `apps/windows-host/lan/restart.go` 和 `server/signaling/restart.go` 负责跨网 ICE Restart 的加密协商及信令租约。`--restart-ports` 在隔离模拟器内两次屏蔽旧端口，验证原只读会话经新端口继续解码。
+- `scripts/fixtures/turn-relay` 提供仅向指定测试地址转发的本机 TURN 中继。`--restart-relay tcp` 和 `--restart-relay udp` 验证已批准会话从直连切到中继，并核对连续增加的解码帧与 Android 显示的传输协议。 [实测步骤](BUILD_GUIDE.md#在模拟器验证-turn-兜底)
 - 真机测试按用户安排后置。独立公网端点的直连、中继和实际网络切换待测。

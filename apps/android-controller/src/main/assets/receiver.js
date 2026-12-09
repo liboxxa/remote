@@ -73,12 +73,15 @@ async function reportStats(receiver) {
                 report.type === 'transport' && report.dtlsState === 'connected' &&
                 report.selectedCandidatePairId);
             const pair = stats.get(transport?.selectedCandidatePairId);
-            const local = stats.get(pair?.localCandidateId)?.candidateType;
-            const remote = stats.get(pair?.remoteCandidateId)?.candidateType;
-            const path = local === 'relay' || remote === 'relay' ? 'relay' : (local && remote ? 'direct' : '');
+            const local = stats.get(pair?.localCandidateId);
+            const remote = stats.get(pair?.remoteCandidateId);
+            const path = local?.candidateType === 'relay' || remote?.candidateType === 'relay'
+                ? 'relay' : (local?.candidateType && remote?.candidateType ? 'direct' : '');
+            const protocol = local?.candidateType === 'relay' ? (local.relayProtocol ?? '')
+                : (path === 'direct' ? (local.protocol ?? '') : '');
             const rtt = pair?.currentRoundTripTime;
             RomateLink.updateVideo(receiver.id, inbound.framesDecoded,
-                screenVideo.videoWidth, screenVideo.videoHeight, path,
+                screenVideo.videoWidth, screenVideo.videoHeight, path, protocol,
                 Number.isFinite(rtt) && rtt >= 0 ? Math.round(rtt * 1000) : -1);
         }
     } catch {

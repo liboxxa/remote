@@ -52,3 +52,14 @@ Windows 11、RTX 4070 Laptop GPU 与 Android API 35 隔离模拟器使用同一 
 ## 2026-12-10 直连 UDP 换路
 
 在同一 Windows 电脑运行 HTTPS 信令、Windows 被控端和 Android API 35 隔离模拟器。Windows 批准仅观看后，Android 起始解码统计为 94 帧。两轮依次阻断当时的主机 UDP 端口，保留第一轮的屏蔽规则直到测试结束。Windows 在报告中断后约 5 秒和 6 秒分别收到新路径的会话心跳。Android 两轮均继续解码 1152×720 H.264，界面采样帧数分别增长至 331 和 625，始终显示直连且仅观看。Android 主动断开后 Windows 正常退出。 [复现步骤](TEST_PLAN.md#跨网会合后的-ice-restart)
+
+## 2026-12-10 TURN UDP 和 TCP 兜底
+
+Windows 主机、HTTPS 信令和 Pion TURN 测试进程运行在同一台 Windows 电脑，控制端使用 Android API 35 隔离模拟器。Windows 分别在两次会话中批准仅观看，模拟器连接后先确认直连，再封堵到实验室主机的直连 UDP。UDP 用例保留指定 TURN 监听端口，TCP 用例继续封堵该地址的 UDP。两轮均在直连阻断期间连续读取到增加的 1152×720 H.264 解码帧，原会话保持仅观看，断开后 Windows 主机正常退出。
+
+| 回归用例 | 直连采样帧数 | 两次中继采样后的帧数 | 状态栏所示路径 |
+| --- | ---: | ---: | --- |
+| TURN UDP | 86 | 408 | 中继 UDP，1 ms |
+| TURN TCP | 366 | 636 | 中继 TCP，3 ms |
+
+表中的时延是同机环境下 ICE 候选对的单次 RTT 采样。公网时延、Coturn 部署和 TURN TLS 需要分别实测。 [复现步骤](TEST_PLAN.md#turn-中继兜底)

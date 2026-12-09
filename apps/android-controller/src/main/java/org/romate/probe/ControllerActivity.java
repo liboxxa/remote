@@ -463,10 +463,16 @@ public class ControllerActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void updateVideo(int id, int frames, int width, int height, String path, int rttMillis) {
+        public void updateVideo(int id, int frames, int width, int height, String path, String protocol, int rttMillis) {
             if (frames > 0 && width > 0 && width <= 1280 && height > 0 && height <= 720) {
                 String route = "relay".equals(path) ? "中继" : "direct".equals(path) ? "直连" : "";
-                String network = route.isEmpty() ? "" : " · " + route
+                String transport = switch (protocol == null ? "" : protocol) {
+                    case "udp" -> " UDP";
+                    case "tcp" -> " TCP";
+                    case "tls" -> " TLS";
+                    default -> "";
+                };
+                String network = route.isEmpty() ? "" : " · " + route + transport
                         + (rttMillis >= 0 ? " " + rttMillis + " ms" : "");
                 runOnUiThread(() -> {
                     if (id == generation && current != null) {

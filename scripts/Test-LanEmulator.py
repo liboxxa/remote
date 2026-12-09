@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 
 ACTIVITY = "org.romate.probe/.ControllerActivity"
 WINDOW_XML = "/sdcard/romate-verification.xml"
+VIDEO_STATS = re.compile(r"H\.264 (\d+)×(\d+) · 已解码 (\d+) 帧")
 
 
 def verify_control(adb, find_node, tap, host, dimensions):
@@ -169,6 +170,9 @@ def main():
     recovery.add_argument("--loss-seconds", type=int, choices=[*range(5, 19), *range(25, 31)],
                           metavar="5-18|25-30", help="drop LAN UDP to test recovery or expiry")
     recovery.add_argument("--restart-ports", action="store_true", help="replace the approved WAN session's direct UDP path")
+    recovery.add_argument("--restart-relay", choices=("udp", "tcp"),
+                          help="replace the approved direct path with the specified TURN transport")
+    parser.add_argument("--turn-udp-port", type=int, help="preserve this local TURN UDP listener during relay fallback")
     args = parser.parse_args()
     if args.control and not args.desktop:
         parser.error("--control requires --desktop")
@@ -184,8 +188,13 @@ def main():
             parser.error("--loss-seconds requires a private IPv4 LAN host")
         if not udp_host.is_private or udp_host.is_loopback:
             parser.error("--loss-seconds requires a private IPv4 LAN host")
-    if args.restart_ports and (not args.signal or args.expect_path != "direct" or args.control):
-        parser.error("--restart-ports requires a direct WAN viewing session")
+    if (args.restart_ports or args.restart_relay) and (not args.signal or args.expect_path != "direct" or args.control):
+        parser.error("ICE restart requires a direct WAN viewing session")
+    if args.restart_relay == "udp":
+        if not 1 <= (args.turn_udp_port or 0) <= 65535:
+            parser.error("--restart-relay udp requires --turn-udp-port")
+    elif args.turn_udp_port is not None:
+        parser.error("--turn-udp-port requires --restart-relay udp")
 
     def adb(*command):
         return subprocess.check_output(
@@ -314,7 +323,7 @@ def main():
             expected_path = {"direct": "直连", "relay": "中继"}.get(args.expect_path, "")
             video = find_node(lambda n: expected_path in n.get("text", "")
                               and re.search(r"已解码 [1-9][0-9]* 帧", n.get("text", "")), 25)
-            stats = re.search(r"H\.264 (\d+)×(\d+) · 已解码 (\d+) 帧", video["text"])
+            stats = VIDEO_STATS.search(video["text"])
             if not stats:
                 raise RuntimeError("Android reported malformed decoded video statistics")
             print(f"Android decoded H.264 {stats[1]}x{stats[2]}, frames={stats[3]}.", flush=True)
@@ -325,7 +334,7 @@ def main():
                 return
             if video["text"].startswith("键鼠已授权"):
                 raise RuntimeError("view-only approval enabled the Android input controls")
-            if args.loss_seconds or args.restart_ports:
+            if args.loss_seconds or args.restart_ports or args.restart_relay:
                 rule_id = "romate-test-" + uuid.uuid4().hex
                 def endpoints():
                     output = subprocess.check_output([
@@ -342,12 +351,12 @@ def main():
                     return result
 
                 def fresh(n):
-                    count = re.search(r"已解码 (\d+) 帧", n.get("text", ""))
-                    return count is not None and int(count[1]) > int(stats[3])
+                    sample = VIDEO_STATS.search(n.get("text", ""))
+                    return sample is not None and int(sample[3]) > int(stats[3])
 
                 installed = []
 
-                def block(sockets):
+                def block(sockets, except_port=None):
                     if not sockets:
                         raise RuntimeError("no test host UDP sockets found")
                     for address, port in sorted(sockets):
@@ -355,6 +364,8 @@ def main():
                             rule = (chain, "-p", "udp", side, address)
                             if port is not None:
                                 rule += (port_flag, str(port))
+                            if except_port is not None:
+                                rule += ("!", port_flag, str(except_port))
                             rule += ("-m", "comment", "--comment", rule_id, "-j", "DROP")
                             adb("shell", "su", "0", "iptables", "-w", "2", "-I", *rule)
                             installed.append(rule)
@@ -373,9 +384,20 @@ def main():
                             result = find_node(lambda n: fresh(n) and expected_path in n["text"], 20)
                             if not endpoints().difference(blocked) or result["text"].startswith("键鼠已授权"):
                                 raise RuntimeError("restart did not preserve viewing on new direct UDP ports")
-                            stats = re.search(r"H\.264 (\d+)×(\d+) · 已解码 (\d+) 帧", result["text"])
+                            stats = VIDEO_STATS.search(result["text"])
                             print(f"ICE restart {round_number} resumed decoding with all old ports blocked. "
                                   f"{result['text']}", flush=True)
+                    elif args.restart_relay:
+                        host_addresses = {(address, None) for address, _ in endpoints()}
+                        block(host_addresses, except_port=args.turn_udp_port)
+                        label = "中继 " + args.restart_relay.upper()
+                        result = find_node(lambda n: fresh(n) and label in n["text"], 20)
+                        stats = VIDEO_STATS.search(result["text"])
+                        result = find_node(lambda n: fresh(n) and label in n["text"], 12)
+                        if not result["text"].startswith("已连接"):
+                            raise RuntimeError("TURN fallback changed the viewing scope")
+                        print(f"Approved session resumed through TURN {args.restart_relay.upper()}. "
+                              f"{result['text']}", flush=True)
                     else:
                         block({(str(udp_host), None)})
                         blocked_at = time.monotonic()
