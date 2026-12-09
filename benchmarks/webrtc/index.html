@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Romate · WebRTC 回环验证</title>
+<link rel="icon" href="data:,">
+<main>
+    <h1>WebRTC 回环验证</h1>
+    <p>页面用测试图案验证同一浏览器内的两端连接。</p>
+    <button id="start">运行验证</button>
+    <label><input id="h264" type="checkbox">要求 H.264</label>
+    <p id="status" role="status">等待运行</p>
+    <video width="320" height="180" autoplay muted playsinline aria-label="收到的画面"></video>
+    <pre id="report"></pre>
+</main>
+<script type="module" src="/probe.js"></script>
+</html>
