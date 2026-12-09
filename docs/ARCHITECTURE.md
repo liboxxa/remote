@@ -14,3 +14,5 @@ Phase 0 的 Windows 和 Android 验证程序独立运行。Phase 1 用本机可�
 - [媒体链路](MEDIA_PIPELINE.md)
 - [连接路径](NETWORK_DESIGN.md)
 - [权限和密钥](SECURITY_DESIGN.md)
+
+现有 Phase 1 实现由 Windows 本地 NVENC 编码进程、Go/Pion 局域网端点和 Android 应用内 WebView 组成。端点间直接发送视频，无中心媒体服务。Android 原生层完成证书固定的 HTTPS 信令，WebView 只执行包内的 WebRTC 接收代码。持久设备身份、远程输入和独立信令继续按阶段推进。

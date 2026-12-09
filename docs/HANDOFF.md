@@ -1,8 +1,9 @@
 # 交接
 
-当前为 Phase 0。状态与硬件环境见 [进度](PROGRESS.md) 和 [性能](PERFORMANCE.md)。[构建指南](BUILD_GUIDE.md) 包含可运行的验证入口。
+目前已实现受主机逐次确认的 Windows 到 Android 局域网桌面观看。工作区中用 SDK 离线打包、在隔离的 `RomateLanApi35` 模拟器验证了真实桌面视频、身份核对和主动断开。
 
-- `apps/windows-host/main.cpp` 提供 DXGI 和 Media Foundation 软件探针。`nvenc_probe.cpp` 可编码生成纹理和真实桌面帧。继续拆出可持续发送的编码会话接口，接入 WebRTC，并测动态负载下的采集到编码时延。
-- `scripts/Build-AndroidProbe.ps1` 可生成调试 APK，API 35 模拟器已验证安装和启动。连接 Android 11+ 真机，安装并打开 Windows 测试片段，记录 MediaCodec 名称、90 帧和实际画面。
-- `benchmarks/webrtc/` 已完成浏览器同机媒体和回显测试。下一阶段的重点是局域网双端协商、端侧身份绑定和本机可见授权，之后才接入输入事件。
-- 私有 GitHub `origin/main` 已同步。后续按 [协作规范](../CONTRIBUTING.md) 小步提交并检查 CI。
+- `apps/windows-host/nvenc_probe.cpp` 提供原有诊断和 `--stream`。后者在同一 D3D11 设备上缩放并进行 NVENC 编码，输出帧边界明确的 Annex B 管道。
+- `apps/windows-host/lan` 是 Pion 局域网端点。Go 依赖锁在 `go.mod` 和 `go.sum`。应用不默认监听公网，不经中心服务器转发媒体。
+- `ControllerActivity` 和 APK 内的 `receiver.js` 提供配对、H.264 播放、帧统计和断开。Android 信令走系统 TLS 并固定证书，网页仅使用包内资源。
+- 本地复验使用 `scripts/Test-LanEmulator.py`。构建及启动命令见 [构建指南](BUILD_GUIDE.md)。
+- 下一阶段完成有授权的键鼠控制与断线清理。按用户安排用模拟器继续开发，真机性能验收等设备可用后补测。

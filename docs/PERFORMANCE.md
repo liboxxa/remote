@@ -28,3 +28,7 @@ Windows 11 24H2（26100），NVIDIA GeForce RTX 4070 Laptop GPU，驱动 616.56�
 | Android APK 冒烟 | 独立 Android API 35 x86_64 模拟器，调试 APK | 安装成功，应用冷启动成功，`am start -W` 报告 `TotalTime: 1072 ms`。 |
 
 浏览器回显是同机 DataChannel 往返时间。NVENC 测试纹理的吞吐来自低复杂度的 320×180 输入。桌面路径仅在低变化负载下确认了真实编码。端点画面到画面、输入到画面、持续帧率和跨网络带宽均待双端测量。验证命令见 [构建指南](BUILD_GUIDE.md)。
+
+## Android 模拟器局域网实测
+
+Windows 11 24H2 和 RTX 4070 Laptop GPU 使用 DXGI 采集真实 2560×1600 桌面。D3D11 保持宽高比缩放至 1152×720，NVENC 输出 H.264 Constrained Baseline Level 3.1。Pion 经本机 WLAN 私有 IPv4 地址与独立 Android API 35 x86_64 模拟器建立 WebRTC，两次运行中 Android WebView 报告 1152×720，解码统计分别为 81 帧和 117 帧。离线播放同一份 Windows 90 帧测试片段时，API 35 模拟器的 `c2.goldfish.h264.decoder` 向 Surface 提交 90 帧。测试包含错误证书拒绝、核对码一致和远程断开。数据用于功能验收，后续仍需单独测长期帧率、跨设备时延及真机解码器。

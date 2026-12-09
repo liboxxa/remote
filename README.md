@@ -1,6 +1,6 @@
 # Romate
 
-Romate 面向 Android 手机和平板控制 Windows 10/11，目标是高清、低延迟、稳定的局域网和公网远程桌面。当前为 Phase 0 技术验证阶段。
+Romate 面向 Android 手机和平板控制 Windows 10/11，目标是高清、低延迟、稳定的局域网和公网远程桌面。当前已实现经本机确认的 Windows 到 Android 局域网观看。
 
 - [进度](docs/PROGRESS.md) · [任务](docs/TASKS.md) · [交接](docs/HANDOFF.md) · [路线](docs/ROADMAP.md)
 - [背景](docs/PROJECT_BACKGROUND.md) · [需求](docs/REQUIREMENTS.md) · [架构](docs/ARCHITECTURE.md) · [技术选型](docs/TECH_STACK.md)
@@ -9,10 +9,11 @@ Romate 面向 Android 手机和平板控制 Windows 10/11，目标是高清、�
 - [部署](docs/DEPLOYMENT.md) · [成本](docs/SERVER_COST.md) · [依赖](docs/DEPENDENCIES.md) · [架构决策](docs/adr/0001-initial-platforms.md)
 
 
-## Phase 0 快速启动
+## 快速启动
 
-- Windows：编译并运行 DXGI 探针，生成 H.264 验证片段。
-- Android：用已安装的 SDK 打包硬解探针，在支持 H.264 硬解的 Android 11+ 设备播放该片段。
+- 局域网观看：构建 Windows Pion 主机和 Android APK，粘贴一次性邀请并在主机确认。
+- Windows 采集诊断：编译并运行 DXGI 探针，生成 H.264 验证片段。
+- Android 本地解码诊断：在 Android 11+ 真机或模拟器播放验证片段，观察解码器和输出帧数。
 - WebRTC：运行本地验证页面，观察实际编解码器、连接路径和数据通道回显。
 
 命令、环境要求和验证步骤见 [构建指南](docs/BUILD_GUIDE.md)。各项结果见 [性能与基线](docs/PERFORMANCE.md)。

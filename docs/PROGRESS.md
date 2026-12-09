@@ -1,9 +1,8 @@
 # 进度
 
-- 阶段：Phase 0 · 初始化与技术验证。版本：未发布。分支：`main`。更新：2026-12-09。
-- 已验证：本地 `main` 与私有 GitHub `origin/main` 同步。Windows Release 与 Android 调试 APK 的基础 CI 已通过。
-- 已验证：Windows DXGI 真实桌面采集，Media Foundation 软件 H.264 编解码，以及 RTX 4070 Laptop GPU 对 D3D11 测试图案和真实 DXGI 桌面帧的 NVENC H.264 编码。
-- 已验证：Android APK 离线构建、签名、manifest，以及 API 35 模拟器的安装和冷启动。Edge VP8 和 H.264 媒体及数据通道同机回环均通过。
-- 已实现：Android 硬件解码探针。当前 ADB 未发现已授权的 Android 真机，硬解及画面仍待验收。Gradle 入口在本环境无法解析 AGP，离线 SDK 路径可用。
-- 性能：实测记录见 [性能](PERFORMANCE.md)。1080p60 稳态、跨设备画面与输入延迟、双端丢包和 24 小时稳定性待测。
-- 下一步：真机运行硬解探针，记录解码器与 90 帧输出。随后把已验证的采集、编码和解码接入经本机授权的局域网 WebRTC 链路。 [任务](TASKS.md)
+- 阶段：Phase 1 · 局域网最小可用版本开发中。版本：未发布。
+- 已实现：Windows DXGI → D3D11 缩放 → NVENC H.264 → Pion WebRTC 局域网端点。Android 控制端通过应用内 WebView 解码和展示。
+- 已验证：Windows 软件 H.264 片段编码及独立解码 90 帧。NVIDIA 硬件路径支持真实桌面编码和持续发送。
+- 已验证：隔离 Android API 35 模拟器播放本机 Windows 2560×1600 桌面缩放后的 1152×720 视频，两次运行的实际解码统计分别达到 81 帧和 117 帧。模拟器本地 MediaCodec 诊断也通过，`c2.goldfish.h264.decoder` 向 Surface 提交 90 帧。错误证书指纹被拒绝，两端展示相同核对码，经主机确认后开始视频，Android 主动断开后 Windows 主机正常退出。
+- 测试安排：现阶段用 Android 模拟器验证功能与回归。手机硬件解码、功耗、发热、真实网络和端到端延迟留待有设备时验收。
+- 下一步：分别授予观看和键鼠控制权限，串起可靠按键及低延迟指针、断线释放、可见控制状态和模拟器端到端输入。 [任务](TASKS.md) · [实测](PERFORMANCE.md)

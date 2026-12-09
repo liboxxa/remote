@@ -1,4 +1,4 @@
-# Phase 0 构建与验证
+# 构建与验证
 
 ## Windows x64
 
@@ -39,7 +39,7 @@ adb install $apk
 adb push <fixture.mp4> /sdcard/Download/romate-fixture.mp4
 ```
 
-`<fixture.mp4>` 替换为 Windows 测试脚本输出的路径。也可通过 USB 复制文件再使用系统选择器打开。运行 Android 应用「Romate 硬解验证」，选择该 MP4，观察亮条移动，并记录实际解码器名称和提交到 Surface 的帧数。验证片段预期为 90 帧。离线脚本每次构建使用独立调试签名，只用于测试。重新构建后再次安装时，如系统返回签名不一致，先通过系统设置卸载旧的测试应用。
+`<fixture.mp4>` 替换为 Windows 测试脚本输出的路径。也可通过 USB 复制文件再使用系统选择器打开。打开 Romate 首屏的「本地解码测试」，选择该 MP4，观察亮条移动，并记录实际解码器名称和提交到 Surface 的帧数。验证片段预期为 90 帧。离线脚本每次构建使用独立调试签名，只用于测试。重新构建后再次安装时，如系统返回签名不一致，先通过系统设置卸载旧的测试应用。
 
 可用的 Gradle 构建需 Gradle 8.13 并能访问 Google Maven。命令为 `gradle -p apps/android-controller assembleDebug`。这个入口目前等待使用有可用依赖源的环境验证。
 
@@ -50,3 +50,19 @@ node benchmarks/webrtc/serve.mjs
 ```
 
 访问 `http://127.0.0.1:8765/`，运行默认协商和「要求 H.264」两种验证。通过时报告实际编解码器、解码帧、路径和回显时间。服务仅绑定本机回环地址。测试结束可在启动它的终端按 Ctrl+C 停止。
+
+## 局域网观看
+
+需要已构建的 `romate-nvenc-probe.exe` 和 Go 1.27.3。Go 模块位于 `apps/windows-host/lan`。
+
+```powershell
+Push-Location apps/windows-host/lan
+go test ./...
+go build -trimpath -o ../../../out/windows/Release/romate-lan-host.exe .
+Pop-Location
+./out/windows/Release/romate-lan-host.exe -listen 192.168.1.30:8443 -encoder ./out/windows/Release/romate-nvenc-probe.exe
+```
+
+将示例地址替换为主机的局域网 IPv4。通过可信渠道把终端里的完整邀请交给 Android，在 APK 首屏粘贴并连接。核对双方屏幕上的八位码，在 Windows 终端输入 `allow <核对码>`。Android 状态栏会显示视频尺寸和已解码帧数。任一端可断开，Windows 也可输入 `stop`。连接大厅当前只授予观看。安装 APK 后，可从「本地解码测试」进入离线 MP4 诊断。默认仅选择硬件解码器，可勾选软件回退来验证兼容性。
+
+无真机时，可创建 Android API 35 的 `RomateLanApi35` 测试模拟器，安装调试 APK，再从工作区运行 `python scripts/Test-LanEmulator.py --listen <Windows IPv4:端口> --desktop`。脚本只操作指定测试 AVD，使用测试驱动批准连接，输出验证结果。省略 `--desktop` 使用生成图案。

@@ -10,8 +10,11 @@
 | P0 | Windows 软件 H.264 编解码 | VERIFIED | 实测 90 帧，校验尺寸、时间戳和错误路径 |
 | P0 | Windows GPU H.264 编码 | VERIFIED | NVIDIA NVENC 实测 D3D11 图案和 DXGI 桌面帧 |
 | P0 | Android 验证 APK | VERIFIED | 离线构建、签名、manifest 检查及模拟器安装与启动 |
-| P0 | Android H.264 硬件解码 | IMPLEMENTED | 需真机验证解码器、帧数和画面 |
+| P0 | Android 模拟器本地 MediaCodec 解码 | VERIFIED | API 35 的 `c2.goldfish.h264.decoder` 向 Surface 提交 90 帧 |
+| P0 | Android 真机 H.264 硬件解码 | DEFERRED | 当前按用户要求先用模拟器，设备可用后补测 |
 | P0 | 浏览器内 WebRTC 媒体与数据通道 | VERIFIED | Edge H.264 与 VP8 回环 |
-| P0 | Windows 到 Android 局域网媒体、配对及键鼠 | TODO | 两台设备和授权验收 |
+| P0 | Windows 到 Android 局域网桌面观看 | VERIFIED | DXGI、NVENC、Pion 与 API 35 模拟器，实际 H.264 解码 |
+| P0 | 局域网一次性邀请和主机确认 | VERIFIED | 拒绝错误证书，核对码一致，实时会话可由 Android 退出 |
+| P0 | 局域网键鼠与断线释放 | TODO | 权限授予、输入桥和可重复的模拟器用例 |
 | P1 | 基础 CI | VERIFIED | Windows 与 Android 作业均有通过记录 |
 | P1 | 公网、弱网、产品功能与发布 | TODO | 见 [路线](ROADMAP.md) |
