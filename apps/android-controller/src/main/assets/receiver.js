@@ -5,6 +5,7 @@ window.stopReceiver = function () {
     const previous = session;
     session = null;
     if (previous) {
+        previous.input.close();
         clearInterval(previous.metrics);
         if (previous.control.readyState === 'open') {
             previous.control.send('stop');
@@ -64,7 +65,9 @@ window.connectReceiver = async function (id) {
     try {
         const peer = new RTCPeerConnection({ iceServers: [] });
         const control = peer.createDataChannel('romate-session/1');
-        const receiver = { id, peer, control, metrics: null };
+        const input = openDesktopInput(peer, () => RomateLink.report(id, 'control'),
+            () => RomateLink.report(id, 'ended'));
+        const receiver = { id, peer, control, input, metrics: null };
         session = receiver;
         const transceiver = peer.addTransceiver('video', { direction: 'recvonly' });
         const h264 = RTCRtpReceiver.getCapabilities('video')?.codecs.filter(codec =>

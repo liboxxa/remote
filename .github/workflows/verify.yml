@@ -27,6 +27,8 @@ jobs:
           node --check benchmarks/webrtc/probe.js
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node --check apps/android-controller/src/main/assets/receiver.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --check apps/android-controller/src/main/assets/desktop-input.js
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.3'

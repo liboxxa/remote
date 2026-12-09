@@ -5,8 +5,10 @@ import android.content.Intent;
 import android.os.Bundle;
 import android.text.InputFilter;
 import android.text.InputType;
+import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceRequest;
@@ -15,7 +17,9 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import org.json.JSONObject;
@@ -32,6 +36,7 @@ public final class ControllerActivity extends Activity {
     private static final Map<String, String> ASSETS = Map.of(
             "/receiver.html", "text/html",
             "/receiver.js", "text/javascript",
+            "/desktop-input.js", "text/javascript",
             "/receiver.css", "text/css");
     private static final Map<String, String> SECURITY_HEADERS = Map.of(
             "Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; "
@@ -41,6 +46,9 @@ public final class ControllerActivity extends Activity {
     private final ExecutorService cancellations = Executors.newSingleThreadExecutor();
     private EditText invitation;
     private TextView status;
+    private TextView mode;
+    private View landing;
+    private View footer;
     private Button connect;
     private Button disconnect;
     private WebView receiver;
@@ -48,69 +56,159 @@ public final class ControllerActivity extends Activity {
     private int generation;
     private boolean submitted;
     private boolean ready;
+    private boolean controlGranted;
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        if (getActionBar() != null) {
+            getActionBar().hide();
+        }
+        var appearance = new SessionAppearance(this);
+        var root = new FrameLayout(this);
+        root.addView(appearance.backdrop(), new FrameLayout.LayoutParams(-1, -1));
         var layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
         layout.setOnApplyWindowInsetsListener((view, insets) -> {
-            var bars = insets.getInsets(WindowInsets.Type.systemBars());
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+            var bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
+            view.setPadding(bars.left + appearance.dp(18), bars.top + appearance.dp(10),
+                    bars.right + appearance.dp(18), bars.bottom + appearance.dp(10));
             return insets;
         });
+        root.addView(layout, new FrameLayout.LayoutParams(-1, -1));
+
+        var header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        var name = appearance.label("Romate", 25, SessionAppearance.INK, true);
+        name.setAccessibilityHeading(true);
+        header.addView(name, new LinearLayout.LayoutParams(0, appearance.dp(44), 1));
+        mode = appearance.label("局域网", 12, SessionAppearance.CYAN, true);
+        mode.setGravity(Gravity.CENTER);
+        mode.setPadding(appearance.dp(12), appearance.dp(5), appearance.dp(12), appearance.dp(5));
+        mode.setBackground(appearance.shape(0x66204860, 0x7769b8ce, 14));
+        header.addView(mode);
+        layout.addView(header, new LinearLayout.LayoutParams(-1, -2));
+
+        var stage = new FrameLayout(this);
+        var stageLayout = new LinearLayout.LayoutParams(-1, 0, 1);
+        stageLayout.topMargin = appearance.dp(12);
+        layout.addView(stage, stageLayout);
+
+        var card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(appearance.dp(20), appearance.dp(19), appearance.dp(20), appearance.dp(12));
+        card.setBackground(appearance.glass());
+        var heading = appearance.label("连接 Windows", 22, SessionAppearance.INK, true);
+        heading.setAccessibilityHeading(true);
+        card.addView(heading);
+        var hint = appearance.label("粘贴主机上的一次性邀请，并在 Windows 确认连接。", 14,
+                SessionAppearance.MUTED, false);
+        addSpaced(card, hint, appearance.dp(8), -2);
+        var invitationLabel = appearance.label("一次性邀请", 12, SessionAppearance.INK, true);
         invitation = new EditText(this);
-        invitation.setHint("粘贴 Windows 主机的完整邀请");
+        invitation.setId(View.generateViewId());
+        invitationLabel.setLabelFor(invitation.getId());
+        addSpaced(card, invitationLabel, appearance.dp(20), -2);
+        invitation.setHint("romate1 …");
         invitation.setSingleLine();
+        invitation.setTextSize(15);
+        invitation.setTextColor(SessionAppearance.INK);
+        invitation.setHintTextColor(SessionAppearance.MUTED);
+        invitation.setPadding(appearance.dp(12), 0, appearance.dp(12), 0);
+        invitation.setBackground(appearance.shape(0xc00a1827, 0x886487a5, 12));
+        invitation.setOnFocusChangeListener((view, focused) -> view.setBackground(
+                appearance.shape(0xc00a1827, focused ? SessionAppearance.CYAN : 0x886487a5, 12)));
         invitation.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         invitation.setFilters(new InputFilter[] { new InputFilter.LengthFilter(220) });
         invitation.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         invitation.setSaveEnabled(false);
-        status = new TextView(this);
-        status.setText("先在 Windows 启动 Romate 局域网主机。");
-        connect = new Button(this);
-        connect.setText("连接");
+        addSpaced(card, invitation, appearance.dp(6), appearance.dp(48));
+
+        connect = appearance.button("连接", true, false);
         connect.setEnabled(false);
         connect.setOnClickListener(view -> connect());
-        disconnect = new Button(this);
-        disconnect.setText("断开");
-        disconnect.setEnabled(false);
-        disconnect.setOnClickListener(view -> stop("已断开。"));
-        var probe = new Button(this);
-        probe.setText("本地解码测试");
+        addSpaced(card, connect, appearance.dp(10), appearance.dp(48));
+        var probe = appearance.button("本地解码测试", false, false);
         probe.setOnClickListener(view -> startActivity(new Intent(this, ProbeActivity.class)));
-        var buttons = new LinearLayout(this);
-        buttons.addView(connect);
-        buttons.addView(disconnect);
-        buttons.addView(probe);
+        addSpaced(card, probe, appearance.dp(8), appearance.dp(48));
+
+        var center = new LinearLayout(this);
+        center.setOrientation(LinearLayout.VERTICAL);
+        center.setGravity(Gravity.CENTER);
+        int cardWidth = Math.min(appearance.dp(440),
+                getResources().getDisplayMetrics().widthPixels - appearance.dp(48));
+        center.addView(card, new LinearLayout.LayoutParams(cardWidth, -2));
+        var scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.addView(center, new ScrollView.LayoutParams(-1, -1));
+        landing = scroll;
+        stage.addView(landing, new FrameLayout.LayoutParams(-1, -1));
 
         receiver = new WebView(this);
+        receiver.setBackgroundColor(0xff090f1b);
+        receiver.setVisibility(View.INVISIBLE);
+        receiver.setClipToOutline(true);
+        receiver.setBackground(appearance.shape(0xff090f1b, 0x556B93AC, 16));
         receiver.getSettings().setJavaScriptEnabled(true);
         receiver.getSettings().setAllowFileAccess(false);
         receiver.getSettings().setAllowContentAccess(false);
         receiver.getSettings().setMediaPlaybackRequiresUserGesture(false);
         receiver.setWebViewClient(new LocalReceiver());
         receiver.addJavascriptInterface(new ReceiverBridge(), "RomateLink");
+        stage.addView(receiver, new FrameLayout.LayoutParams(-1, -1));
 
-        layout.addView(invitation);
-        layout.addView(buttons);
-        layout.addView(status);
-        layout.addView(receiver, new LinearLayout.LayoutParams(-1, 0, 1));
-        setContentView(layout);
+        var statusBar = new LinearLayout(this);
+        footer = statusBar;
+        statusBar.setVisibility(View.GONE);
+        statusBar.setGravity(Gravity.CENTER_VERTICAL);
+        statusBar.setPadding(appearance.dp(12), appearance.dp(4), appearance.dp(6), appearance.dp(4));
+        statusBar.setBackground(appearance.shape(0xe7192b3d, 0x556b93ac, 16));
+        status = appearance.label("先在 Windows 启动 Romate 主机。", 13, SessionAppearance.MUTED, false);
+        statusBar.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
+        disconnect = appearance.button("断开", false, true);
+        disconnect.setVisibility(View.GONE);
+        disconnect.setOnClickListener(view -> stop("已断开。"));
+        statusBar.addView(disconnect, new LinearLayout.LayoutParams(-2, appearance.dp(48)));
+        addSpaced(layout, footer, appearance.dp(12), -2);
+
+        layout.setFocusableInTouchMode(true);
+        setContentView(root);
+        var bars = getWindow().getInsetsController();
+        if (bars != null) {
+            bars.setSystemBarsAppearance(0, WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                    | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+        }
+        layout.requestFocus();
         receiver.loadUrl(PAGE);
+    }
+
+    private static void addSpaced(LinearLayout parent, View child, int top, int height) {
+        var params = new LinearLayout.LayoutParams(-1, height);
+        params.topMargin = top;
+        parent.addView(child, params);
+    }
+
+    private void showDesktop() {
+        landing.setVisibility(View.GONE);
+        receiver.setVisibility(View.VISIBLE);
+        mode.setText(controlGranted ? "键鼠控制" : "仅观看");
     }
 
     private void connect() {
         try {
             current = new LanOffer(invitation.getText().toString());
         } catch (IllegalArgumentException invalid) {
+            footer.setVisibility(View.VISIBLE);
             status.setText(invalid.getMessage());
             return;
         }
         invitation.setText("");
+        footer.setVisibility(View.VISIBLE);
         submitted = false;
         connect.setEnabled(false);
-        disconnect.setEnabled(true);
+        disconnect.setVisibility(View.VISIBLE);
+        mode.setText("连接中");
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         status.setText("正在准备局域网连接…");
         int id = ++generation;
@@ -119,6 +217,7 @@ public final class ControllerActivity extends Activity {
 
     private void stop(String reason) {
         ++generation;
+        controlGranted = false;
         if (current != null) {
             LanOffer stopped = current;
             stopped.cancel(cancellations);
@@ -127,7 +226,11 @@ public final class ControllerActivity extends Activity {
         receiver.evaluateJavascript("window.stopReceiver()", null);
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         connect.setEnabled(ready);
-        disconnect.setEnabled(false);
+        disconnect.setVisibility(View.GONE);
+        mode.setText("局域网");
+        receiver.setVisibility(View.INVISIBLE);
+        landing.setVisibility(View.VISIBLE);
+        footer.setVisibility(View.VISIBLE);
         status.setText(reason);
     }
 
@@ -215,7 +318,12 @@ public final class ControllerActivity extends Activity {
         @JavascriptInterface
         public void updateVideo(int id, int frames, int width, int height) {
             if (frames > 0 && width > 0 && width <= 1280 && height > 0 && height <= 720) {
-                update(id, "已连接 · H.264 " + width + "×" + height + " · 已解码 " + frames + " 帧");
+                runOnUiThread(() -> {
+                    if (id == generation && current != null) {
+                        status.setText((controlGranted ? "键鼠已授权" : "已连接") + " · H.264 "
+                                + width + "×" + height + " · 已解码 " + frames + " 帧");
+                    }
+                });
             }
         }
 
@@ -225,7 +333,12 @@ public final class ControllerActivity extends Activity {
                 if (id != generation || current == null) {
                     return;
                 }
-                if ("connected".equals(message)) {
+                if ("control".equals(message)) {
+                    controlGranted = true;
+                    showDesktop();
+                    status.setText("已连接 · 键鼠已授权");
+                } else if ("connected".equals(message)) {
+                    showDesktop();
                     status.setText("已连接 · 观看 Windows 桌面");
                 } else {
                     stop("ended".equals(message) ? "主机会话已结束。"

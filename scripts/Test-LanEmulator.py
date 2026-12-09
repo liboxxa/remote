@@ -2,12 +2,146 @@ import argparse
 import queue
 import re
 import subprocess
+import tempfile
+from pathlib import Path
 import threading
 import time
 import xml.etree.ElementTree as ET
 
 ACTIVITY = "org.romate.probe/.ControllerActivity"
 WINDOW_XML = "/sdcard/romate-verification.xml"
+
+
+def verify_control(adb, find_node, tap, host, dimensions):
+    # 只把可复验的测试文字和鼠标动作发送到受控的本地测试窗口。
+    from ctypes import Structure, byref, c_long, c_void_p, windll
+
+    class Point(Structure):
+        _fields_ = [("x", c_long), ("y", c_long)]
+
+    win = windll.user32
+    win.FindWindowW.restype = c_void_p
+    win.WindowFromPoint.argtypes = [Point]
+    win.WindowFromPoint.restype = c_void_p
+    win.GetAncestor.argtypes = [c_void_p, c_long]
+    win.GetAncestor.restype = c_void_p
+    win.GetForegroundWindow.restype = c_void_p
+
+    def bounds(node):
+        return tuple(map(int, re.findall(r"\d+", node["bounds"])))
+
+    def keyboard_node():
+        return find_node(lambda item: item.get("text") == "键盘" or item.get("content-desc") == "键盘")
+
+    def video_box():
+        x1, y1, x2, _ = bounds(find_node(lambda item: item.get("class") == "android.webkit.WebView"))
+        _, bottom, _, _ = bounds(keyboard_node())
+        if bottom <= y1:
+            raise RuntimeError("Android WebView contains no active video area")
+        return {"bounds": f"[{x1},{y1}][{x2},{bottom}]"}
+
+    class Rect(Structure):
+        _fields_ = [(side, c_long) for side in ("left", "top", "right", "bottom")]
+
+    def window_rect(hwnd):
+        rect = Rect()
+        if not win.GetWindowRect(c_void_p(hwnd), byref(rect)):
+            raise RuntimeError("the Windows test window has no screen bounds")
+        return (rect.left, rect.top, rect.right, rect.bottom)
+
+    # 捕获坐标对应物理主显示器，验证器也使用物理像素。
+    win.SetProcessDpiAwarenessContext(c_void_p(-4))
+
+    def video_point(point):
+        x1, y1, x2, y2 = bounds(video_box())
+        width, height = win.GetSystemMetrics(0), win.GetSystemMetrics(1)
+        video_width, video_height = dimensions
+        scale = min((x2 - x1) / video_width, (y2 - y1) / video_height)
+        painted_width = video_width * scale
+        painted_height = video_height * scale
+        return (str(round((x1 + x2 - painted_width) / 2 + point.x * painted_width / width)),
+                str(round((y1 + y2 - painted_height) / 2 + point.y * painted_height / height)))
+
+    work = Path("out")
+    work.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="romate-input-", dir=work) as path:
+        events = (Path(path) / "events.txt").resolve()
+
+        def read_events():
+            return events.read_text(encoding="ascii").splitlines() if events.exists() else []
+
+        def await_event(check, seconds=12):
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                result = check(read_events())
+                if result:
+                    return result
+                time.sleep(0.05)
+            raise RuntimeError("the Windows test window did not receive the expected event")
+
+        runner = Path(__file__).with_name("Start-WindowsInputTarget.ps1").resolve()
+        with subprocess.Popen(["powershell.exe", "-NoProfile", "-STA", "-File", str(runner),
+                               "-EventLog", str(events)], creationflags=subprocess.CREATE_NO_WINDOW) as target:
+            try:
+                window = await_event(lambda entries: next((x for x in entries if x.startswith("window ")), None))
+                handle = int(window.split()[1])
+                status = win.FindWindowW(None, "Romate: Remote control active - close to stop")
+                if not status or not win.IsWindowVisible(c_void_p(status)):
+                    raise RuntimeError("the Windows control status window is not visible")
+
+                left, top, right, bottom = window_rect(handle)
+                desktop_point = Point((left + right) // 2, (top + bottom) // 2)
+                if not (0 <= desktop_point.x < win.GetSystemMetrics(0) and
+                        0 <= desktop_point.y < win.GetSystemMetrics(1)):
+                    raise RuntimeError("the Windows test target is outside the captured primary display")
+                try:
+                    await_event(lambda _: win.GetAncestor(win.WindowFromPoint(desktop_point), 2) == handle, 6)
+                except RuntimeError as error:
+                    raise RuntimeError(f"the Windows test target at {(left, top, right, bottom)} is obscured "
+                                       f"(control window: {window_rect(status)})") from error
+                adb("shell", "input", "tap", *video_point(desktop_point))
+                await_event(lambda entries: "left-up" in entries)
+                if win.GetForegroundWindow() != handle:
+                    raise RuntimeError("refusing to type outside the Windows test window")
+
+                tap(keyboard_node())
+                find_node(lambda item: item.get("class") == "android.widget.EditText" and
+                          (item.get("content-desc") == "远程文字输入" or item.get("focused") == "true"))
+                if win.GetForegroundWindow() != handle:
+                    raise RuntimeError("the Windows test window lost focus")
+                adb("shell", "input", "text", "romate-smoke")
+                await_event(lambda entries: "expected-text" in entries)
+                # 先收起软键盘，再关闭文字输入框，重新读取视频居中坐标。
+                adb("shell", "input", "keyevent", "KEYCODE_BACK")
+                tap(keyboard_node())
+                center = video_point(desktop_point)
+                down, up = [read_events().count(event) for event in ("left-down", "left-up")]
+                if win.GetAncestor(win.WindowFromPoint(desktop_point), 2) != handle:
+                    raise RuntimeError("the Windows test target is obscured")
+                drag = threading.Thread(target=lambda: adb("shell", "input", "swipe",
+                    *center, *center, "9000"), daemon=True)
+                drag.start()
+                await_event(lambda entries: entries.count("left-down") > down, 5)
+                if read_events().count("left-up") != up:
+                    raise RuntimeError("the last mouse press was not held before the disconnect")
+                adb("shell", "am", "force-stop", "org.romate.probe")
+                await_event(lambda entries: entries.count("left-up") > up, 18)
+                drag.join(timeout=12)
+                if host.wait(timeout=12) != 0:
+                    raise RuntimeError("Windows host did not exit cleanly after Android process was killed")
+                print("Windows received the mouse click, test text, and mouse release after Android was killed.",
+                      flush=True)
+            finally:
+                if host.poll() is None:
+                    try:
+                        host.stdin.write("stop\n")
+                        host.stdin.flush()
+                        host.wait(timeout=8)
+                    except (OSError, subprocess.TimeoutExpired):
+                        host.terminate()
+                        host.wait(timeout=5)
+                if target.poll() is None:
+                    target.terminate()
 
 
 def main():
@@ -18,7 +152,10 @@ def main():
     parser.add_argument("--host", default="out/windows/Release/romate-lan-host.exe")
     parser.add_argument("--encoder", default="out/windows/Release/romate-nvenc-probe.exe")
     parser.add_argument("--desktop", action="store_true", help="verify the actual supervised desktop")
+    parser.add_argument("--control", action="store_true", help="test control with a dedicated Windows window")
     args = parser.parse_args()
+    if args.control and not args.desktop:
+        parser.error("--control requires --desktop")
 
     def adb(*command):
         return subprocess.check_output(
@@ -49,13 +186,18 @@ def main():
 
     def paste(invitation):
         tap(find_node(lambda n: n.get("class") == "android.widget.EditText", 12))
-        adb("shell", "input", "text", invitation.replace(" ", "%s"))
+        try:
+            adb("shell", "input", "text", invitation.replace(" ", "%s"))
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            raise RuntimeError("could not enter the invitation on the Android emulator") from None
         adb("shell", "input", "keyevent", "KEYCODE_BACK")
         tap(find_node(lambda n: n.get("text") == "连接" and n.get("enabled") == "true", 12))
 
     command = [args.host, "-listen", args.listen, "-encoder", args.encoder]
     if not args.desktop:
         command.append("-test-pattern")
+    if args.desktop:
+        command.append("-enable-control")
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, text=True, encoding="utf-8") as host:
         messages = queue.Queue()
@@ -95,18 +237,23 @@ def main():
 
             paste(invitation)
             awaiting = find_node(lambda n: n.get("text", "").startswith("等待主机确认"), 15)
-            request = host_line(lambda line: line.startswith("Incoming view-only request"))
+            request = host_line(lambda line: line.startswith("Incoming session request"))
             code = re.search(r"Compare code ([a-f0-9]{8})", request)
             if not code or code[1] not in awaiting["text"]:
                 raise RuntimeError("Android and Windows displayed different confirmation codes")
             print("Both endpoints displayed the same approval code.", flush=True)
-            host_command("allow " + code[1])
+            host_command(("control " if args.control else "allow ") + code[1])
             host_line(lambda line: "Screen sharing is active" in line)
             video = find_node(lambda n: re.search(r"已解码 [1-9][0-9]* 帧", n.get("text", "")), 25)
             stats = re.search(r"H\.264 (\d+)×(\d+) · 已解码 (\d+) 帧", video["text"])
             if not stats:
                 raise RuntimeError("Android reported malformed decoded video statistics")
             print(f"Android decoded H.264 {stats[1]}x{stats[2]}, frames={stats[3]}.", flush=True)
+            if args.control:
+                verify_control(adb, find_node, tap, host, (int(stats[1]), int(stats[2])))
+                return
+            if find_node(lambda n: "已解码" in n.get("text", ""))["text"].startswith("键鼠已授权"):
+                raise RuntimeError("view-only approval enabled the Android input controls")
             tap(find_node(lambda n: n.get("text") == "断开" and n.get("enabled") == "true"))
             find_node(lambda n: n.get("text") == "已断开。", 12)
             if host.wait(timeout=12) != 0:

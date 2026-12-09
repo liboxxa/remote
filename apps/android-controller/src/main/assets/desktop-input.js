@@ -1,0 +1,240 @@
+const desktop = document.querySelector('video');
+const tools = document.querySelector('#control-tools');
+const keyboardButton = document.querySelector('#keyboard');
+const rightButton = document.querySelector('#right-click');
+const textEntry = document.querySelector('#remote-text');
+const characters = new TextEncoder();
+
+const virtualKeys = new Map(Object.entries({
+    Backspace: 8, Tab: 9, Enter: 13, Escape: 27, Space: 32,
+    PageUp: 33, PageDown: 34, End: 35, Home: 36, ArrowLeft: 37, ArrowUp: 38,
+    ArrowRight: 39, ArrowDown: 40, Insert: 45, Delete: 46, ShiftLeft: 160,
+    ShiftRight: 161, ControlLeft: 162, ControlRight: 163, AltLeft: 164, AltRight: 165,
+    Semicolon: 186, Equal: 187, Comma: 188, Minus: 189, Period: 190, Slash: 191,
+    Backquote: 192, BracketLeft: 219, Backslash: 220, BracketRight: 221, Quote: 222
+}));
+for (const letter of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') virtualKeys.set('Key' + letter, letter.charCodeAt(0));
+for (let i = 0; i < 10; i++) virtualKeys.set('Digit' + i, 48 + i);
+for (let i = 1; i <= 12; i++) virtualKeys.set('F' + i, 111 + i);
+
+function openDesktopInput(peer, granted, failed) {
+    const reliable = peer.createDataChannel('romate-input/1');
+    const motion = peer.createDataChannel('romate-motion/1', { ordered: false, maxRetransmits: 0 });
+    const events = new AbortController();
+    const pressed = new Set();
+    let active = false;
+    let epoch = 0;
+    let sequence = 0;
+    let frame = 0;
+    let pending;
+    let drag;
+    let right = false;
+    let composing = false;
+
+    function send(packet) {
+        if (!active || reliable.readyState !== 'open') {
+            return false;
+        }
+        if (reliable.bufferedAmount > 16 * 1024) {
+            failed();
+            return false;
+        }
+        try {
+            reliable.send(packet);
+            return true;
+        } catch {
+            failed();
+            return false;
+        }
+    }
+
+    function clearMotion() {
+        cancelAnimationFrame(frame);
+        frame = 0;
+        pending = undefined;
+    }
+
+    function coordinates(event, clamp) {
+        const bounds = desktop.getBoundingClientRect();
+        const scale = Math.min(bounds.width / desktop.videoWidth, bounds.height / desktop.videoHeight);
+        const width = desktop.videoWidth * scale;
+        const height = desktop.videoHeight * scale;
+        if (!width || !height) return null;
+        const x = (event.clientX - bounds.left - (bounds.width - width) / 2) / width;
+        const y = (event.clientY - bounds.top - (bounds.height - height) / 2) / height;
+        if (!clamp && (x < 0 || x > 1 || y < 0 || y > 1)) return null;
+        return [x, y].map(value => Math.round(Math.max(0, Math.min(1, value)) * 65535));
+    }
+
+    function pointerAction(kind, position, value, down) {
+        clearMotion();
+        const packet = new DataView(new ArrayBuffer(kind === 2 ? 11 : 10));
+        packet.setUint8(0, kind);
+        packet.setUint32(1, ++epoch, true);
+        packet.setUint16(5, position[0], true);
+        packet.setUint16(7, position[1], true);
+        packet.setInt8(9, value);
+        if (kind === 2) packet.setUint8(10, down ? 1 : 0);
+        send(packet.buffer);
+    }
+
+    function release() {
+        clearMotion();
+        drag = undefined;
+        pressed.clear();
+        if (active) {
+            const packet = new DataView(new ArrayBuffer(5));
+            packet.setUint8(0, 5);
+            packet.setUint32(1, ++epoch, true);
+            send(packet.buffer);
+        }
+    }
+
+    function close() {
+        release();
+        active = false;
+        events.abort();
+        tools.hidden = true;
+        textEntry.value = '';
+        textEntry.hidden = true;
+        rightButton.setAttribute('aria-pressed', 'false');
+    }
+
+    reliable.addEventListener('message', event => {
+        if (!events.signal.aborted && event.data === 'enabled' && !active) {
+            active = true;
+            tools.hidden = false;
+            granted();
+        }
+    }, { signal: events.signal });
+    reliable.addEventListener('close', () => {
+        if (active) failed();
+        close();
+    }, { signal: events.signal });
+
+    const on = (target, event, handler) => target.addEventListener(
+        event, handler, { signal: events.signal, passive: false });
+    on(desktop, 'contextmenu', event => {
+        if (active) event.preventDefault();
+    });
+    on(desktop, 'pointerdown', event => {
+        if (!active || drag || ![0, 1, 2].includes(event.button)) return;
+        const position = coordinates(event, false);
+        if (!position) return;
+        event.preventDefault();
+        desktop.focus({ preventScroll: true });
+        const button = right ? 2 : event.button;
+        right = false;
+        rightButton.setAttribute('aria-pressed', 'false');
+        desktop.setPointerCapture(event.pointerId);
+        drag = { id: event.pointerId, button, position };
+        pointerAction(2, position, button, true);
+    });
+    on(desktop, 'pointermove', event => {
+        if (!active || (drag && drag.id !== event.pointerId)) return;
+        const position = coordinates(event, !!drag);
+        if (!position) return;
+        if (drag) drag.position = position;
+        pending = position;
+        if (frame) return;
+        frame = requestAnimationFrame(() => {
+            frame = 0;
+            if (!pending || !active || motion.readyState !== 'open' || motion.bufferedAmount > 12) return;
+            const packet = new DataView(new ArrayBuffer(12));
+            packet.setUint32(0, epoch, true);
+            packet.setUint32(4, ++sequence, true);
+            packet.setUint16(8, pending[0], true);
+            packet.setUint16(10, pending[1], true);
+            try {
+                motion.send(packet.buffer);
+            } catch {
+                // 指针移动可在通道关闭时丢弃。
+            }
+            pending = undefined;
+        });
+    });
+    on(desktop, 'pointerup', event => {
+        if (!drag || drag.id !== event.pointerId) return;
+        const previous = drag;
+        drag = undefined;
+        pointerAction(2, coordinates(event, true) ?? previous.position, previous.button, false);
+    });
+    on(desktop, 'pointercancel', event => {
+        if (drag?.id === event.pointerId) release();
+    });
+    on(desktop, 'lostpointercapture', event => {
+        if (drag?.id === event.pointerId) release();
+    });
+    on(desktop, 'wheel', event => {
+        if (!active || !event.deltaY) return;
+        const position = coordinates(event, false);
+        if (!position) return;
+        event.preventDefault();
+        const steps = Math.max(1, Math.min(8, Math.round(Math.abs(event.deltaY) / 100)));
+        pointerAction(3, position, -Math.sign(event.deltaY) * steps);
+    });
+
+    on(rightButton, 'click', () => {
+        right = !right;
+        rightButton.setAttribute('aria-pressed', String(right));
+        desktop.focus({ preventScroll: true });
+    });
+    on(keyboardButton, 'click', () => {
+        textEntry.hidden = !textEntry.hidden;
+        if (textEntry.hidden) desktop.focus({ preventScroll: true });
+        else textEntry.focus({ preventScroll: true });
+    });
+    on(document, 'keydown', event => {
+        if (!active || ![desktop, textEntry].includes(event.target)) return;
+        const code = virtualKeys.get(event.code);
+        if (code === undefined || event.isComposing) return;
+        if (event.target === textEntry && event.key.length === 1 && !event.ctrlKey && !event.altKey) return;
+        event.preventDefault();
+        if (!pressed.has(code) && send(new Uint8Array([1, code, 1]))) pressed.add(code);
+    });
+    on(document, 'keyup', event => {
+        const code = virtualKeys.get(event.code);
+        if (!active || !pressed.delete(code)) return;
+        event.preventDefault();
+        send(new Uint8Array([1, code, 0]));
+    });
+    on(window, 'blur', release);
+
+    function flushText() {
+        if (!active || composing || !textEntry.value) return;
+        const value = textEntry.value;
+        textEntry.value = '';
+        let packet = [4];
+        for (const char of value) {
+            if (char === '\n') {
+                if (packet.length > 1) send(new Uint8Array(packet));
+                packet = [4];
+                send(new Uint8Array([1, 13, 1]));
+                send(new Uint8Array([1, 13, 0]));
+                continue;
+            }
+            if (/\p{Cc}/u.test(char)) continue;
+            const encoded = characters.encode(char);
+            if (packet.length + encoded.length > 257) {
+                send(new Uint8Array(packet));
+                packet = [4];
+            }
+            packet.push(...encoded);
+        }
+        if (packet.length > 1) send(new Uint8Array(packet));
+    }
+    on(textEntry, 'compositionstart', () => { composing = true; });
+    on(textEntry, 'compositionend', () => {
+        composing = false;
+        flushText();
+    });
+    on(textEntry, 'input', flushText);
+    on(textEntry, 'beforeinput', event => {
+        if (!active || composing || event.inputType !== 'deleteContentBackward' || textEntry.value) return;
+        event.preventDefault();
+        send(new Uint8Array([1, 8, 1]));
+        send(new Uint8Array([1, 8, 0]));
+    });
+
+    return { close };
+}

@@ -94,6 +94,18 @@ func TestFramedVideo(t *testing.T) {
 }
 
 func TestPairedPeersTransmitH264(t *testing.T) {
+	t.Run("view only", func(t *testing.T) { testPairedPeers(t, false) })
+	t.Run("separate input grant", func(t *testing.T) { testPairedPeers(t, true) })
+}
+
+func testPairedPeers(t *testing.T, control bool) {
+	device := &testInput{keyDown: make(chan struct{}, 1)}
+	var factory inputFactory
+	if control {
+		factory = func(context.Context, context.CancelFunc) (inputDevice, error) {
+			return device, nil
+		}
+	}
 	deadline, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
 	ctx, stop := context.WithCancel(deadline)
@@ -130,7 +142,7 @@ func TestPairedPeersTransmitH264(t *testing.T) {
 		approved.Store(true)
 		return true
 	}, func(request context.Context, sdp string) (string, error) {
-		answer, closed, err := prepareSession(request, ctx, stop, ip, relay, sdp)
+		answer, closed, err := prepareSession(request, ctx, stop, ip, relay, sdp, factory)
 		sessionDone <- closed
 		return answer, err
 	})
@@ -162,6 +174,18 @@ func TestPairedPeersTransmitH264(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	input, err := controller.CreateDataChannel(inputChannel, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rejected := make(chan struct{})
+	grant := make(chan string, 1)
+	input.OnClose(func() { close(rejected) })
+	input.OnMessage(func(m webrtc.DataChannelMessage) {
+		if m.IsString {
+			grant <- string(m.Data)
+		}
+	})
 	local, err := controller.CreateOffer(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -211,6 +235,30 @@ func TestPairedPeersTransmitH264(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("no H.264 RTP payload arrived")
 	}
+	if control {
+		select {
+		case mode := <-grant:
+			if mode != "enabled" {
+				t.Fatalf("unexpected permission message: %q", mode)
+			}
+		case <-ctx.Done():
+			t.Fatal("authorized data channel did not receive the input grant")
+		}
+		if err := input.Send([]byte{inputKey, 'A', 1}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-device.keyDown:
+		case <-ctx.Done():
+			t.Fatal("authorized key was not delivered")
+		}
+	} else {
+		select {
+		case <-rejected:
+		case <-ctx.Done():
+			t.Fatal("view-only connection did not close the input channel")
+		}
+	}
 	if err := channel.SendText("stop"); err != nil {
 		t.Fatal(err)
 	}
@@ -219,5 +267,12 @@ func TestPairedPeersTransmitH264(t *testing.T) {
 	case <-closed:
 	case <-deadline.Done():
 		t.Fatal("remote stop did not close the media process")
+	}
+	if control {
+		if got := strings.Join(device.seen, ","); got != "key 65 true,key 65 false,close" {
+			t.Fatalf("remote stop failed to release held key: %s", got)
+		}
+	} else if len(device.seen) != 0 {
+		t.Fatalf("view-only input reached the desktop: %v", device.seen)
 	}
 }

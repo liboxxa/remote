@@ -3,8 +3,47 @@ html, body {
     height: 100%;
     background: #15191d;
 }
+body {
+    display: flex;
+    flex-direction: column;
+    background: radial-gradient(ellipse at bottom left, #1c3d52 0, transparent 48%), #090f1b;
+}
 video {
+    flex: 1 1 0;
+    min-height: 0;
     width: 100%;
-    height: 100%;
     object-fit: contain;
+    touch-action: none;
+}
+#control-tools {
+    display: flex;
+    gap: 8px;
+    padding: 4px;
+    margin: 4px 6px 6px;
+    border: 1px solid #466275;
+    border-radius: 13px;
+    background: rgba(23, 42, 59, .84);
+    backdrop-filter: blur(18px);
+}
+[hidden], #control-tools[hidden] {
+    display: none;
+}
+#control-tools button, #remote-text {
+    color: #f5f8fb;
+    background: rgba(69, 101, 126, .44);
+    border: 1px solid #596978;
+    border-radius: 4px;
+    min-height: 44px;
+    padding: 7px 12px;
+    font: inherit;
+}
+#control-tools button:focus-visible, #remote-text:focus-visible {
+    outline: 2px solid #8fe5f3;
+}
+#control-tools button[aria-pressed="true"] {
+    background: #14587c;
+}
+#remote-text {
+    resize: none;
+    margin: 0 8px 6px;
 }
