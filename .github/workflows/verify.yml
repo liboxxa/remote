@@ -1,0 +1,42 @@
+name: Phase 0 checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build native Windows probe
+        run: |
+          cmake -S apps/windows-host -B out/windows -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build out/windows --config Release
+      - name: Encode and decode test fixture
+        run: ./scripts/Test-WindowsProbe.ps1
+      - name: Check WebRTC probe syntax
+        run: |
+          node --check benchmarks/webrtc/serve.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --check benchmarks/webrtc/probe.js
+
+  android:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build Android SDK probe
+        run: ./scripts/Build-AndroidProbe.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: romate-android-debug
+          path: out/android/*/romate-probe-debug.apk
+          if-no-files-found: error
