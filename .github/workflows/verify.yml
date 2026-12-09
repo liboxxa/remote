@@ -14,7 +14,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build native Windows probe
         run: |
-          cmake -S apps/windows-host -B out/windows -A x64
+          $headers = ./scripts/Get-NvencProbeHeader.ps1
+          cmake -S apps/windows-host -B out/windows -A x64 "-DROMATE_NVENC_INCLUDE_DIR:PATH=$headers"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build out/windows --config Release
       - name: Encode and decode test fixture

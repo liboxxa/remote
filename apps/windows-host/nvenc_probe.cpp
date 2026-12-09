@@ -1,0 +1,331 @@
+#include <windows.h>
+#include <d3d11.h>
+#include <dxgi1_2.h>
+#include <wrl/client.h>
+
+#include <nvEncodeAPI.h>
+
+#include <array>
+#include <bit>
+#include <chrono>
+#include <cstdint>
+#include <iostream>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <type_traits>
+
+using Microsoft::WRL::ComPtr;
+
+namespace {
+constexpr unsigned frameCount = 90;
+constexpr auto pixelFormat = NV_ENC_BUFFER_FORMAT_ARGB;
+
+void checkWin(HRESULT status, const char* operation) {
+    if (FAILED(status)) {
+        throw std::runtime_error(std::string(operation) + " HRESULT=" +
+                                 std::to_string(static_cast<std::uint32_t>(status)));
+    }
+}
+
+void checkNv(NVENCSTATUS status, const char* operation) {
+    if (status != NV_ENC_SUCCESS) {
+        throw std::runtime_error(std::string(operation) + " NVENCSTATUS=" + std::to_string(status));
+    }
+}
+
+ComPtr<IDXGIAdapter1> findNvidiaAdapter() {
+    ComPtr<IDXGIFactory1> factory;
+    checkWin(CreateDXGIFactory1(IID_PPV_ARGS(&factory)), "CreateDXGIFactory1");
+    for (UINT index = 0; ; ++index) {
+        ComPtr<IDXGIAdapter1> adapter;
+        const auto status = factory->EnumAdapters1(index, &adapter);
+        if (status == DXGI_ERROR_NOT_FOUND) {
+            throw std::runtime_error("No NVIDIA GPU exposed by DXGI");
+        }
+        checkWin(status, "EnumAdapters1");
+        DXGI_ADAPTER_DESC1 info{};
+        checkWin(adapter->GetDesc1(&info), "GetDesc1");
+        if (info.VendorId == 0x10de && (info.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0) {
+            return adapter;
+        }
+    }
+}
+
+struct FrameSize {
+    UINT width;
+    UINT height;
+};
+
+ComPtr<IDXGIOutputDuplication> openDesktop(IDXGIAdapter1* adapter, ID3D11Device* device) {
+    const auto primary = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    for (UINT index = 0; ; ++index) {
+        ComPtr<IDXGIOutput> output;
+        const auto status = adapter->EnumOutputs(index, &output);
+        if (status == DXGI_ERROR_NOT_FOUND) {
+            throw std::runtime_error("The selected NVIDIA adapter does not own the primary display");
+        }
+        checkWin(status, "EnumOutputs");
+        DXGI_OUTPUT_DESC description{};
+        checkWin(output->GetDesc(&description), "GetDesc");
+        if (description.AttachedToDesktop && description.Monitor == primary) {
+            ComPtr<IDXGIOutput1> output1;
+            checkWin(output.As(&output1), "IDXGIOutput1");
+            ComPtr<IDXGIOutputDuplication> duplication;
+            checkWin(output1->DuplicateOutput(device, &duplication), "DuplicateOutput");
+            return duplication;
+        }
+    }
+}
+
+struct DesktopFrame {
+    IDXGIOutputDuplication* duplication;
+    ~DesktopFrame() { duplication->ReleaseFrame(); }
+};
+
+bool copyDesktopFrame(IDXGIOutputDuplication* duplication, ID3D11DeviceContext* context,
+                      ID3D11Texture2D* destination, FrameSize size) {
+    DXGI_OUTDUPL_FRAME_INFO info{};
+    ComPtr<IDXGIResource> resource;
+    const auto status = duplication->AcquireNextFrame(100, &info, &resource);
+    if (status == DXGI_ERROR_WAIT_TIMEOUT) {
+        return false;
+    }
+    checkWin(status, "AcquireNextFrame");
+    const DesktopFrame frame{duplication};
+    if (info.LastPresentTime.QuadPart == 0) {
+        return false;
+    }
+    ComPtr<ID3D11Texture2D> texture;
+    checkWin(resource.As(&texture), "query desktop texture");
+    D3D11_TEXTURE2D_DESC desc{};
+    texture->GetDesc(&desc);
+    if (desc.Width != size.width || desc.Height != size.height ||
+        desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM) {
+        throw std::runtime_error("Desktop texture does not match the encoder frame");
+    }
+    context->CopyResource(destination, texture.Get());
+    return true;
+}
+
+struct NvSession {
+    NV_ENCODE_API_FUNCTION_LIST api{};
+    void* encoder = nullptr;
+    NV_ENC_REGISTERED_PTR resource = nullptr;
+    NV_ENC_OUTPUT_PTR output = nullptr;
+
+    ~NvSession() {
+        if (output) {
+            api.nvEncDestroyBitstreamBuffer(encoder, output);
+        }
+        if (resource) {
+            api.nvEncUnregisterResource(encoder, resource);
+        }
+        if (encoder) {
+            api.nvEncDestroyEncoder(encoder);
+        }
+    }
+};
+
+struct Map {
+    NvSession& session;
+    NV_ENC_INPUT_PTR input;
+
+    ~Map() { session.api.nvEncUnmapInputResource(session.encoder, input); }
+};
+
+struct OutputPacket {
+    NvSession& session;
+    ~OutputPacket() { session.api.nvEncUnlockBitstream(session.encoder, session.output); }
+};
+
+void openSession(NvSession& session, HMODULE library, ID3D11Device* device, FrameSize size) {
+    const auto symbol = GetProcAddress(library, "NvEncodeAPICreateInstance");
+    if (!symbol) {
+        throw std::runtime_error("NVENC DLL does not export NvEncodeAPICreateInstance");
+    }
+    using CreateInstance = NVENCSTATUS (NVENCAPI*)(NV_ENCODE_API_FUNCTION_LIST*);
+    session.api.version = NV_ENCODE_API_FUNCTION_LIST_VER;
+    checkNv(std::bit_cast<CreateInstance>(symbol)(&session.api), "NvEncodeAPICreateInstance");
+
+    NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS open{};
+    open.version = NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER;
+    open.device = device;
+    open.deviceType = NV_ENC_DEVICE_TYPE_DIRECTX;
+    open.apiVersion = NVENCAPI_VERSION;
+    checkNv(session.api.nvEncOpenEncodeSessionEx(&open, &session.encoder), "open session");
+
+    NV_ENC_PRESET_CONFIG preset{};
+    preset.version = NV_ENC_PRESET_CONFIG_VER;
+    preset.presetCfg.version = NV_ENC_CONFIG_VER;
+    checkNv(session.api.nvEncGetEncodePresetConfigEx(
+                session.encoder, NV_ENC_CODEC_H264_GUID, NV_ENC_PRESET_P4_GUID,
+                NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY, &preset), "query H.264 preset");
+    preset.presetCfg.frameIntervalP = 1;
+    preset.presetCfg.rcParams.enableLookahead = 0;
+    preset.presetCfg.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CONSTQP;
+    preset.presetCfg.rcParams.constQP = {26, 26, 26};
+
+    NV_ENC_INITIALIZE_PARAMS init{};
+    init.version = NV_ENC_INITIALIZE_PARAMS_VER;
+    init.encodeGUID = NV_ENC_CODEC_H264_GUID;
+    init.presetGUID = NV_ENC_PRESET_P4_GUID;
+    init.tuningInfo = NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;
+    init.encodeWidth = size.width;
+    init.encodeHeight = size.height;
+    init.darWidth = size.width;
+    init.darHeight = size.height;
+    init.frameRateNum = 30;
+    init.frameRateDen = 1;
+    init.enablePTD = 1;
+    init.encodeConfig = &preset.presetCfg;
+    checkNv(session.api.nvEncInitializeEncoder(session.encoder, &init), "initialize H.264");
+}
+
+void attachTexture(NvSession& session, ID3D11Texture2D* texture, FrameSize size) {
+    NV_ENC_REGISTER_RESOURCE registration{};
+    registration.version = NV_ENC_REGISTER_RESOURCE_VER;
+    registration.resourceType = NV_ENC_INPUT_RESOURCE_TYPE_DIRECTX;
+    registration.resourceToRegister = texture;
+    registration.width = size.width;
+    registration.height = size.height;
+    registration.bufferFormat = pixelFormat;
+    registration.bufferUsage = NV_ENC_INPUT_IMAGE;
+    checkNv(session.api.nvEncRegisterResource(session.encoder, &registration), "register D3D11 texture");
+    session.resource = registration.registeredResource;
+
+    NV_ENC_CREATE_BITSTREAM_BUFFER stream{};
+    stream.version = NV_ENC_CREATE_BITSTREAM_BUFFER_VER;
+    checkNv(session.api.nvEncCreateBitstreamBuffer(session.encoder, &stream), "create bitstream");
+    session.output = stream.bitstreamBuffer;
+}
+
+struct PacketResult {
+    std::uint32_t bytes;
+    bool idr;
+};
+
+PacketResult encode(NvSession& session, unsigned frame, FrameSize size) {
+    NV_ENC_MAP_INPUT_RESOURCE mapped{};
+    mapped.version = NV_ENC_MAP_INPUT_RESOURCE_VER;
+    mapped.registeredResource = session.resource;
+    checkNv(session.api.nvEncMapInputResource(session.encoder, &mapped), "map GPU input");
+    const Map map{session, mapped.mappedResource};
+
+    NV_ENC_PIC_PARAMS pic{};
+    pic.version = NV_ENC_PIC_PARAMS_VER;
+    pic.inputWidth = size.width;
+    pic.inputHeight = size.height;
+    pic.inputBuffer = map.input;
+    pic.bufferFmt = mapped.mappedBufferFmt;
+    pic.pictureStruct = NV_ENC_PIC_STRUCT_FRAME;
+    pic.outputBitstream = session.output;
+    pic.inputTimeStamp = frame;
+    if (frame == 0) {
+        pic.encodePicFlags = NV_ENC_PIC_FLAG_FORCEIDR | NV_ENC_PIC_FLAG_OUTPUT_SPSPPS;
+    }
+    checkNv(session.api.nvEncEncodePicture(session.encoder, &pic), "encode GPU frame");
+
+    NV_ENC_LOCK_BITSTREAM bitstream{};
+    bitstream.version = NV_ENC_LOCK_BITSTREAM_VER;
+    bitstream.outputBitstream = session.output;
+    checkNv(session.api.nvEncLockBitstream(session.encoder, &bitstream), "read hardware output");
+    const OutputPacket packet{session};
+    if (!bitstream.bitstreamBufferPtr || bitstream.bitstreamSizeInBytes == 0 ||
+        bitstream.outputTimeStamp != frame) {
+        throw std::runtime_error("NVENC returned an empty packet or unexpected timestamp");
+    }
+    return {bitstream.bitstreamSizeInBytes, bitstream.pictureType == NV_ENC_PIC_TYPE_IDR};
+}
+
+void runProbe(bool desktop) {
+    const auto library = std::unique_ptr<std::remove_pointer_t<HMODULE>, decltype(&FreeLibrary)>(
+        LoadLibraryExW(L"nvEncodeAPI64.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32), &FreeLibrary);
+    if (!library) {
+        throw std::runtime_error("NVENC driver DLL unavailable in System32");
+    }
+    auto adapter = findNvidiaAdapter();
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    checkWin(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+                              D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
+                              &device, nullptr, &context), "create D3D11 device");
+
+    ComPtr<IDXGIOutputDuplication> duplication;
+    FrameSize size{320, 180};
+    if (desktop) {
+        duplication = openDesktop(adapter.Get(), device.Get());
+        DXGI_OUTDUPL_DESC desktopDesc{};
+        duplication->GetDesc(&desktopDesc);
+        size = {desktopDesc.ModeDesc.Width, desktopDesc.ModeDesc.Height};
+    }
+
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = size.width;
+    desc.Height = size.height;
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+    ComPtr<ID3D11Texture2D> texture;
+    checkWin(device->CreateTexture2D(&desc, nullptr, &texture), "create GPU texture");
+    ComPtr<ID3D11RenderTargetView> view;
+    checkWin(device->CreateRenderTargetView(texture.Get(), nullptr, &view), "create render target");
+
+    NvSession session;
+    openSession(session, library.get(), device.Get(), size);
+    attachTexture(session, texture.Get(), size);
+
+    std::uint64_t bytes = 0;
+    unsigned idrFrames = 0;
+    unsigned frames = 0;
+    using Clock = std::chrono::steady_clock;
+    const auto start = Clock::now();
+    const auto deadline = start + std::chrono::seconds(5);
+    while (frames < frameCount && (!desktop || Clock::now() < deadline)) {
+        if (desktop) {
+            if (!copyDesktopFrame(duplication.Get(), context.Get(), texture.Get(), size)) {
+                continue;
+            }
+        } else {
+            // D3D11 直接生成有变化的测试纹理。
+            const std::array<float, 4> rgba{static_cast<float>(frames % 30) / 30.0f,
+                                            0.25f, 0.65f, 1.0f};
+            context->ClearRenderTargetView(view.Get(), rgba.data());
+        }
+        context->Flush();
+        const auto packet = encode(session, frames, size);
+        bytes += packet.bytes;
+        idrFrames += packet.idr ? 1u : 0u;
+        ++frames;
+    }
+    if (frames == 0 || idrFrames == 0) {
+        throw std::runtime_error("NVENC produced no H.264 IDR frame");
+    }
+    NV_ENC_PIC_PARAMS end{};
+    end.version = NV_ENC_PIC_PARAMS_VER;
+    end.encodePicFlags = NV_ENC_PIC_FLAG_EOS;
+    checkNv(session.api.nvEncEncodePicture(session.encoder, &end), "finish encoding");
+    const double seconds = std::chrono::duration<double>(Clock::now() - start).count();
+    std::cout << "backend=nvenc codec=h264 input=" << (desktop ? "dxgi" : "d3d11")
+              << " frames=" << frames << " resolution=" << size.width << 'x' << size.height
+              << " idr_frames=" << idrFrames << " bytes=" << bytes << " elapsed_s=" << seconds << '\n';
+}
+}  // namespace
+
+int main(int argc, char* argv[]) {
+    const bool desktop = argc == 2 && std::string_view(argv[1]) == "--desktop";
+    if (argc != 1 && !desktop) {
+        std::cerr << "Usage: romate-nvenc-probe [--desktop]\n";
+        return 2;
+    }
+    try {
+        runProbe(desktop);
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}
