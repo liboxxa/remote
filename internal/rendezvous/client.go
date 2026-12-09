@@ -99,6 +99,20 @@ func (c Client) Publish(ctx context.Context, id, direction, token string, box []
 	return err
 }
 
+func (c Client) SetRestartLease(ctx context.Context, id, token string, active bool) error {
+	method := http.MethodPut
+	if !active {
+		method = http.MethodDelete
+	}
+	_, _, err := c.request(ctx, method, id, RestartLease, token, "", nil, http.StatusNoContent)
+	return err
+}
+
+func (c Client) PollRestart(ctx context.Context, id, direction, token string) ([]byte, error) {
+	body, _, err := c.request(ctx, http.MethodGet, id, direction, token, "", nil, http.StatusOK, http.StatusNoContent)
+	return body, err
+}
+
 func (c Client) Await(ctx context.Context, id, direction, token string) ([]byte, error) {
 	for {
 		body, status, err := c.request(ctx, http.MethodGet, id, direction, token, "", nil,

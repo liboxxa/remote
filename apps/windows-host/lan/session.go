@@ -25,11 +25,11 @@ func prepareSession(request, lifetime context.Context, stop context.CancelFunc, 
 	if err != nil {
 		return "", nil, err
 	}
-	return prepareSessionWithPeer(request, lifetime, stop, peer, source, offerSDP, factory)
+	return prepareSessionWithPeer(request, lifetime, stop, peer, source, offerSDP, factory, nil)
 }
 
 func prepareSessionWithPeer(request, lifetime context.Context, stop context.CancelFunc, peer *webrtc.PeerConnection,
-	source videoSource, offerSDP string, factory inputFactory) (string, <-chan struct{}, error) {
+	source videoSource, offerSDP string, factory inputFactory, restart chan<- restartRequest) (string, <-chan struct{}, error) {
 	negotiated := false
 	defer func() {
 		if !negotiated {
@@ -54,7 +54,7 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 	ready := make(chan struct{})
 	controls := make(chan *webrtc.DataChannel, 1)
 	input := newRemoteInput(lifetime)
-	recovery := &sessionRecovery{ctx: lifetime, stop: stop, input: input}
+	recovery := &sessionRecovery{ctx: lifetime, stop: stop, input: input, restart: restart}
 	peer.OnConnectionStateChange(recovery.state)
 	bindSessionChannels(peer, stop, ready, controls, recovery, factory != nil)
 	writeVideo := func(sample media.Sample) error {

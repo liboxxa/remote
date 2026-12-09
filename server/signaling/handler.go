@@ -24,12 +24,14 @@ type Handler struct {
 	directory  *Directory
 	now        func() time.Time
 	active     chan struct{}
+	restarts   chan struct{}
 	mu         sync.Mutex
 	rooms      map[string]*room
 }
 
 type room struct {
 	expires       time.Time
+	restart       *restartState
 	deviceID      string
 	host, guest   [32]byte
 	offer, answer message
@@ -46,7 +48,7 @@ func New(enrollment string, ice ICE, directory *Directory) (*Handler, error) {
 		return nil, errors.New("enrollment must be a 32-byte unpadded base64url token")
 	}
 	return &Handler{enrollment: sha256.Sum256([]byte(enrollment)), ice: ice, directory: directory, now: time.Now,
-		rooms: make(map[string]*room), active: make(chan struct{}, 128)}, nil
+		rooms: make(map[string]*room), active: make(chan struct{}, 128), restarts: make(chan struct{}, capacity)}, nil
 }
 
 func (h *Handler) Sweep() {
@@ -87,8 +89,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	path, ok := strings.CutPrefix(r.URL.Path, rendezvous.Path)
 	id, part, subresource := strings.Cut(path, "/")
+	round, direction, restart := rendezvous.ParseRestartDirection(part)
 	if !ok || !rendezvous.ValidToken(id, 16) || (subresource && part != rendezvous.Offer &&
-		part != rendezvous.Answer && part != rendezvous.ICE) {
+		part != rendezvous.Answer && part != rendezvous.ICE && part != rendezvous.RestartLease && !restart) {
 		http.NotFound(w, r)
 		return
 	}
@@ -120,7 +123,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	h.mu.Lock()
 	room := h.rooms[id]
-	active := room != nil && h.now().Before(room.expires)
+	active := room != nil && room.available(h.now())
 	h.mu.Unlock()
 	if !active {
 		http.NotFound(w, r)
@@ -129,6 +132,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	host, guest := matches(supplied, room.host), matches(supplied, room.guest)
 	if !host && !guest {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if part == rendezvous.RestartLease {
+		h.restartLease(w, r, id, room, host)
+		return
+	}
+	if restart {
+		h.restartMessage(w, r, room, round, direction, host)
 		return
 	}
 	if part == rendezvous.ICE {
@@ -141,7 +152,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if host {
 			name = id + "-host"
 		}
-		reply := h.ice.config(name, room.expires.Add(15*time.Minute))
+		h.mu.Lock()
+		expires := room.expires
+		h.mu.Unlock()
+		reply := h.ice.config(name, expires.Add(15*time.Minute))
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(reply)
 		return
@@ -220,18 +234,8 @@ func (h *Handler) register(w http.ResponseWriter, r *http.Request, id, deviceID 
 }
 
 func (h *Handler) publish(w http.ResponseWriter, r *http.Request, room *room, slot *message) {
-	if !contentType(r, rendezvous.Binary) {
-		http.Error(w, "expected binary sealed SDP", http.StatusUnsupportedMediaType)
-		return
-	}
-	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, rendezvous.MaxBox))
-	var tooLarge *http.MaxBytesError
-	if errors.As(err, &tooLarge) {
-		http.Error(w, "sealed SDP too large", http.StatusRequestEntityTooLarge)
-		return
-	}
-	if err != nil || len(data) <= 28 {
-		http.Error(w, "invalid sealed SDP", http.StatusBadRequest)
+	data := readSealed(w, r)
+	if data == nil {
 		return
 	}
 	h.mu.Lock()
@@ -244,6 +248,28 @@ func (h *Handler) publish(w http.ResponseWriter, r *http.Request, room *room, sl
 		http.Error(w, "offer required first", http.StatusConflict)
 		return
 	}
+	publishMessage(w, slot, data)
+}
+
+func readSealed(w http.ResponseWriter, r *http.Request) []byte {
+	if !contentType(r, rendezvous.Binary) {
+		http.Error(w, "expected binary sealed SDP", http.StatusUnsupportedMediaType)
+		return nil
+	}
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, rendezvous.MaxBox))
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		http.Error(w, "sealed SDP too large", http.StatusRequestEntityTooLarge)
+		return nil
+	}
+	if err != nil || len(data) <= 28 {
+		http.Error(w, "invalid sealed SDP", http.StatusBadRequest)
+		return nil
+	}
+	return data
+}
+
+func publishMessage(w http.ResponseWriter, slot *message, data []byte) {
 	if slot.sealed == nil {
 		slot.sealed = data
 		close(slot.ready)
@@ -262,26 +288,35 @@ func (h *Handler) await(w http.ResponseWriter, r *http.Request, room *room, slot
 		http.Error(w, "polling capacity reached", http.StatusServiceUnavailable)
 		return
 	}
-	wait := time.NewTimer(min(rendezvous.PollWait, room.expires.Sub(h.now())))
+	h.mu.Lock()
+	remaining := room.expires.Sub(h.now())
+	h.mu.Unlock()
+	wait := time.NewTimer(min(rendezvous.PollWait, remaining))
 	defer wait.Stop()
 	select {
 	case <-r.Context().Done():
 	case <-room.finished:
 		http.NotFound(w, r)
 	case <-wait.C:
-		if room.available(h.now()) {
+		if h.available(room) {
 			w.WriteHeader(http.StatusNoContent)
 		} else {
 			http.NotFound(w, r)
 		}
 	case <-slot.ready:
-		if !room.available(h.now()) {
+		if !h.available(room) {
 			http.NotFound(w, r)
 			return
 		}
 		w.Header().Set("Content-Type", rendezvous.Binary)
 		_, _ = w.Write(slot.sealed)
 	}
+}
+
+func (h *Handler) available(room *room) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return room.available(h.now())
 }
 
 func (r *room) available(now time.Time) bool {

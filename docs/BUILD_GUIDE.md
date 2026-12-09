@@ -67,6 +67,8 @@ go build -trimpath -o out/windows/Release/romate-lan-host.exe ./apps/windows-hos
 
 使用支持 `su 0` 的同一个隔离模拟器，追加 `--expect-path direct --loss-seconds 7` 可测试短时 UDP 中断后继续解码。将秒数改为 `26` 可验证会话超时退出。脚本仅为该虚拟机到指定测试主机的 UDP 安装临时规则，并在结束时移除。 [验收步骤](TEST_PLAN.md#临时断网恢复)
 
+使用 `--signal <HTTPS地址> --signal-ca <测试证书> --desktop --expect-path direct --restart-ports` 验证换路。该用例需要同一个支持 `su 0` 的模拟器及 Windows `Get-NetUDPEndpoint`。脚本只在隔离模拟器中阻断该次 Windows 测试进程的 UDP 地址和端口，两次验证原会话改用新路径。 [验收步骤](TEST_PLAN.md#跨网会合后的-ice-restart)
+
 ## 在模拟器验证跨网邀请
 
 替换示例 IP 为模拟器能访问的 Windows 局域网 IPv4。生成独立的一天期实验室证书，并在启动信令和主机的两个 PowerShell 会话中注入相同的 `ROMATE_ENROLLMENT_TOKEN`。重复测试时为实验室证书指定新目录。

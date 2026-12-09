@@ -6,9 +6,11 @@ import org.json.JSONObject;
 
 import java.io.IOException;
 import java.net.URI;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
+import javax.net.ssl.SSLException;
 
 final class WanOffer implements SessionOffer {
     private final URI path;
@@ -19,6 +21,7 @@ final class WanOffer implements SessionOffer {
     private final String host;
     private final String mode;
     private DeviceProof device;
+    private volatile RendezvousCrypto restart;
 
     WanOffer(String invitation, SharedPreferences bindings) {
         String[] fields = invitation.trim().split("\\s+");
@@ -51,9 +54,68 @@ final class WanOffer implements SessionOffer {
                 throw new IOException("本机设备身份已变更，请重新绑定 Windows");
             }
         }
-        var response = http.send(path.resolve("ice"), "GET", crypto.guestToken(), null, null, 16000, 8192);
+        return readCandidates(16000);
+    }
+
+    private JSONArray readCandidates(int timeout) throws Exception {
+        var response = http.send(path.resolve("ice"), "GET", crypto.guestToken(), null, null, timeout, 8192);
         if (response.status != 200) throw new IOException("获取 ICE 配置失败（HTTP " + response.status + "）");
         return new JSONObject(response.utf8()).getJSONArray("iceServers");
+    }
+
+    boolean enableRestart(String secret) {
+        if (restart != null || secret == null || !secret.matches("[A-Za-z0-9_-]{43}")) return false;
+        byte[] key = Base64.getUrlDecoder().decode(secret);
+        try {
+            restart = new RendezvousCrypto(room, key);
+            return true;
+        } finally {
+            Arrays.fill(key, (byte) 0);
+        }
+    }
+
+    boolean supportsRestart() {
+        return restart != null;
+    }
+
+    JSONArray restartCandidates() throws Exception {
+        return readCandidates(4000);
+    }
+
+    String restart(int round, String sdp) throws Exception {
+        RendezvousCrypto key = restart;
+        if (key == null || round <= 0) throw new IOException("会话未启用重新协商");
+        String token = crypto.guestToken();
+        String pathPrefix = "restart/" + round + "/";
+        String direction = pathPrefix + "offer";
+        byte[] box = key.seal(direction, sdp);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(12);
+        boolean published = false;
+        while (!http.cancelled() && System.nanoTime() < deadline) {
+            SignalHttp.Reply reply;
+            try {
+                reply = http.send(path.resolve(published ? pathPrefix + "answer" : direction),
+                        published ? "GET" : "PUT", token, "application/octet-stream",
+                        published ? null : box, 11000, RendezvousCrypto.MAX_BOX);
+            } catch (SSLException certificateError) {
+                throw certificateError;
+            } catch (IOException unavailable) {
+                Thread.sleep(250);
+                continue;
+            }
+            if (published && reply.status == 200) {
+                return key.open(pathPrefix + "answer", reply.body);
+            }
+            if (reply.status == 204) {
+                published = true;
+                if (System.nanoTime() < deadline) Thread.sleep(150);
+            } else if (reply.status >= 500) {
+                Thread.sleep(250);
+            } else {
+                throw new IOException("重新协商请求已失效（HTTP " + reply.status + "）");
+            }
+        }
+        throw new IOException("重新协商超时");
     }
 
     @Override

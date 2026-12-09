@@ -4,6 +4,9 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.net.Network;
 import android.os.Bundle;
 import android.text.InputFilter;
 import android.text.InputType;
@@ -63,6 +66,8 @@ public class ControllerActivity extends Activity {
     private boolean ready;
     private boolean controlGranted;
     private boolean recovering;
+    private ConnectivityManager.NetworkCallback networkMonitor;
+    private String networkPath;
     private String startupInvitation;
 
     @Override
@@ -242,7 +247,8 @@ public class ControllerActivity extends Activity {
                 String ice = offered.iceServers().toString();
                 runOnUiThread(() -> {
                     if (id == generation && current == offered) {
-                        receiver.evaluateJavascript("window.connectReceiver(" + id + "," + ice + ")", null);
+                        receiver.evaluateJavascript("window.connectReceiver(" + id + "," + ice + ","
+                                + (offered instanceof WanOffer) + ")", null);
                     }
                 });
             } catch (Exception failure) {
@@ -294,7 +300,35 @@ public class ControllerActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        var connectivity = getSystemService(ConnectivityManager.class);
+        networkMonitor = new ConnectivityManager.NetworkCallback() {
+            @Override
+            public void onLinkPropertiesChanged(Network network, LinkProperties properties) {
+                String path = network.getNetworkHandle() + "/" + properties.getLinkAddresses().stream()
+                        .map(address -> address.getAddress().getHostAddress()).sorted()
+                        .collect(java.util.stream.Collectors.joining(","));
+                runOnUiThread(() -> {
+                    if (networkMonitor != this) return;
+                    String previous = networkPath;
+                    networkPath = path;
+                    if (previous != null && !previous.equals(path) && current instanceof WanOffer wan
+                            && wan.supportsRestart()) {
+                        receiver.evaluateJavascript("window.receiverPathChanged(" + generation + ")", null);
+                    }
+                });
+            }
+        };
+        connectivity.registerDefaultNetworkCallback(networkMonitor);
+    }
+
+    @Override
     protected void onPause() {
+        var monitor = networkMonitor;
+        networkMonitor = null;
+        networkPath = null;
+        if (monitor != null) getSystemService(ConnectivityManager.class).unregisterNetworkCallback(monitor);
         if (current != null) {
             stop("已断开。");
         }
@@ -349,6 +383,54 @@ public class ControllerActivity extends Activity {
     }
 
     private final class ReceiverBridge {
+        @JavascriptInterface
+        public void enableRestart(int id, String secret) {
+            runOnUiThread(() -> {
+                if (id == generation && current instanceof WanOffer wan && wan.enableRestart(secret)) {
+                    receiver.evaluateJavascript("window.armReceiverRestart(" + id + ")", null);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void restartCandidates(int id, int round) {
+            runOnUiThread(() -> {
+                if (id != generation || round <= 0 || !(current instanceof WanOffer wan) ||
+                        !wan.supportsRestart()) return;
+                offerWorker.execute(() -> {
+                    try {
+                        String ice = wan.restartCandidates().toString();
+                        restartScript(id, wan, "window.createReceiverRestart(" + id + "," + round + "," + ice + ")");
+                    } catch (Exception failure) {
+                        restartScript(id, wan, "window.deferReceiverRestart(" + id + "," + round + ")");
+                    }
+                });
+            });
+        }
+
+        @JavascriptInterface
+        public void sendRestart(int id, int round, String sdp) {
+            if (sdp == null || sdp.length() > 48 * 1024 || round <= 0) return;
+            runOnUiThread(() -> {
+                if (id != generation || !(current instanceof WanOffer wan) || !wan.supportsRestart()) return;
+                offerWorker.execute(() -> {
+                    try {
+                        String answer = wan.restart(round, sdp);
+                        restartScript(id, wan, "window.acceptReceiverRestart(" + id + "," + round + ","
+                                + JSONObject.quote(answer) + ")");
+                    } catch (Exception failure) {
+                        report(id, "网络重新协商失败 · " + failure.getMessage());
+                    }
+                });
+            });
+        }
+
+        private void restartScript(int id, WanOffer wan, String script) {
+            runOnUiThread(() -> {
+                if (id == generation && current == wan) receiver.evaluateJavascript(script, null);
+            });
+        }
+
         @JavascriptInterface
         public void sendOffer(int id, String sdp) {
             if (sdp == null || sdp.length() > 48 * 1024) {
@@ -420,6 +502,11 @@ public class ControllerActivity extends Activity {
                 } else if ("control-paused".equals(message)) {
                     controlGranted = false;
                     mode.setText("仅观看");
+                } else if ("restart-pending".equals(message)) {
+                    Log.i("RomateRecovery", "ICE restart started");
+                    status.setText("正在重新协商网络路径…");
+                } else if ("restart-accepted".equals(message)) {
+                    Log.i("RomateRecovery", "ICE restart answer applied");
                 } else if ("recovery-expired".equals(message)) {
                     stop("网络恢复超时，会话已结束。");
                 } else {

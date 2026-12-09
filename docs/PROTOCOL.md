@@ -32,4 +32,5 @@ Android 校验会话证书指纹、有时效的证书及 IP 主机名，经 TLS 
 
 - 新端点通过 `romate-session/1` 互发 `recover/1`。独立的 `romate-health/1` 使用无序和零重传模式，主机发送短期 `probe/<序号>` 挑战，Android 回显。丢失心跳或 ICE 暂时断开时，主机保留原 WebRTC 会话最多 20 秒。Android 显示网络中断状态，并在收到新探测且实际解码新视频帧后恢复实时统计。
 - 主机进入等待恢复时停止键鼠注入，释放该会话尚持有的输入。确认原连接恢复后，主机在 `romate-input/1` 发送 `sync/<八位十六进制epoch>`。Android 清空本地输入状态并在同一有序通道回显。主机在接收回显前丢弃所有输入，完成同步后才发送 `enabled`。无序移动使用新 epoch。仅观看会话保持原审批权限。
-- 现有 `stop` 和关闭控制窗口始终可结束会话。支持旧客户端的即时断开方式。原候选对重新可用时可恢复，候选地址变更需要后续的 ICE Restart。 [RFC 8445](https://www.rfc-editor.org/rfc/rfc8445.html)
+- 跨网 Android 端通过已批准的可靠通道发送 `restart/1`。Windows 建立短期信令租约后，在同一通道发送 `restart-key/<32字节种子的无填充Base64url>`。网络地址变更或持续丢失心跳时，Android 在原 PeerConnection 发起 ICE Restart。双方保留原 DTLS 指纹、媒体方向与通道，并为本轮生成新 ICE 凭证。Windows 在应用提议前主动暂停输入并清除旧心跳；应答发布后等待新探测与原有输入同步。
+- `stop` 和关闭控制窗口可随时结束会话。只支持原路径恢复的端点继续使用心跳机制。 [信令 API](API.md) · [RFC 8445](https://www.rfc-editor.org/rfc/rfc8445.html)

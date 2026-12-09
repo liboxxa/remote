@@ -9,21 +9,35 @@ import (
 	"encoding/base64"
 	"errors"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
 
 const (
-	Path     = "/v1/rendezvous/"
-	TTL      = 3 * time.Minute
-	PollWait = 10 * time.Second
-	MaxSDP   = 48 * 1024
-	MaxBox   = MaxSDP + 12 + 16
-	Offer    = "offer"
-	Answer   = "answer"
-	ICE      = "ice"
-	Binary   = "application/octet-stream"
+	Path         = "/v1/rendezvous/"
+	TTL          = 3 * time.Minute
+	PollWait     = 10 * time.Second
+	MaxSDP       = 48 * 1024
+	MaxBox       = MaxSDP + 12 + 16
+	Offer        = "offer"
+	Answer       = "answer"
+	ICE          = "ice"
+	RestartLease = "lease"
+	Binary       = "application/octet-stream"
 )
+
+func RestartDirection(round uint32, part string) string {
+	return "restart/" + strconv.FormatUint(uint64(round), 10) + "/" + part
+}
+
+func ParseRestartDirection(value string) (uint32, string, bool) {
+	path, matched := strings.CutPrefix(value, "restart/")
+	count, part, separated := strings.Cut(path, "/")
+	round, err := strconv.ParseUint(count, 10, 32)
+	return uint32(round), part, matched && separated && err == nil && round != 0 &&
+		strconv.FormatUint(round, 10) == count && (part == Offer || part == Answer)
+}
 
 type Registration struct {
 	Host  string `json:"host"`
@@ -98,7 +112,7 @@ func (i Invitation) derive(label string) ([]byte, error) {
 }
 
 func (i Invitation) cipher(direction string) (cipher.AEAD, []byte, error) {
-	if direction != Offer && direction != Answer {
+	if _, _, restart := ParseRestartDirection(direction); direction != Offer && direction != Answer && !restart {
 		return nil, nil, errors.New("unknown signaling direction")
 	}
 	key, err := i.derive(direction)

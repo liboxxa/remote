@@ -165,8 +165,10 @@ def main():
     parser.add_argument("--desktop", action="store_true", help="verify the actual supervised desktop")
     parser.add_argument("--control", action="store_true", help="test control with a dedicated Windows window")
     parser.add_argument("--expect-path", choices=("direct", "relay"))
-    parser.add_argument("--loss-seconds", type=int, choices=[*range(5, 19), *range(25, 31)],
-                        metavar="5-18|25-30", help="drop LAN UDP to test recovery or expiry")
+    recovery = parser.add_mutually_exclusive_group()
+    recovery.add_argument("--loss-seconds", type=int, choices=[*range(5, 19), *range(25, 31)],
+                          metavar="5-18|25-30", help="drop LAN UDP to test recovery or expiry")
+    recovery.add_argument("--restart-ports", action="store_true", help="replace the approved WAN session's direct UDP path")
     args = parser.parse_args()
     if args.control and not args.desktop:
         parser.error("--control requires --desktop")
@@ -182,6 +184,8 @@ def main():
             parser.error("--loss-seconds requires a private IPv4 LAN host")
         if not udp_host.is_private or udp_host.is_loopback:
             parser.error("--loss-seconds requires a private IPv4 LAN host")
+    if args.restart_ports and (not args.signal or args.expect_path != "direct" or args.control):
+        parser.error("--restart-ports requires a direct WAN viewing session")
 
     def adb(*command):
         return subprocess.check_output(
@@ -263,6 +267,10 @@ def main():
                     break
                 if line is None:
                     raise RuntimeError("Windows host exited early")
+                if args.restart_ports and any(marker in line for marker in (
+                    "ICE restart", "Network interrupted", "Network recovered", "Network recovery window expired",
+                )):
+                    print(line, flush=True)
                 if match(line):
                     return line
             raise RuntimeError("Windows host did not reach the expected state")
@@ -317,21 +325,64 @@ def main():
                 return
             if video["text"].startswith("键鼠已授权"):
                 raise RuntimeError("view-only approval enabled the Android input controls")
-            if args.loss_seconds:
+            if args.loss_seconds or args.restart_ports:
                 rule_id = "romate-test-" + uuid.uuid4().hex
-                rules = [(chain, "-p", "udp", side, str(udp_host), "-m", "comment",
-                          "--comment", rule_id, "-j", "DROP")
-                         for chain, side in (("OUTPUT", "-d"), ("INPUT", "-s"))]
+                def endpoints():
+                    output = subprocess.check_output([
+                        "powershell.exe", "-NoProfile", "-Command",
+                        f"Get-NetUDPEndpoint -OwningProcess {host.pid} -ErrorAction Stop | "
+                        "ForEach-Object { '{0} {1}' -f $_.LocalAddress, $_.LocalPort }",
+                    ], text=True, timeout=12)
+                    result = set()
+                    for line in output.splitlines():
+                        address, port = line.split()
+                        address = ipaddress.ip_address(address)
+                        if address.version == 4 and not (address.is_loopback or address.is_unspecified):
+                            result.add((str(address), int(port)))
+                    return result
+
+                def fresh(n):
+                    count = re.search(r"已解码 (\d+) 帧", n.get("text", ""))
+                    return count is not None and int(count[1]) > int(stats[3])
+
                 installed = []
+
+                def block(sockets):
+                    if not sockets:
+                        raise RuntimeError("no test host UDP sockets found")
+                    for address, port in sorted(sockets):
+                        for chain, side, port_flag in (("OUTPUT", "-d", "--dport"), ("INPUT", "-s", "--sport")):
+                            rule = (chain, "-p", "udp", side, address)
+                            if port is not None:
+                                rule += (port_flag, str(port))
+                            rule += ("-m", "comment", "--comment", rule_id, "-j", "DROP")
+                            adb("shell", "su", "0", "iptables", "-w", "2", "-I", *rule)
+                            installed.append(rule)
+
                 try:
-                    for rule in rules:
-                        adb("shell", "su", "0", "iptables", "-w", "2", "-I", *rule)
-                        installed.append(rule)
-                    blocked_at = time.monotonic()
-                    find_node(lambda n: n.get("text", "").startswith("网络暂时中断"), 12)
-                    host_line(lambda line: "Network interrupted" in line)
-                    time.sleep(max(0, args.loss_seconds - (time.monotonic() - blocked_at)))
-                    if args.loss_seconds >= 25:
+                    if args.restart_ports:
+                        blocked = set()
+                        for round_number in (1, 2):
+                            previous = endpoints() - blocked
+                            block(previous)
+                            blocked.update(previous)
+                            print(f"Blocked {len(previous)} host UDP endpoints for restart {round_number}.", flush=True)
+                            host_line(lambda line: "Network interrupted" in line)
+                            host_line(lambda line: f"ICE restart {round_number} negotiated" in line)
+                            host_line(lambda line: "Network recovered" in line)
+                            result = find_node(lambda n: fresh(n) and expected_path in n["text"], 20)
+                            if not endpoints().difference(blocked) or result["text"].startswith("键鼠已授权"):
+                                raise RuntimeError("restart did not preserve viewing on new direct UDP ports")
+                            stats = re.search(r"H\.264 (\d+)×(\d+) · 已解码 (\d+) 帧", result["text"])
+                            print(f"ICE restart {round_number} resumed decoding with all old ports blocked. "
+                                  f"{result['text']}", flush=True)
+                    else:
+                        block({(str(udp_host), None)})
+                        blocked_at = time.monotonic()
+                        host_line(lambda line: "Network interrupted" in line)
+                        find_node(lambda n: n.get("text", "").startswith("网络暂时中断"), 12)
+                        time.sleep(max(0, args.loss_seconds - (time.monotonic() - blocked_at)))
+                    if args.loss_seconds and args.loss_seconds >= 25:
                         find_node(lambda n: "网络恢复超时" in n.get("text", "")
                                   or n.get("text") == "主机会话已结束。", 26)
                         host_line(lambda line: "Network recovery window expired" in line)
@@ -348,12 +399,10 @@ def main():
                             failures.append(error)
                     if failures:
                         raise RuntimeError("Could not remove this test's isolated-emulator UDP rules") from failures[0]
+            if args.loss_seconds:
                 restored = time.monotonic()
                 marker = "UDP_restored_" + rule_id
                 adb("shell", "log", "-p", "i", "-t", "RomateTest", marker)
-                def fresh(n):
-                    count = re.search(r"已解码 (\d+) 帧", n.get("text", ""))
-                    return count is not None and int(count[1]) > int(stats[3])
                 result = find_node(fresh, 17)
                 observed = time.monotonic() - restored
                 host_line(lambda line: "Network recovered" in line)

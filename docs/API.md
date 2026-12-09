@@ -9,10 +9,15 @@
 | `/v1/rendezvous/{id}/ice` | GET | 主机或访客 | 返回 `iceServers` 与该角色的短期 TURN 凭证 |
 | `/v1/rendezvous/{id}/offer` | PUT / GET | 访客发布，主机读取 | 加密 SDP offer |
 | `/v1/rendezvous/{id}/answer` | PUT / GET | 主机发布，访客读取 | 加密 SDP answer 或拒绝 |
+| `/v1/rendezvous/{id}/lease` | PUT / DELETE | 主机 | 初始应答已发布后续期或关闭会合，成功返回 `204` |
+| `/v1/rendezvous/{id}/restart/{round}/offer` | PUT / GET | 访客发布，主机读取 | 加密 ICE Restart offer |
+| `/v1/rendezvous/{id}/restart/{round}/answer` | PUT / GET | 主机发布，访客读取 | 加密 ICE Restart answer |
 
-会合 ID 是 16 个随机字节的无填充 Base64url，角色凭证为同样格式的 32 字节值。每个会合有效三分钟。每个方向接受一次发布，完全相同的重试返回 `204`，覆盖返回 `409`。读取成功返回 `200`，单次等待超时返回 `204`，会合过期或不存在返回 `404`。服务限制为 256 个有效会合、128 个等待请求。发布正文为 `application/octet-stream`。[部署](DEPLOYMENT.md)
+会合 ID 是 16 个随机字节的无填充 Base64url，角色凭证为同样格式的 32 字节值。初始会合有效三分钟。每个方向接受一次发布，完全相同的重试返回 `204`，覆盖返回 `409`。读取成功返回 `200`，单次等待超时返回 `204`，会合过期或不存在返回 `404`。服务限制为 256 个有效会合、128 个初始等待请求和 256 个恢复等待请求。发布正文为 `application/octet-stream`。 [部署](DEPLOYMENT.md)
 
 邀请格式为 `romate2 <HTTPS origin> <id> <seed> <SHA-256 证书指纹或 ->`。种子为 32 个随机字节。双方用 HKDF-SHA256 生成 32 字节密钥，salt 是 ID 的 ASCII 字节，info 分别是 `romate2/guest`、`romate2/offer`、`romate2/answer`。访客密钥编码为访客凭证。每个方向使用 AES-256-GCM，附加数据为 `romate2/<id>/<offer 或 answer>`，正文按 12 字节随机 nonce、密文和 16 字节标签排列。SDP 明文上限 48 KiB，拒绝消息使用一个单独的保留值。
+
+支持 ICE Restart 的主机约每 15 秒续期，租约有效期 60 秒，最长持续 24 小时。轮次从 `1` 开始，以规范的十进制无符号 32 位整数表示。服务保留当前轮的提议和应答，接受下一轮提议时替换。恢复消息使用独立的 32 字节会话种子。HKDF info 和 AES-GCM 附加数据里的消息用途为 `restart/<轮次>/<offer 或 answer>`，其余封装与初始消息相同。两端在换路前刷新 ICE 配置和 TURN 凭证。 [恢复协议](PROTOCOL.md#原会话恢复)
 
 ## 绑定设备的邀请
 

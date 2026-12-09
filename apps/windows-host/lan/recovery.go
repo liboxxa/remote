@@ -22,9 +22,10 @@ const (
 )
 
 type sessionRecovery struct {
-	ctx   context.Context
-	stop  context.CancelFunc
-	input *remoteInput
+	ctx     context.Context
+	stop    context.CancelFunc
+	input   *remoteInput
+	restart chan<- restartRequest
 
 	mu          sync.Mutex
 	connected   bool
@@ -37,6 +38,7 @@ type sessionRecovery struct {
 	sequence    uint64
 	inputEpoch  uint32
 	pendingSync string
+	restarting  bool
 }
 
 type heartbeatProbe struct {
@@ -92,6 +94,9 @@ func (s *sessionRecovery) message(channel *webrtc.DataChannel, message string, n
 			s.supported, s.lastReply = true, now
 			s.send(channel, recoveryHello)
 		}
+	case message == "restart/1" && s.restart != nil:
+		s.restart <- restartRequest{channel: channel, recovery: s}
+		s.restart = nil
 	}
 }
 
@@ -129,7 +134,8 @@ func (s *sessionRecovery) tick(now time.Time) {
 		s.stop()
 		return
 	}
-	if s.pulse != nil && s.pulse.ReadyState() == webrtc.DataChannelStateOpen && s.pulse.BufferedAmount() < 256 {
+	if !s.restarting && s.pulse != nil && s.pulse.ReadyState() == webrtc.DataChannelStateOpen &&
+		s.pulse.BufferedAmount() < 256 {
 		s.sequence++
 		probe := heartbeatProbe{value: "probe/" + strconv.FormatUint(s.sequence, 16), sent: now}
 		if s.pulse.SendText(probe.value) == nil {
@@ -158,7 +164,7 @@ func (s *sessionRecovery) pause(now time.Time) {
 }
 
 func (s *sessionRecovery) resume() {
-	if s.suspended.IsZero() || !s.connected || !s.lastReply.After(s.suspended) {
+	if s.suspended.IsZero() || s.restarting || !s.connected || !s.lastReply.After(s.suspended) {
 		return
 	}
 	s.suspended = time.Time{}
@@ -174,6 +180,20 @@ func (s *sessionRecovery) resume() {
 	s.inputEpoch = binary.LittleEndian.Uint32(bytes[:])
 	s.pendingSync = fmt.Sprintf("sync/%08x", s.inputEpoch)
 	s.send(s.controls, s.pendingSync)
+}
+
+func (s *sessionRecovery) beginRestart() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.restarting = true
+	s.probes = [3]heartbeatProbe{}
+	s.pause(time.Now())
+}
+
+func (s *sessionRecovery) finishRestart() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.restarting = false
 }
 
 func (s *sessionRecovery) grant(channel *webrtc.DataChannel) {

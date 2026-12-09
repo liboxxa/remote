@@ -24,5 +24,6 @@
 | P1 | 账号注册登录与在线设备 | VERIFIED | Android 模拟器看到实际 Windows 上线和退出，Go 覆盖账号隔离和租约过期 |
 | P1 | 从已绑定设备目录发起连接 | VERIFIED | 模拟器经 Windows 批准播放桌面，原进程接收并拒绝下一次请求 |
 | P1 | 原路径短时恢复与输入保护 | VERIFIED | 模拟器 7 秒丢包后恢复，26 秒丢包时结束，两端 Pion 验证输入释放和重新同步 |
-| P1 | 地址变化后的 ICE Restart 及跨公网实测 | TODO | 分开记录 NAT、直连、TURN UDP 和 TURN TCP/TLS |
+| P1 | ICE Restart 更换已批准会话的直连路径 | VERIFIED | 本机 HTTPS 信令和 Android API 35 隔离模拟器连续两次更换 UDP 端口，保留仅观看授权 |
+| P1 | 独立公网端点和真实网络切换 | TODO | 分开记录 NAT、直连、TURN UDP、TURN TCP/TLS 和 Wi-Fi/移动数据交接 |
 | P1 | 弱网、产品功能与发布 | TODO | 见 [路线](ROADMAP.md) |

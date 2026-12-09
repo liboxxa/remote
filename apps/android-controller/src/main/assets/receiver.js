@@ -59,7 +59,7 @@ async function reportStats(receiver) {
                     receiver.resumeFrames = inbound.framesDecoded;
                     return;
                 }
-                if (receiver.peer.connectionState !== 'connected' ||
+                if (receiver.restartRound || receiver.peer.connectionState !== 'connected' ||
                     receiver.lastProbe < receiver.recovering ||
                     performance.now() - receiver.lastProbe > 3200 ||
                     inbound.framesDecoded <= receiver.resumeFrames) return;
@@ -104,7 +104,47 @@ function holdReceiver(receiver) {
     sendSession(receiver.pulse, 'pause');
 }
 
-window.connectReceiver = async function (id, iceServers = []) {
+function requestRestart(receiver) {
+    if (!receiver.canRestart || !receiver.metrics || receiver.restartRound ||
+        performance.now() < receiver.tryRestartAfter) return;
+    holdReceiver(receiver);
+    receiver.restartRound = receiver.nextRound;
+    RomateLink.report(receiver.id, 'restart-pending');
+    RomateLink.restartCandidates(receiver.id, receiver.restartRound);
+}
+
+function descriptionScope(sdp) {
+    const stable = [];
+    const usernames = [];
+    const passwords = [];
+    for (const raw of sdp.split('\n')) {
+        const line = raw.trim();
+        if (line.startsWith('m=')) {
+            const fields = line.split(/\s+/);
+            if (fields.length >= 4 && fields[1] !== '0') fields[1] = '*';
+            stable.push(fields.join(' '));
+        } else if (line.startsWith('a=ice-ufrag:')) {
+            usernames.push(line.slice('a=ice-ufrag:'.length));
+        } else if (line.startsWith('a=ice-pwd:')) {
+            passwords.push(line.slice('a=ice-pwd:'.length));
+        } else if (/^a=(fingerprint:|mid:|setup:|group:|sctp-port:|(?:ice-lite|sendonly|recvonly|sendrecv|inactive)$)/.test(line)) {
+            stable.push(line);
+        }
+    }
+    return { stable, usernames, passwords };
+}
+
+function sameSessionRestart(before, after) {
+    const a = descriptionScope(before);
+    const b = descriptionScope(after);
+    return a.stable.length > 0 && a.stable.length === b.stable.length &&
+        a.stable.every((line, index) => line === b.stable[index]) &&
+        [ [a.usernames, b.usernames], [a.passwords, b.passwords] ].every(([previous, next]) =>
+            previous.length > 0 && previous.length === next.length &&
+            next.every(value => value && !previous.includes(value)));
+}
+
+window.connectReceiver = async function (id, iceServers = [], signalRestart = false) {
     window.stopReceiver();
     try {
         const peer = new RTCPeerConnection({ iceServers });
@@ -115,10 +155,14 @@ window.connectReceiver = async function (id, iceServers = []) {
             () => RomateLink.report(id, 'ended'));
         const receiver = {
             id, peer, control, pulse, input, metrics: null, monitor: null,
-            supported: false, lastProbe: 0, recovering: 0, resumeFrames: null
+            supported: false, lastProbe: 0, recovering: 0, resumeFrames: null,
+            canRestart: false, restartRound: 0, nextRound: 1, tryRestartAfter: 0, remoteSDP: null
         };
         session = receiver;
-        control.onopen = () => sendSession(control, 'recover/1');
+        control.onopen = () => {
+            sendSession(control, 'recover/1');
+            if (signalRestart) sendSession(control, 'restart/1');
+        };
         control.onclose = () => {
             if (session === receiver) RomateLink.report(id, 'ended');
         };
@@ -127,6 +171,8 @@ window.connectReceiver = async function (id, iceServers = []) {
             if (data === 'recover/1') {
                 receiver.supported = true;
                 receiver.lastProbe = performance.now();
+            } else if (signalRestart && /^restart-key\/[A-Za-z0-9_-]{43}$/.test(data)) {
+                RomateLink.enableRestart(id, data.slice('restart-key/'.length));
             }
         };
         pulse.onmessage = ({ data }) => {
@@ -143,6 +189,7 @@ window.connectReceiver = async function (id, iceServers = []) {
                 RomateLink.report(id, 'recovery-expired');
             } else if (now - receiver.lastProbe > 3200) {
                 holdReceiver(receiver);
+                if (now - receiver.recovering >= 5000) requestRestart(receiver);
             }
         }, 500);
         const transceiver = peer.addTransceiver('video', { direction: 'recvonly' });
@@ -167,6 +214,8 @@ window.connectReceiver = async function (id, iceServers = []) {
                 if (!receiver.metrics) receiver.metrics = setInterval(() => reportStats(receiver), 1000);
             } else if (peer.connectionState === 'disconnected' && receiver.supported) {
                 holdReceiver(receiver);
+            } else if (peer.connectionState === 'failed' && receiver.canRestart && receiver.metrics) {
+                requestRestart(receiver);
             } else if (['disconnected', 'failed', 'closed'].includes(peer.connectionState)) {
                 RomateLink.report(id, 'ended');
             }
@@ -184,12 +233,70 @@ window.connectReceiver = async function (id, iceServers = []) {
     }
 };
 
+window.armReceiverRestart = function (id) {
+    if (session?.id === id) session.canRestart = true;
+};
+
+window.receiverPathChanged = function (id) {
+    if (session?.id === id) requestRestart(session);
+};
+
+window.deferReceiverRestart = function (id, round) {
+    if (session?.id !== id || session.restartRound !== round) return;
+    session.restartRound = 0;
+    session.tryRestartAfter = performance.now() + 1500;
+};
+
+window.createReceiverRestart = async function (id, round, iceServers) {
+    const receiver = session;
+    if (receiver?.id !== id || receiver.restartRound !== round) return;
+    const peer = receiver.peer;
+    try {
+        const previous = peer.currentLocalDescription.sdp;
+        peer.setConfiguration({ ...peer.getConfiguration(), iceServers });
+        const offer = await peer.createOffer({ iceRestart: true });
+        if (!sameSessionRestart(previous, offer.sdp)) {
+            throw new Error('ICE 重启无法保留原来的会话身份');
+        }
+        if (session !== receiver) return;
+        await peer.setLocalDescription(offer);
+        const complete = await localOffer(peer, iceServers.length ? 10000 : 7000);
+        if (session === receiver) RomateLink.sendRestart(id, round, complete.sdp);
+    } catch (error) {
+        if (session === receiver) RomateLink.report(id, error.message);
+    }
+};
+
+window.acceptReceiverRestart = async function (id, round, sdp) {
+    const receiver = session;
+    if (receiver?.id !== id || receiver.restartRound !== round) return;
+    try {
+        // Chrome serializes the installed answer with its own attribute ordering.
+        if (!receiver.remoteSDP || !sameSessionRestart(receiver.remoteSDP, sdp)) {
+            throw new Error('ICE 重启应答与原会话身份不一致');
+        }
+        await receiver.peer.setRemoteDescription({ type: 'answer', sdp });
+        if (session !== receiver) return;
+        receiver.remoteSDP = sdp;
+        receiver.restartRound = 0;
+        receiver.nextRound++;
+        receiver.tryRestartAfter = performance.now() + 3200;
+        receiver.lastProbe = 0;
+        receiver.resumeFrames = null;
+        RomateLink.report(id, 'restart-accepted');
+    } catch (error) {
+        if (session === receiver) RomateLink.report(id, error.message);
+    }
+};
+
 window.acceptReceiverAnswer = async function (id, sdp) {
-    if (session?.id !== id) {
+    const receiver = session;
+    if (receiver?.id !== id) {
         return;
     }
     try {
-        await session.peer.setRemoteDescription({ type: 'answer', sdp });
+        await receiver.peer.setRemoteDescription({ type: 'answer', sdp });
+        if (session === receiver) receiver.remoteSDP = sdp;
     } catch (error) {
         RomateLink.report(id, error.message);
     }

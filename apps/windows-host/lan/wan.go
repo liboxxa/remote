@@ -156,7 +156,8 @@ func runWANRoom(parent context.Context, client rendezvous.Client, enrollment, pi
 	if err != nil {
 		return err
 	}
-	answer, closed, err := prepareSessionWithPeer(exchange, lifetime, stop, peer, source, description, factory)
+	restart := make(chan restartRequest, 1)
+	answer, closed, err := prepareSessionWithPeer(exchange, lifetime, stop, peer, source, description, factory, restart)
 	if err != nil {
 		return err
 	}
@@ -192,7 +193,14 @@ func runWANRoom(parent context.Context, client rendezvous.Client, enrollment, pi
 		return err
 	}
 	cancel()
-	<-closed
+	select {
+	case <-closed:
+	case request := <-restart:
+		if err := serveRestarts(lifetime, client, invitation.ID, host, peer, request); err != nil && lifetime.Err() == nil {
+			log.Printf("ICE restart signaling ended: %v", err)
+		}
+		<-closed
+	}
 	return nil
 }
 
@@ -265,11 +273,15 @@ func signalingClient(ca string) (*http.Client, string, error) {
 }
 
 func newWANPeer(config rendezvous.Configuration) (*webrtc.PeerConnection, error) {
+	return newConfiguredWANPeer(iceServers(config))
+}
+
+func iceServers(config rendezvous.Configuration) []webrtc.ICEServer {
 	var iceServers []webrtc.ICEServer
 	for _, item := range config.Servers {
 		iceServers = append(iceServers, webrtc.ICEServer{
 			URLs: item.URLs, Username: item.Username, Credential: item.Credential,
 		})
 	}
-	return newConfiguredWANPeer(iceServers)
+	return iceServers
 }

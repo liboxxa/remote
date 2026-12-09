@@ -48,3 +48,8 @@
 - 使用已有的 `RomateLanApi35` 测试虚拟机和 LAN 观察会话。向 `scripts/Test-LanEmulator.py` 追加 `--loss-seconds 7`，脚本只临时丢弃该虚拟机与测试 Windows 主机之间的 UDP。核查中断状态、屏幕重新解码和 Android 手动断开。
 - 使用同一命令和 `--loss-seconds 26` 验证恢复时间用尽时自动结束已批准会话。脚本在两种情况下都清除自己添加的测试规则。
 - Go 双端 Pion 测试停止再恢复会话心跳，验证 Windows 释放当前持有的按键，丢弃屏蔽期间排队的输入，并在有序同步后再次接收输入。
+
+## 跨网会合后的 ICE Restart
+
+- 使用隔离模拟器连接本机 HTTPS 信令和 Windows 主机，运行 `scripts/Test-LanEmulator.py --signal <HTTPS地址> --signal-ca <测试证书> --desktop --expect-path direct --restart-ports`。脚本两次屏蔽当前 Windows 测试进程的 IPv4 UDP 端口，在两轮原端口都保持屏蔽的情况下，核对主机收到新心跳、模拟器继续通过直连解码、仅观看授权仍然生效，最后清除测试规则。
+- Go HTTPS 集成测试覆盖主机租约、角色、重放、跨轮密文拒绝以及会合到期。真实网络验收分别记录公网直连、TURN UDP 和 TURN TCP/TLS，以及 Android Wi-Fi 与移动数据切换。 [构建指南](BUILD_GUIDE.md)

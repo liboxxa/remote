@@ -10,4 +10,5 @@
 - Windows `device.go` 和 Android `DeviceProof` 管理本地持久身份。测试脚本在 `--signal` 模式支持 `--device-dir`、`--pair-device` 和 `--expect-revoked`。完成首次绑定、两端应用重启后重连、Windows 撤销后拒绝的模拟器验证。
 - `-accounts-db` 启用账号和设备目录。Windows 用 `-directory` 开启已绑定设备的列表连接，`directory.go` 管理轮询和每次连接的临时密钥。Android `DirectoryInvite` 处理签名与加密种子，`DirectorySessionActivity` 启动原有会话界面。 [构建指南](BUILD_GUIDE.md) · [部署](DEPLOYMENT.md)
 - `apps/windows-host/lan/recovery.go` 与 Android `receiver.js` 管理原会话的短时恢复，键鼠重新启用依赖有序通道同步。脚本 `--loss-seconds` 在隔离模拟器验证短断恢复及长断结束。
-- 真机测试按用户安排后置。继续完成候选地址变化后的 ICE Restart，以及跨实际公网的直连和中继测试。
+- `apps/windows-host/lan/restart.go` 和 `server/signaling/restart.go` 负责跨网 ICE Restart 的加密协商及信令租约。`--restart-ports` 在隔离模拟器内两次屏蔽旧端口，验证原只读会话经新端口继续解码。
+- 真机测试按用户安排后置。独立公网端点的直连、中继和实际网络切换待测。
