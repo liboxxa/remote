@@ -38,7 +38,7 @@ go build -trimpath -o out/windows/Release/romate-lan-host.exe ./apps/windows-hos
 ./out/windows/Release/Romate.exe
 ```
 
-首次登记后，Romate 每次打开时自动上线。首页有本机设备 ID、临时密码、固定密码设置和设备列表。收到无密码请求时，核对两端显示的代码，选择本次权限，再点击「允许连接」。会话内可断开，设置或托盘菜单可以暂停接收连接，关闭主窗口会退出。
+预置了支持自动登记的试用信令时，Romate 首次联网即登记本机，以后用同一设备 ID 自动上线。首页有设备 ID、临时密码、固定密码设置和设备列表。收到无密码请求时，核对两端显示的代码，选择本次权限，再点击「允许连接」。关闭窗口会收进托盘。双击托盘图标可重新打开，从托盘菜单选择「退出 Romate」会结束程序和会话。设置和托盘菜单均可暂停接收连接。
 
 通过设置中的「高级设置」可配置自建 HTTPS 地址、实验室证书、自定义身份目录和旧版一次性邀请。也可继续从已注入 `ROMATE_ENROLLMENT_TOKEN` 或 `ROMATE_DEVICE_TOKEN` 的终端打开图形版。成功上线后，Windows 按当前用户加密保存连接配置。 [首次设置](#已保存设备密码连接) · [图形版验收](TEST_PLAN.md#windows-图形被控端)
 
@@ -47,10 +47,10 @@ go build -trimpath -o out/windows/Release/romate-lan-host.exe ./apps/windows-hos
 先完成 Windows Release 构建并安装安卓 SDK、JDK 17 和 .NET 运行时。在仓库根目录构建同版本的 Windows MSI、Android APK 和 SHA-256 校验文件。
 
 ```powershell
-./scripts/Build-TrialPackages.ps1 -Version 0.1.3 -AndroidVersionCode 5
+./scripts/Build-TrialPackages.ps1 -Version 0.1.4 -AndroidVersionCode 6
 ```
 
-制品在 `out/release/0.1.3`。可添加 `-SignalOrigin` 和 `-SignalCertificate` 预置试用 HTTPS 地址与公开证书。Windows 安装完成页提供创建桌面快捷方式、登录 Windows 时启动 Romate 和立即运行三个选项。登录时启动默认关闭。开始菜单也会建立 Romate 入口，应用文件安装在当前用户的 `%LOCALAPPDATA%\Programs\Romate`。安装更高版本的 MSI 可原位升级。可从系统的「已安装的应用」卸载，应用配置和已绑定设备保存在独立的数据目录。Windows 防火墙按系统规则处理新程序的网络访问。
+制品在 `out/release/0.1.4`。可添加 `-SignalOrigin` 和 `-SignalCertificate` 预置试用 HTTPS 地址与公开证书。Windows 安装完成页提供创建桌面快捷方式、登录 Windows 时启动 Romate 和立即运行三个选项。登录时启动默认关闭。开始菜单也会建立 Romate 入口，应用文件安装在当前用户的 `%LOCALAPPDATA%\Programs\Romate`。安装更高版本的 MSI 可原位升级。可从系统的「已安装的应用」卸载，应用配置和已绑定设备保存在独立的数据目录。Windows 防火墙按系统规则处理新程序的网络访问。
 
 Android 可直接安装 APK，也可用 `adb install -r` 覆盖同一签名的内测包。后续提高 `AndroidVersionCode` 并沿用工作区调试签名。Windows MSI 可用 `Get-FileHash -Algorithm SHA256` 与 `SHA256SUMS.txt` 核对。内测 MSI 采用文件校验，APK 使用工作区调试证书。
 
@@ -181,8 +181,8 @@ Remove-Item Env:ROMATE_DEVICE_TOKEN
 
 ### 已保存设备密码连接
 
-1. Android 登录后，从「设置」选择「添加 Windows」。把一次性显示的注册凭证粘贴到 Windows Romate 的「Windows 注册凭证」，然后选择「保存并上线」。已预置试用信令的安装包可直接使用所附服务。
-2. Android 点击设备列表中的电脑，或输入同一账号内的九位设备 ID。首次点「申请连接」，核对两端代码并在 Windows 批准。以后两端保留设备身份，Windows 下次打开自动上线。
-3. 已绑定设备可输入本机显示的随机临时密码，或 Windows 用户设置的固定密码。临时密码十分钟到期，验证成功一次后轮换。固定密码可点首页的「设置」更换或关闭，至少需 12 个字符。
+1. 安装使用同一信令的两个试用包，打开 Windows Romate。联网后首页会显示九位设备 ID 及临时密码。
+2. 在 Android 输入九位设备 ID，或点击已保存的设备。输入 Windows 显示的临时密码，或 Windows 用户设置的固定密码。首次成功连接也会保存设备身份。
+3. 临时密码十分钟到期，验证成功一次后轮换。固定密码可在 Windows 首页设置、更换或关闭，至少需 12 个字符。
 
-没有密码时点「申请连接」，等 Windows 批准并授予本次权限。Android 使用同一次连接自动选择可用的直连或中继路径。退出后可重开应用续期已记住的登录。Windows 保留本机设备身份和固定密码设置。 [验收用例](TEST_PLAN.md#已保存设备密码连接)
+没有密码时点「申请连接」，核对两端代码后由 Windows 批准本次权限。Android 自动选择可用的直连或中继。使用私有账号目录的部署仍可从设置登录账号或启用手动登记。 [验收用例](TEST_PLAN.md#已保存设备密码连接)

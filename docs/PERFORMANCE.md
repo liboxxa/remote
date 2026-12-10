@@ -89,3 +89,5 @@ Windows 11 使用 NVIDIA RTX 4070 Laptop GPU（驱动 32.0.16.1656）。同一 N
 Windows 11 与 NVIDIA RTX 4070 Laptop GPU 对变化的 1920×1080 D3D11 测试图案切换至 H.264 Level 5.1 的 120 FPS 档，连续 360 帧的输出速度为 119.7 FPS。由 Pion 构成的受权 WebRTC 环回会话中，测试纹理及 165 Hz 主显示器的 DXGI 桌面均实收 120.0 个视频访问单元每秒，RTP 时间戳节拍为 120.00 FPS。DXGI 保留 2560×1600 主屏的 16:10 比例，编码尺寸为 1728×1080。此项测量统计编码输出和包到达速度。
 
 60 Hz 的 Android API 35 模拟器通过常规 1152×720 档位回归，流畅和清晰档分别解码约 14.9 和 30.1 FPS。Android 真机 120 FPS 解码、动态内容呈现和端到端延迟独立验收。 [复现步骤](TEST_PLAN.md#最高-120-fps)
+
+同一 Windows 设备以 1080p60 编码 D3D11 测试图案，实测 59.9 FPS。WebRTC 环回接收 Windows 实际桌面时，1728×1080 保留 16:10 比例，实收 60.0 个视频访问单元每秒。Android API 35 模拟器同尺寸解码 54.3 FPS，同一会话切回清晰档后解码 31.5 FPS。 [复现步骤](TEST_PLAN.md#最高-120-fps)

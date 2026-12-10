@@ -54,6 +54,7 @@ type desktopOptions struct {
 	Files             bool   `json:"files"`
 	PasswordAccess    bool   `json:"passwordAccess"`
 	TemporaryAccess   bool   `json:"temporaryAccess"`
+	Automatic         bool   `json:"automatic"`
 	NewDevicePassword string `json:"newDevicePassword"`
 }
 
@@ -88,7 +89,7 @@ func startDesktopSession(ctx context.Context, input *bufio.Reader, report hostEv
 	}
 	if options.PasswordAccess && (!options.Directory || options.DeviceDir == "" || options.PairDevice) ||
 		!options.PasswordAccess && options.NewDevicePassword != "" ||
-		options.TemporaryAccess && (!options.Directory || options.DeviceDir == "" || options.PairDevice) {
+		(options.TemporaryAccess || options.Automatic) && (!options.Directory || options.DeviceDir == "" || options.PairDevice) {
 		return errors.New("device password connections require the bound device directory mode")
 	}
 	var device *hostDevice
@@ -99,9 +100,19 @@ func startDesktopSession(ctx context.Context, input *bufio.Reader, report hostEv
 		}
 		device.temporaryAccess = options.TemporaryAccess
 	}
+	if options.Automatic && os.Getenv("ROMATE_DEVICE_TOKEN") == "" {
+		origin, err := rendezvous.Origin(options.Signal)
+		if err != nil {
+			return err
+		}
+		device.registration, err = installationCredential(options.DeviceDir, origin)
+		if err != nil {
+			return err
+		}
+	}
 	if options.PasswordAccess {
 		token := os.Getenv("ROMATE_DEVICE_TOKEN")
-		if _, _, ok := rendezvous.SplitDeviceToken(token); !ok {
+		if _, _, ok := rendezvous.SplitDeviceToken(token); !ok && device.registration == "" {
 			return errors.New("device password connections require a registered host credential")
 		}
 		if _, err := rendezvous.Origin(options.Signal); err != nil {

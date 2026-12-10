@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -17,14 +19,15 @@ namespace Romate.Desktop
         private static int Main(string[] arguments)
         {
             if (arguments.Length != 1 && arguments.Length != 3) return 2;
-            var app = new Application();
+            var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             if (arguments.Length == 3)
             {
-                app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
                 try { TestAutoOnline(arguments[0], arguments[1], arguments[2]); }
                 finally { app.Shutdown(); }
                 return 0;
             }
+            if (typeof(DesktopHost).Assembly.GetManifestResourceInfo("Romate.SignalOrigin") != null)
+                TestTrialSetup(arguments[0]);
             var window = DesktopHost.LoadWindow();
             try
             {
@@ -150,10 +153,39 @@ namespace Romate.Desktop
             finally { window.Close(); app.Shutdown(); }
         }
 
+        private static void TestTrialSetup(string outputDirectory)
+        {
+            var profileDirectory = Path.Combine(outputDirectory, "legacy-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(profileDirectory);
+            var profile = Path.Combine(profileDirectory, "host-settings.dpapi");
+            var legacy = ProtectedData.Protect(Encoding.UTF8.GetBytes(
+                "{\"Mode\":0,\"Port\":\"9450\",\"Signal\":\"\",\"Certificate\":\"\",\"Registration\":\"\"}"),
+                null, DataProtectionScope.CurrentUser);
+            File.WriteAllBytes(profile, legacy);
+            var view = DesktopHost.LoadWindow();
+            DesktopHost controller = null;
+            try
+            {
+                controller = new DesktopHost(view, true, profileDirectory);
+                var signal = ((TextBox)view.FindName("SignalAddress")).Text;
+                var certificate = ((TextBox)view.FindName("CertificatePath")).Text;
+                if (!signal.StartsWith("https://", StringComparison.Ordinal) || !File.Exists(certificate) ||
+                    ((ComboBox)view.FindName("ConnectionMode")).SelectedIndex != 2 ||
+                    ((TextBox)view.FindName("LanPort")).Text != "9450" ||
+                    Convert.ToBase64String(File.ReadAllBytes(profile)) != Convert.ToBase64String(legacy))
+                    throw new InvalidOperationException("An older LAN profile hid the trial service settings or was overwritten before registration.");
+                if (((TextBlock)view.FindName("SetupRequired")).Visibility != Visibility.Collapsed ||
+                    ((Border)view.FindName("SetupPanel")).Visibility != Visibility.Collapsed ||
+                    ((Expander)view.FindName("ConnectionSetup")).IsExpanded)
+                    throw new InvalidOperationException("Device registration exposed manual enrollment or transport settings.");
+            }
+            finally { if (controller != null) controller.Exit(); }
+        }
+
         private static void TestAutoOnline(string profile, string signal, string certificate)
         {
             var token = Environment.GetEnvironmentVariable("ROMATE_DEVICE_TOKEN");
-            if (String.IsNullOrEmpty(token)) throw new InvalidOperationException("Set a dedicated test host token.");
+            string previousId = null;
             for (var attempt = 0; attempt < 2; attempt++)
             {
                 var view = DesktopHost.LoadWindow();
@@ -165,10 +197,12 @@ namespace Romate.Desktop
                 {
                     ((TextBox)view.FindName("SignalAddress")).Text = signal;
                     ((TextBox)view.FindName("CertificatePath")).Text = certificate;
-                    ((PasswordBox)view.FindName("DeviceToken")).Password = token;
+                    ((PasswordBox)view.FindName("DeviceToken")).Password = token ?? "";
                     Environment.SetEnvironmentVariable("ROMATE_DEVICE_TOKEN", null);
                 }
-                new DesktopHost(view, true, profile);
+                var controller = new DesktopHost(view, true, profile);
+                bool closed = false;
+                view.Closed += delegate { closed = true; };
                 try
                 {
                     view.Show();
@@ -178,17 +212,26 @@ namespace Romate.Desktop
                         ((Button)view.FindName("StartShare")).Visibility != Visibility.Collapsed ||
                         ((Border)view.FindName("SetupPanel")).Visibility != Visibility.Collapsed)
                         throw new InvalidOperationException("The registered Windows home did not automatically open online.");
+                    var deviceId = ((TextBlock)view.FindName("DeviceId")).Text;
+                    if (previousId != null && previousId != deviceId)
+                        throw new InvalidOperationException("Reopening Romate changed the registered device ID.");
+                    previousId = deviceId;
+                    view.Close();
+                    if (closed || view.IsVisible || ((TextBlock)view.FindName("StateLabel")).Text != "在线")
+                        throw new InvalidOperationException("Closing the window interrupted the background host.");
+                    controller.Activate();
+                    if (!view.IsVisible) throw new InvalidOperationException("The hidden window did not reopen.");
                 }
                 finally
                 {
-                    view.Close();
+                    controller.Exit();
                     var end = DateTime.UtcNow.AddSeconds(10);
-                    while (view.IsVisible && DateTime.UtcNow < end)
+                    while (!closed && DateTime.UtcNow < end)
                         view.Dispatcher.Invoke(new Action(delegate { System.Threading.Thread.Sleep(20); }), DispatcherPriority.ApplicationIdle);
-                    if (view.IsVisible) throw new InvalidOperationException("The automatic host did not close.");
+                    if (!closed) throw new InvalidOperationException("Explicit exit did not close the automatic host.");
                 }
             }
-            Console.WriteLine("Registered Windows home automatically went online twice, including after DPAPI profile restore.");
+            Console.WriteLine("The Windows host retained its ID across restarts and stayed online when closed to the tray.");
         }
 
         private static void TestHostProcess(Window window, DesktopHost controller)

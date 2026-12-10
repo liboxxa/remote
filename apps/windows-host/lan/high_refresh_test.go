@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,7 +23,7 @@ func TestHighRefreshRequiresReceiverLevel(t *testing.T) {
 		"m=video 9 UDP/TLS/RTP/SAVPF 102\r\na=recvonly\r\na=rtpmap:102 H264/90000\r\n"
 	const fmtp = "a=fmtp:102 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"
 	high := prefix + fmtp + ";max-recv-level=e033\r\n"
-	if !acceptsHighRefresh(high) {
+	if receiverVideoModes(high) != videoHighRefresh {
 		t.Fatal("the 5.1 receive capability was not recognized")
 	}
 	for _, offer := range []string{
@@ -32,9 +33,20 @@ func TestHighRefreshRequiresReceiverLevel(t *testing.T) {
 		strings.Replace(high, "packetization-mode=1", "packetization-mode=0", 1),
 		strings.Replace(high, "level-asymmetry-allowed=1", "level-asymmetry-allowed=0", 1),
 	} {
-		if acceptsHighRefresh(offer) {
+		if receiverVideoModes(offer) != 0 {
 			t.Fatalf("accepted 120 FPS for an incompatible offer: %q", offer)
 		}
+	}
+	extended := strings.Replace(high, "m=video", "a=x-romate-quality:4\r\nm=video", 1)
+	if receiverVideoModes(extended) != videoHighRefresh|videoFullHD {
+		t.Fatal("an extended receiver offering level 5.1 must acquire both capabilities")
+	}
+	fullHD := strings.Replace(extended, "e033", "e02a", 1)
+	if receiverVideoModes(fullHD) != videoFullHD {
+		t.Fatal("the level 4.2 receiver did not negotiate 60 FPS only")
+	}
+	if receiverVideoModes(strings.Replace(fullHD, "a=x-romate-quality:4\r\n", "", 1)) != 0 {
+		t.Fatal("a receiver without the extended quality protocol was offered 60 FPS")
 	}
 }
 
@@ -47,22 +59,31 @@ func TestRMA3RequiresOptIn(t *testing.T) {
 	stream.Write([]byte{0, 0, 1, 0x65})
 	payload := stream.Bytes()
 	var frames int
-	handler := func(frame media.Sample, tier int, highRefresh bool) error {
+	handler := func(frame media.Sample, tier int, modes videoModes) error {
 		frames++
-		if !highRefresh || tier != quality120 || frame.Duration != time.Second/120 {
-			t.Fatalf("unexpected high-refresh frame: %+v tier=%d hfr=%v", frame, tier, highRefresh)
+		if modes != videoHighRefresh || tier != quality120 || frame.Duration != time.Second/120 {
+			t.Fatalf("unexpected high-refresh frame: %+v tier=%d modes=%v", frame, tier, modes)
 		}
 		return nil
 	}
-	if err := readVideoFrames(bytes.NewReader(payload), false, handler); err == nil || frames != 0 {
+	if err := readVideoFrames(bytes.NewReader(payload), 0, handler); err == nil || frames != 0 {
 		t.Fatalf("the unnegotiated high-refresh stream was accepted: %v", err)
 	}
-	if err := readVideoFrames(bytes.NewReader(payload), true, handler); !errors.Is(err, io.EOF) || frames != 1 {
+	if err := readVideoFrames(bytes.NewReader(payload), videoHighRefresh, handler); !errors.Is(err, io.EOF) || frames != 1 {
 		t.Fatalf("the negotiated high-refresh stream was not read: %v, frames=%d", err, frames)
 	}
 }
 
 func TestNVENCHighRefreshWebRTC(t *testing.T) {
+	testNVENCWebRTC(t, quality120, "e033", "3")
+}
+
+func TestNVENCFullHDWebRTC(t *testing.T) {
+	testNVENCWebRTC(t, quality60, "e02a", "4")
+}
+
+func testNVENCWebRTC(t *testing.T, tier int, level, ceiling string) {
+	t.Helper()
 	executable := os.Getenv("ROMATE_TEST_NVENC")
 	if executable == "" {
 		t.Skip("set ROMATE_TEST_NVENC to the Windows NVENC executable")
@@ -128,7 +149,10 @@ func TestNVENCHighRefreshWebRTC(t *testing.T) {
 		t.Fatal("the receiver did not gather loopback candidates")
 	}
 	local := strings.Replace(receiver.LocalDescription().SDP, "profile-level-id=42e01f",
-		"profile-level-id=42e01f;max-recv-level=e033", 1)
+		"profile-level-id=42e01f;max-recv-level="+level, 1)
+	if tier == quality60 {
+		local = strings.Replace(local, "m=video", "a=x-romate-quality:4\r\nm=video", 1)
+	}
 	option := "--stream-test-pattern"
 	if os.Getenv("ROMATE_TEST_NVENC_DESKTOP") == "1" {
 		option = "--stream"
@@ -158,11 +182,12 @@ func TestNVENCHighRefreshWebRTC(t *testing.T) {
 			}
 		}
 	}
-	waitStatus("quality/a/2/3")
-	if err := control.SendText("quality/set/3"); err != nil {
+	waitStatus("quality/a/2/" + ceiling)
+	requested := strconv.Itoa(tier)
+	if err := control.SendText("quality/set/" + requested); err != nil {
 		t.Fatal(err)
 	}
-	waitStatus("quality/3/3/3")
+	waitStatus("quality/" + requested + "/" + requested + "/" + ceiling)
 	read := func() frame {
 		t.Helper()
 		select {
@@ -185,11 +210,12 @@ func TestNVENCHighRefreshWebRTC(t *testing.T) {
 	rtpRate := float64(intervals*90000) / float64(last.timestamp-start.timestamp)
 	arrivalRate := float64(intervals) / last.arrival.Sub(start.arrival).Seconds()
 	t.Logf("WebRTC received %.1f access units/sec, RTP timestamp rate %.2f FPS", arrivalRate, rtpRate)
-	if rtpRate < 119.9 || rtpRate > 120.1 || arrivalRate < 110 || arrivalRate > 124 {
-		t.Fatal("the negotiated stream did not sustain 120 FPS over WebRTC")
+	want := float64(qualityFPS[tier])
+	if rtpRate < want-0.1 || rtpRate > want+0.1 || arrivalRate < want*0.92 || arrivalRate > want*1.04 {
+		t.Fatalf("the negotiated stream did not sustain %.0f FPS over WebRTC", want)
 	}
-	if err := control.SendText("quality/set/a"); err != nil {
+	if err := control.SendText("quality/set/2"); err != nil {
 		t.Fatal(err)
 	}
-	waitStatus("quality/a/2/3")
+	waitStatus("quality/2/2/" + ceiling)
 }

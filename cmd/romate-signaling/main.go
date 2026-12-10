@@ -56,6 +56,9 @@ func run(address, cert, key, accounts string) error {
 			return err
 		}
 		defer directory.Close()
+		if os.Getenv("ROMATE_AUTO_REGISTER") == "1" {
+			directory.EnableAutomaticDevices()
+		}
 	} else if signup != "" {
 		return errors.New("ROMATE_SIGNUP_TOKEN requires -accounts-db")
 	}

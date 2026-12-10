@@ -2,6 +2,9 @@
 
 当前版本能通过经 Windows 逐次确认的局域网会话，在 Android 观看真实桌面，并在单独授权后输入键鼠。API 35 的 `RomateLanApi35` 模拟器已覆盖关键路径。
 
+- 0.1.4 试用包预置公网信令。Windows 首次打开自动登记，按窗口关闭键收进托盘，从托盘显式退出。服务端的 `ROMATE_AUTO_REGISTER=1` 开启设备号连接。`scripts/Test-SavedDeviceEmulator.py --automatic --relay-udp-port 3478` 使用预置同一信令的 APK 核对密码、申请批准、ID 持久和自动选路。 [部署](DEPLOYMENT.md#账号和设备目录) · [验收](TEST_PLAN.md#已保存设备密码连接)
+- 1080p60 使用 `RMA4` 管道和接收端 Level 4.2 能力声明。复现用 `Test-NvencStream.py --full-hd60`、`TestNVENCFullHDWebRTC` 和 `Test-LanEmulator.py --full-hd60`，120 FPS 真机测量待完成。 [性能](PERFORMANCE.md#2026-12-10-高刷新率)
+
 - `apps/windows-host/lan/session.go` 管理媒体和数据通道。`input.go` 校验输入、限制速率、处理指针顺序并跟踪按下状态。`input_windows.go` 使用普通交互桌面的 Win32 SendInput 和可关闭的状态窗口。
 - `ControllerActivity`、`SessionAppearance` 与 `desktop-input.js` 提供 Android 连接页、磨砂会话工具、触屏和键盘输入。Android 原生层负责 TLS 固定，网页加载包内资源。
 - 使用 `scripts/Test-LanEmulator.py --desktop` 验证仅观看。追加 `--control` 验证鼠标、键盘文本及模拟器应用意外结束。脚本启动专用 Windows 文本框核对输入。

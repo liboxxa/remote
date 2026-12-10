@@ -75,11 +75,11 @@ public class ControllerActivity extends Activity {
     private String[] displayLabels = {};
     private int activeDisplay;
     private boolean displayWaiting;
-    private static final String QUALITY_MODES = "a0123";
-    private static final String[] QUALITY_LABELS = {"自动", "流畅", "均衡", "清晰", "高帧率（120 FPS）"};
-    private int qualityMode;
+    private static final String QUALITY_MODES = "a01234";
+    private static final String[] QUALITY_LABELS = {"自动", "流畅", "均衡", "清晰", "高帧率（120 FPS）", "60 FPS"};
+    private char qualityMode = 'a';
+    private String qualityOptions = "a012";
     private int appliedQuality = -1;
-    private boolean highRefreshActive;
     private float highRefreshRate;
     private Button clipboardButton;
     private FileTransfer files;
@@ -275,6 +275,8 @@ public class ControllerActivity extends Activity {
         return null;
     }
 
+    protected void verifiedWindows(String identity) { }
+
     protected void disconnectByUser() {
         stop("已断开。");
     }
@@ -308,11 +310,15 @@ public class ControllerActivity extends Activity {
         offerWorker.execute(() -> {
             try {
                 String ice = offered.iceServers().toString();
-                boolean canReceiveHighRefresh = canDisplayHighRefresh && supportsHighRefreshDecoder();
+                boolean canReceiveHighRefresh = canDisplayHighRefresh && supportsAvcDecoder(
+                        120, 14_000_000, MediaCodecInfo.CodecProfileLevel.AVCLevel51, true);
+                boolean canReceiveFullHD = supportsAvcDecoder(
+                        60, 8_000_000, MediaCodecInfo.CodecProfileLevel.AVCLevel42, false);
                 runOnUiThread(() -> {
                     if (id == generation && current == offered) {
                         receiver.evaluateJavascript("window.connectReceiver(" + id + "," + ice + ","
-                                + (offered instanceof WanOffer) + "," + canReceiveHighRefresh + ")", null);
+                                + (offered instanceof WanOffer) + "," + canReceiveHighRefresh
+                                + "," + canReceiveFullHD + ")", null);
                     }
                 });
             } catch (Exception failure) {
@@ -349,9 +355,9 @@ public class ControllerActivity extends Activity {
         controlGranted = false;
         recovering = false;
         playAudio = false;
-        qualityMode = 0;
+        qualityMode = 'a';
+        qualityOptions = "a012";
         appliedQuality = -1;
-        highRefreshActive = false;
         setPreferredRefreshRate(0);
         qualityButton.setVisibility(View.GONE);
         displayButton.setVisibility(View.GONE);
@@ -379,12 +385,14 @@ public class ControllerActivity extends Activity {
 
     private void showQuality() {
         if (appliedQuality < 0 || recovering) return;
-        String[] labels = highRefreshActive ? QUALITY_LABELS : java.util.Arrays.copyOf(QUALITY_LABELS, 4);
+        String options = qualityOptions;
+        String[] labels = options.chars().mapToObj(mode -> QUALITY_LABELS[QUALITY_MODES.indexOf(mode)])
+                .toArray(String[]::new);
         new AlertDialog.Builder(this).setTitle("当前画质 · " + QUALITY_LABELS[appliedQuality + 1])
-                .setSingleChoiceItems(labels, qualityMode, (dialog, option) -> {
+                .setSingleChoiceItems(labels, options.indexOf(qualityMode), (dialog, option) -> {
                     dialog.dismiss();
                     receiver.evaluateJavascript("window.setReceiverQuality(" + generation + ",'"
-                            + QUALITY_MODES.charAt(option) + "')", null);
+                            + options.charAt(option) + "')", null);
                 })
                 .setNegativeButton("关闭", null).show();
     }
@@ -419,9 +427,9 @@ public class ControllerActivity extends Activity {
         return preferred;
     }
 
-    private static boolean supportsHighRefreshDecoder() {
+    private static boolean supportsAvcDecoder(int frameRate, int bitRate, int level, boolean hardwareOnly) {
         for (MediaCodecInfo codec : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
-            if (codec.isEncoder() || !codec.isHardwareAccelerated() || codec.isAlias()) continue;
+            if (codec.isEncoder() || codec.isAlias() || (hardwareOnly && !codec.isHardwareAccelerated())) continue;
             for (String type : codec.getSupportedTypes()) {
                 if (!MediaFormat.MIMETYPE_VIDEO_AVC.equalsIgnoreCase(type)) continue;
                 MediaCodecInfo.CodecCapabilities capabilities;
@@ -431,12 +439,12 @@ public class ControllerActivity extends Activity {
                     continue;
                 }
                 var video = capabilities.getVideoCapabilities();
-                if (video == null || !video.areSizeAndRateSupported(1920, 1080, 120)
-                        || !video.getBitrateRange().contains(14_000_000)) continue;
+                if (video == null || !video.areSizeAndRateSupported(1920, 1080, frameRate)
+                        || !video.getBitrateRange().contains(bitRate)) continue;
                 for (var profile : capabilities.profileLevels) {
                     if ((profile.profile == MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline
                             || profile.profile == MediaCodecInfo.CodecProfileLevel.AVCProfileConstrainedBaseline)
-                            && profile.level >= MediaCodecInfo.CodecProfileLevel.AVCLevel51) {
+                            && profile.level >= level) {
                         return true;
                     }
                 }
@@ -746,6 +754,7 @@ public class ControllerActivity extends Activity {
                         String answer = offered.exchange(sdp);
                         runOnUiThread(() -> {
                             if (id == generation && current != null) {
+                                if (offered instanceof WanOffer wan) verifiedWindows(wan.hostIdentity());
                                 receiver.evaluateJavascript("window.acceptReceiverAnswer(" + id + ","
                                         + JSONObject.quote(answer) + ")", null);
                             }
@@ -781,15 +790,16 @@ public class ControllerActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void updateQuality(int id, String mode, int applied, boolean highRefresh) {
-            if (mode == null || mode.length() != 1 || applied < 0 || applied > (highRefresh ? 3 : 2)) return;
-            int selected = QUALITY_MODES.indexOf(mode);
-            if (selected < 0 || selected > (highRefresh ? 4 : 3)) return;
+        public void updateQuality(int id, String mode, int applied, String tiers) {
+            if (mode == null || mode.length() != 1 || tiers == null || !tiers.matches("3?4?")
+                    || applied < 0 || applied >= QUALITY_LABELS.length - 1) return;
+            String options = "a012" + (tiers.contains("4") ? "4" : "") + (tiers.contains("3") ? "3" : "");
+            if (!options.contains(mode) || options.indexOf('0' + applied) < 0) return;
             runOnUiThread(() -> {
                 if (id != generation || current == null) return;
-                qualityMode = selected;
+                qualityMode = mode.charAt(0);
+                qualityOptions = options;
                 appliedQuality = applied;
-                highRefreshActive = highRefresh;
                 setPreferredRefreshRate(applied == 3 && !recovering ? highRefreshRate : 0);
                 qualityButton.setEnabled(!recovering);
                 qualityButton.setVisibility(View.VISIBLE);

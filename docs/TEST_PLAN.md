@@ -63,7 +63,7 @@
 ## Windows 图形被控端
 
 - `./scripts/Build-WindowsDesktop.ps1 -Smoke` 编译 WPF 自检。运行生成的 `Romate.DesktopSmoke.exe out/windows/desktop-smoke`，检查布局、核对码、权限默认未选、审批只能消费一次、以及恢复后的权限文字。自检同时在环回地址启动真实主机，验证读取邀请以及停止和回收。
-- 附带专用 Windows 设备凭证、测试信令 HTTPS 地址及 PEM 时，以 `Romate.DesktopSmoke.exe <隔离配置目录> <信令地址> <PEM>` 验证图形版首次上线和 DPAPI 配置恢复后的二次自动上线。通过进程变量 `ROMATE_DEVICE_TOKEN` 提供测试凭证。
+- 以 `Romate.DesktopSmoke.exe <隔离配置目录> <信令地址> <PEM>` 验证图形版首次上线、重启保留设备 ID、关窗驻留、托盘还原和主动退出。启用 `ROMATE_AUTO_REGISTER=1` 的信令可直接验证自动登记。旧账号路径通过进程变量 `ROMATE_DEVICE_TOKEN` 提供测试凭证。带试用地址和证书编译自检可额外复现旧 LAN 配置覆盖预设地址的升级场景。
 - 使用 `python scripts/Test-LanEmulator.py --listen <Windows地址和端口> --desktop --desktop-events --stop-on-host`。脚本使用相同的本地管道连接隔离 Android 模拟器，核对实际 H.264 解码和 Windows 主动断开。另以 `--deny-session` 验证拒绝。`--signal <HTTPS地址> --signal-ca <测试证书>` 可代替 `--listen` 验证跨网邀请协议。
 - Windows 10 兼容和不同 DPI 下的窗口布局、系统 Acrylic 视觉效果以及托盘交互需要分别检查。 [图形版构建](BUILD_GUIDE.md#windows-图形被控端)
 
@@ -85,6 +85,8 @@ python scripts/Test-SavedDeviceEmulator.py --signal https://192.168.1.30:4852 --
 
 加 `--simplified` 验证安卓启动入口、九位 ID 查找、首次核对绑定、临时密码成功后轮换、过期的已用密码拒绝、固定密码和无密码申请。对预置同一试用信令的新版 APK 追加 `--preconfigured`。对专用公网中继追加 `--relay-udp-port 3478`，同时检查真实桌面解码后的直连与 TURN UDP。
 
+改用 `--automatic` 可跳过账号登记，验证 Windows 首次自动上线、Android 通过设备 ID 和正确密码直接连接、临时密码轮换、无密码申请需本地核对批准、控制权限限制，以及主机重启后 ID 和已保存设备保留。APK 须预置相同信令地址和证书，信令须启用自动登记。仍可追加 `--relay-udp-port 3478` 验证自动使用 TURN。
+
 ## 会话内画质
 
 用同一版本的 Windows 主机、同目录的 NVENC 编码程序和 Android APK。在隔离模拟器运行 `Test-LanEmulator.py --adb <adb> --listen <Windows私有地址:端口> --desktop --desktop-events --expect-path direct --quality`。脚本等待 Windows 批准后播放真实桌面，在 Android 画质菜单切换三种手动档，核对编码器报告的实际档位，用解码帧计数比较流畅档和清晰档，再恢复自动模式并断开。Go 用例检查帧头、升降档阈值、节流和手动优先。
@@ -92,6 +94,8 @@ python scripts/Test-SavedDeviceEmulator.py --signal https://192.168.1.30:4852 --
 加 `--quality-loss` 可在具备 `su 0` 的隔离模拟器复现弱网测试。脚本对来自指定 Windows 私有地址的 UDP 临时施加 22% 随机丢包，核对自动降档，再移除规则并验证原会话恢复清晰档。
 
 双端 Pion 测试从接收端发送真实 RTCP PLI，核对视频源收到请求。具备 NVIDIA 编码硬件时运行 `python scripts/Test-NvencStream.py`，验证周期关键帧到期前可主动请求同时带 SPS 和 PPS 的 IDR。请求频率上限由 Go 用例覆盖。
+
+追加 `Test-NvencStream.py --full-hd60` 检查 1080p60 的码流和帧节拍。运行 Go 用例 `TestNVENCFullHDWebRTC` 检查 WebRTC 环回，再用 `Test-LanEmulator.py --full-hd60` 观察真实桌面的 Android 解码帧率和切回清晰档后的变化。
 
 ### 会话内显示器切换
 

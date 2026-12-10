@@ -77,11 +77,14 @@ struct Quality {
 
 constexpr std::array qualities{
     Quality{1'000'000, 15}, Quality{2'200'000, 24}, Quality{4'000'000, 30},
-    Quality{14'000'000, 120},
+    Quality{14'000'000, 120}, Quality{8'000'000, 60},
 };
 constexpr unsigned defaultQuality = 2;
 constexpr unsigned highRefreshQuality = 3;
-constexpr FrameSize highRefreshSize{1920, 1080};
+constexpr unsigned fullHDQuality = 4;
+constexpr unsigned fullHDMode = 1;
+constexpr unsigned highRefreshMode = 2;
+constexpr FrameSize fullHDSize{1920, 1080};
 using Clock = std::chrono::steady_clock;
 
 // The host opens a private stdin pipe. Standalone callers keep the RMA1 format.
@@ -90,7 +93,7 @@ HANDLE qualityPipe() {
     return input != INVALID_HANDLE_VALUE && GetFileType(input) == FILE_TYPE_PIPE ? input : nullptr;
 }
 
-void readCommands(HANDLE input, unsigned maxQuality, unsigned& requested, bool& forceIdr) {
+void readCommands(HANDLE input, unsigned modes, unsigned& requested, bool& forceIdr) {
     DWORD available = 0;
     if (!input || !PeekNamedPipe(input, nullptr, 0, nullptr, &available, nullptr) || !available) {
         return;
@@ -100,7 +103,9 @@ void readCommands(HANDLE input, unsigned maxQuality, unsigned& requested, bool& 
     if (ReadFile(input, buffer.data(), std::min(available, static_cast<DWORD>(buffer.size())), &received, nullptr)) {
         for (DWORD index = 0; index < received; ++index) {
             const char command = buffer[index];
-            if (command >= '0' && command <= static_cast<char>('0' + maxQuality)) {
+            if ((command >= '0' && command <= '2') ||
+                (command == '3' && (modes & highRefreshMode)) ||
+                (command == '4' && (modes & fullHDMode))) {
                 requested = static_cast<unsigned>(command - '0');
             } else if (command == 'i') {
                 forceIdr = true;
@@ -128,14 +133,16 @@ void writeWord(std::uint32_t value) {
     std::cout.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
 }
 
-void beginStream(FrameSize size, bool adaptive, bool highRefresh) {
+void beginStream(FrameSize size, bool adaptive, unsigned modes) {
     const int output = _fileno(stdout);
     if (_isatty(output) || _setmode(output, _O_BINARY) < 0) {
         throw std::runtime_error("Binary video requires a pipe or redirected output");
     }
-    std::cout.write(highRefresh ? "RMA3" : adaptive ? "RMA2" : "RMA1", 4);
+    if (modes & fullHDMode) std::cout.write("RMA4", 4);
+    else std::cout.write(modes & highRefreshMode ? "RMA3" : adaptive ? "RMA2" : "RMA1", 4);
     writeWord(size.width);
     writeWord(size.height);
+    if (modes & fullHDMode) writeWord(modes);
     std::cout.flush();
     if (!std::cout) {
         throw std::runtime_error("Could not write media stream header");
@@ -366,7 +373,7 @@ void openSession(NvSession& session, HMODULE library, ID3D11Device* device) {
     checkNv(session.api.nvEncOpenEncodeSessionEx(&open, &session.encoder), "open session");
 }
 
-bool supportsHighRefresh(NvSession& session) {
+bool supportsFullHD(NvSession& session, unsigned fps, NV_ENC_LEVEL level) {
     const auto cap = [&session](NV_ENC_CAPS query) {
         NV_ENC_CAPS_PARAM params{};
         params.version = NV_ENC_CAPS_PARAM_VER;
@@ -375,16 +382,15 @@ bool supportsHighRefresh(NvSession& session) {
         return session.api.nvEncGetEncodeCaps(session.encoder, NV_ENC_CODEC_H264_GUID, &params, &value)
             == NV_ENC_SUCCESS ? value : 0;
     };
-    constexpr auto blocksPerSecond = (highRefreshSize.width + 15) / 16 *
-        ((highRefreshSize.height + 15) / 16) * qualities[highRefreshQuality].fps;
-    return cap(NV_ENC_CAPS_LEVEL_MAX) >= NV_ENC_LEVEL_H264_51 &&
-        cap(NV_ENC_CAPS_WIDTH_MAX) >= static_cast<int>(highRefreshSize.width) &&
-        cap(NV_ENC_CAPS_HEIGHT_MAX) >= static_cast<int>(highRefreshSize.height) &&
+    const auto blocksPerSecond = (fullHDSize.width + 15) / 16 * ((fullHDSize.height + 15) / 16) * fps;
+    return cap(NV_ENC_CAPS_LEVEL_MAX) >= level &&
+        cap(NV_ENC_CAPS_WIDTH_MAX) >= static_cast<int>(fullHDSize.width) &&
+        cap(NV_ENC_CAPS_HEIGHT_MAX) >= static_cast<int>(fullHDSize.height) &&
         cap(NV_ENC_CAPS_MB_PER_SEC_MAX) >= static_cast<int>(blocksPerSecond) &&
         cap(NV_ENC_CAPS_SUPPORT_DYN_BITRATE_CHANGE) != 0;
 }
 
-void initializeEncoder(NvSession& session, FrameSize size, bool streaming, bool highRefresh) {
+void initializeEncoder(NvSession& session, FrameSize size, bool streaming, unsigned modes) {
     NV_ENC_PRESET_CONFIG preset{};
     preset.version = NV_ENC_PRESET_CONFIG_VER;
     preset.presetCfg.version = NV_ENC_CONFIG_VER;
@@ -399,11 +405,12 @@ void initializeEncoder(NvSession& session, FrameSize size, bool streaming, bool 
     if (streaming) {
         auto& config = preset.presetCfg;
         config.profileGUID = NV_ENC_H264_PROFILE_BASELINE_GUID;
-        config.gopLength = highRefresh ? 240 : 60;
+        config.gopLength = modes & highRefreshMode ? 240 : modes & fullHDMode ? 120 : 60;
         config.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;
         applyRate(config, qualities[defaultQuality]);
         auto& h264 = config.encodeCodecConfig.h264Config;
-        h264.level = highRefresh ? NV_ENC_LEVEL_H264_51 : NV_ENC_LEVEL_H264_31;
+        h264.level = modes & highRefreshMode ? NV_ENC_LEVEL_H264_51 :
+            modes & fullHDMode ? NV_ENC_LEVEL_H264_42 : NV_ENC_LEVEL_H264_31;
         h264.idrPeriod = config.gopLength;
         h264.repeatSPSPPS = 1;
         h264.entropyCodingMode = NV_ENC_H264_ENTROPY_CODING_MODE_CAVLC;
@@ -505,12 +512,15 @@ void runProbe(Mode mode, std::string_view displayName) {
 
     ComPtr<IDXGIOutputDuplication> duplication;
     DWORD desktopRefresh = 0;
-    wchar_t preference[2]{};
-    const bool highRefreshRequested = commands &&
-        GetEnvironmentVariableW(L"ROMATE_VIDEO_HFR", preference, 2) == 1 && preference[0] == L'1';
+    const auto requestedMode = [commands](const wchar_t* name) {
+        wchar_t preference[2]{};
+        return commands && GetEnvironmentVariableW(name, preference, 2) == 1 && preference[0] == L'1';
+    };
+    const bool highRefreshRequested = requestedMode(L"ROMATE_VIDEO_HFR");
+    const bool fullHDRequested = requestedMode(L"ROMATE_VIDEO_FHD");
     NvSession session;
     openSession(session, library.get(), device.Get());
-    FrameSize desktopSize = highRefreshRequested ? highRefreshSize : FrameSize{320, 180};
+    FrameSize desktopSize = highRefreshRequested || fullHDRequested ? fullHDSize : FrameSize{320, 180};
     auto captureSize = desktopSize;
     unsigned rotation = 0;
     if (desktop) {
@@ -524,10 +534,16 @@ void runProbe(Mode mode, std::string_view displayName) {
         captureSize = rotation % 2 ? FrameSize{desktopSize.height, desktopSize.width} : desktopSize;
     }
 
-    const bool highRefresh = highRefreshRequested && (!desktop || desktopRefresh >= 119) &&
-        supportsHighRefresh(session);
-    const unsigned maxQuality = highRefresh ? highRefreshQuality : defaultQuality;
-    const FrameSize limit = highRefresh ? highRefreshSize : FrameSize{1280, 720};
+    unsigned modes = 0;
+    if (highRefreshRequested && (!desktop || desktopRefresh >= 119) &&
+        supportsFullHD(session, qualities[highRefreshQuality].fps, NV_ENC_LEVEL_H264_51)) {
+        modes |= highRefreshMode;
+    }
+    if (fullHDRequested && (!desktop || desktopRefresh >= 59) &&
+        supportsFullHD(session, qualities[fullHDQuality].fps, NV_ENC_LEVEL_H264_42)) {
+        modes |= fullHDMode;
+    }
+    const FrameSize limit = modes ? fullHDSize : FrameSize{1280, 720};
     const FrameSize size = streaming ? fitStream(desktopSize, limit) : desktopSize;
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width = size.width;
@@ -556,7 +572,7 @@ void runProbe(Mode mode, std::string_view displayName) {
         checkWin(device->CreateRenderTargetView(texture.Get(), nullptr, &view), "create render target");
     }
 
-    initializeEncoder(session, size, streaming, highRefresh);
+    initializeEncoder(session, size, streaming, modes);
     attachTexture(session, texture.Get(), size);
 
     std::uint64_t bytes = 0;
@@ -565,10 +581,10 @@ void runProbe(Mode mode, std::string_view displayName) {
     const auto start = Clock::now();
     const auto deadline = start + std::chrono::seconds(5);
     if (streaming) {
-        beginStream(size, commands != nullptr, highRefresh);
+        beginStream(size, commands != nullptr, modes);
     }
     const auto timer = std::unique_ptr<std::remove_pointer_t<HANDLE>, decltype(&CloseHandle)>(
-        highRefresh ? CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+        modes ? CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
                                              TIMER_MODIFY_STATE | SYNCHRONIZE) : nullptr, &CloseHandle);
     bool haveDesktop = false;
     auto nextFrame = start;
@@ -580,7 +596,7 @@ void runProbe(Mode mode, std::string_view displayName) {
     while (streaming || (frames < frameCount && (!desktop || Clock::now() < deadline))) {
         if (streaming) {
             waitUntil(nextFrame, timer.get());
-            readCommands(commands, maxQuality, requested, forceIdr);
+            readCommands(commands, modes, requested, forceIdr);
             if (requested != attempted) {
                 attempted = requested;
                 if (requested != applied && reconfigure(session, qualities[requested])) {

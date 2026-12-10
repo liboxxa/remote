@@ -36,15 +36,15 @@ final class DirectoryInvite implements AutoCloseable {
         this.pairing = pairing;
     }
 
-    static boolean offersPassword(String registered, String lease, String proof, SharedPreferences bindings)
+    static boolean offersPassword(String registered, String lease, String proof, SharedPreferences bindings, boolean automatic)
             throws Exception {
-        return publication(registered, lease, proof, bindings, DeviceProof.load()).password();
+        return publication(registered, lease, proof, bindings, DeviceProof.load(), automatic).password();
     }
 
     private record Publication(String host, String key, boolean password, boolean pairing) { }
 
     private static Publication publication(String registered, String lease, String publication,
-                                           SharedPreferences bindings, DeviceProof device) throws Exception {
+                                           SharedPreferences bindings, DeviceProof device, boolean automatic) throws Exception {
         if (!registered.matches("[A-Za-z0-9_-]{22}") || !lease.matches("[A-Za-z0-9_-]{22}")
                 || publication.length() > 768) {
             throw new IOException("在线设备信息无效，请刷新列表");
@@ -55,13 +55,13 @@ final class DirectoryInvite implements AutoCloseable {
         boolean password = recipient.endsWith(PASSWORD_MODE);
         String key = password ? recipient.substring(0, recipient.length() - PASSWORD_MODE.length()) : recipient;
         if (!key.matches("[A-Za-z0-9_-]{122}")) throw new IOException("Windows 临时密钥无效");
-        return new Publication(host, key, password && !pairing, pairing);
+        return new Publication(host, key, password && (!pairing || automatic), pairing);
     }
 
     static DirectoryInvite create(String registered, String lease, String proof, SharedPreferences bindings,
-                                  byte[] password) throws Exception {
+                                  byte[] password, boolean automatic) throws Exception {
         var device = DeviceProof.load();
-        var publication = publication(registered, lease, proof, bindings, device);
+        var publication = publication(registered, lease, proof, bindings, device, automatic);
         if (password != null && !publication.password()) {
             throw new IOException("设备连接设置已变更，请重新选择设备");
         }

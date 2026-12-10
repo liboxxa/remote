@@ -20,6 +20,20 @@ func (d *Directory) serve(w http.ResponseWriter, r *http.Request, removeRooms fu
 		token = ""
 	}
 	switch r.URL.Path {
+	case rendezvous.HostEnrollmentPath:
+		if d.automatic {
+			d.automaticEnroll(w, r, token)
+		} else {
+			http.NotFound(w, r)
+		}
+		return
+	case rendezvous.LinkPath:
+		if d.automatic {
+			d.link(w, r)
+		} else {
+			http.NotFound(w, r)
+		}
+		return
 	case rendezvous.HostDashboardPath:
 		d.dashboard(w, r, token)
 		return
@@ -28,6 +42,10 @@ func (d *Directory) serve(w http.ResponseWriter, r *http.Request, removeRooms fu
 		return
 	case "/v1/accounts/refresh/challenge", "/v1/accounts/refresh":
 		d.refreshAccount(w, r, token, r.URL.Path == "/v1/accounts/refresh/challenge")
+		return
+	}
+	if path, ok := strings.CutPrefix(r.URL.Path, rendezvous.LinkPath+"/"); ok {
+		d.linkConnection(w, r, token, path)
 		return
 	}
 	if lease, ok := strings.CutPrefix(r.URL.Path, rendezvous.PresencePath); ok {
@@ -93,10 +111,14 @@ func (d *Directory) dashboard(w http.ResponseWriter, r *http.Request, token stri
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	devices, err := d.listDevices(host.Owner)
-	if err != nil {
-		http.Error(w, "device store unavailable", http.StatusServiceUnavailable)
-		return
+	var devices []deviceSummary
+	if host.Owner != "" {
+		var err error
+		devices, err = d.listDevices(host.Owner)
+		if err != nil {
+			http.Error(w, "device store unavailable", http.StatusServiceUnavailable)
+			return
+		}
 	}
 	result := rendezvous.HostDashboard{Code: host.Code, Devices: make([]rendezvous.DashboardDevice, 0, len(devices))}
 	for _, device := range devices {

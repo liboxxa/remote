@@ -123,6 +123,8 @@ final class WanOffer implements SessionOffer {
         return "pair".equals(mode);
     }
 
+    String hostIdentity() { return host; }
+
     @Override
     public String comparisonCode(String sdp) {
         if (device == null) return SessionOffer.confirmation(sdp);

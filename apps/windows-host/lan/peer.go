@@ -20,12 +20,13 @@ var h264Codec = webrtc.RTPCodecCapability{
 	RTCPFeedback: []webrtc.RTCPFeedback{{Type: "nack"}, {Type: "nack", Parameter: "pli"}},
 }
 
-func acceptsHighRefresh(offer string) bool {
+func receiverVideoModes(offer string) videoModes {
 	var description sdp.SessionDescription
 	if err := description.UnmarshalString(offer); err != nil {
-		return false
+		return 0
 	}
-	codecs := description.GetCodecMap()
+	version, _ := description.Attribute("x-romate-quality")
+	var modes videoModes
 	for _, track := range description.MediaDescriptions {
 		if track.MediaName.Media != "video" || track.MediaName.Port.Value == 0 {
 			continue
@@ -33,6 +34,7 @@ func acceptsHighRefresh(offer string) bool {
 		if _, receiveOnly := track.Attribute("recvonly"); !receiveOnly {
 			continue
 		}
+		codecs := (&sdp.SessionDescription{MediaDescriptions: []*sdp.MediaDescription{track}}).GetCodecMap()
 		for _, format := range track.MediaName.Formats {
 			payload, err := strconv.ParseUint(format, 10, 7)
 			if err != nil {
@@ -46,13 +48,19 @@ func acceptsHighRefresh(offer string) bool {
 			if strings.EqualFold(codec.Name, "H264") && codec.ClockRate == 90000 &&
 				slices.Contains(parameters, "packetization-mode=1") &&
 				slices.Contains(parameters, "level-asymmetry-allowed=1") &&
-				slices.Contains(parameters, "profile-level-id=42e01f") &&
-				slices.Contains(parameters, "max-recv-level=e033") {
-				return true
+				slices.Contains(parameters, "profile-level-id=42e01f") {
+				highRefresh := slices.Contains(parameters, "max-recv-level=e033")
+				if highRefresh {
+					modes |= videoHighRefresh
+				}
+				if version == "4" && (highRefresh || slices.Contains(parameters, "max-recv-level=e02a")) {
+					modes |= videoFullHD
+				}
 			}
 		}
+		break
 	}
-	return false
+	return modes
 }
 
 func newLANPeer(ip net.IP) (*webrtc.PeerConnection, error) {

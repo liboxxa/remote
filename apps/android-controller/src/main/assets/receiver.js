@@ -51,8 +51,8 @@ window.setReceiverAudio = function (id, enabled) {
 
 window.setReceiverQuality = function (id, mode) {
     const receiver = session;
-    if (receiver?.id !== id || !receiver.qualityMode || !/^[a0123]$/.test(mode) ||
-        (mode === '3' && !receiver.highRefreshActive)) return;
+    if (receiver?.id !== id || !receiver.qualityMode || mode.length !== 1 ||
+        !('a012' + receiver.qualityTiers).includes(mode)) return;
     if (receiver.qualityMode === mode && !receiver.pendingQuality) return;
     receiver.pendingQuality = { mode, sentAt: -Infinity };
     sendQualityRequest(receiver);
@@ -294,7 +294,7 @@ function reportQuality(receiver, inbound, pair, rtt) {
     receiver.qualitySample = {
         id: inbound.id, pair, timestamp: inbound.timestamp, received: inbound.packetsReceived,
         lost: inbound.packetsLost, delay: inbound.jitterBufferDelay, emitted: inbound.jitterBufferEmittedCount,
-        nacks: inbound.nackCount
+        nacks: inbound.nackCount, decoded: inbound.framesDecoded, dropped: inbound.framesDropped
     };
     if (!previous || previous.id !== inbound.id || previous.pair !== pair ||
         inbound.timestamp - previous.timestamp < 800 || inbound.timestamp - previous.timestamp > 3000) return;
@@ -306,9 +306,14 @@ function reportQuality(receiver, inbound, pair, rtt) {
     const nacks = (inbound.nackCount - previous.nacks) * 1000 / (inbound.timestamp - previous.timestamp);
     const milliseconds = value => Number.isFinite(value) && value >= 0
         ? Math.min(5000, Math.round(value * 1000)) : -1;
+    const decoded = inbound.framesDecoded - previous.decoded;
+    const dropped = inbound.framesDropped - previous.dropped;
+    const droppedFrames = Number.isFinite(decoded + dropped) && decoded >= 0 && dropped >= 0 && decoded + dropped > 0
+        ? Math.round(1000 * dropped / (decoded + dropped)) : -1;
+    const decoderFeedback = receiver.qualityTiers.includes('4') ? '/' + droppedFrames : '';
     sendSession(receiver.control, 'quality/net/' + Math.round(1000 * lost / (received + lost)) +
         '/' + milliseconds(rtt) + '/' + milliseconds(emitted > 0 ? delay / emitted : NaN) +
-        '/' + (Number.isFinite(nacks) && nacks >= 0 ? Math.min(999, Math.round(nacks)) : -1));
+        '/' + (Number.isFinite(nacks) && nacks >= 0 ? Math.min(999, Math.round(nacks)) : -1) + decoderFeedback);
 }
 
 function sendSession(channel, value) {
@@ -376,17 +381,18 @@ function sameSessionRestart(before, after) {
             next.every(value => value && !previous.includes(value)));
 }
 
-function describeReceiver(sdp, highRefresh) {
-    if (!highRefresh) return sdp;
+function describeReceiver(sdp, highRefresh, fullHD) {
+    if (!highRefresh && !fullHD) return sdp;
+    const receiveLevel = highRefresh ? 'e033' : 'e02a';
     return sdp.replace(/^a=fmtp:\d+ [^\r\n]+/gm, line => {
         const parameters = line.slice(line.indexOf(' ') + 1).toLowerCase().split(';').map(value => value.trim());
         return parameters.includes('profile-level-id=42e01f') &&
             parameters.includes('packetization-mode=1') && parameters.includes('level-asymmetry-allowed=1')
-            ? line + ';max-recv-level=e033' : line;
+            ? line + ';max-recv-level=' + receiveLevel : line;
     });
 }
 
-window.connectReceiver = async function (id, iceServers = [], signalRestart = false, highRefresh = false) {
+window.connectReceiver = async function (id, iceServers = [], signalRestart = false, highRefresh = false, fullHD = false) {
     window.stopReceiver();
     try {
         const peer = new RTCPeerConnection({ iceServers });
@@ -404,9 +410,9 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
             canRestart: false, restartRound: 0, nextRound: 1, tryRestartAfter: 0, remoteSDP: null,
             remoteMedia: new MediaStream(), audioReady: false, playAudio: false, audioLogged: false, audioEnergy: 0,
             audioOnDemand: false, audioSequence: 0, sentAudioSequence: 0,
-            qualityMode: '', qualitySample: null, pendingQuality: null, videoSample: null,
+            qualityMode: '', qualityTiers: '', qualitySample: null, pendingQuality: null, videoSample: null,
             displays: [], displayActive: '', displayWaiting: false,
-            highRefresh, highRefreshActive: false
+            highRefresh, fullHD
         };
         receiver.files = new ReceiverFiles(id, peer, () => session === receiver && !receiver.recovering &&
             peer.connectionState === 'connected');
@@ -434,16 +440,16 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
                 handleAudioMessage(receiver, data);
             } else if (data.startsWith('display/')) {
                 handleDisplayMessage(receiver, data);
-            } else if (/^quality\/[a0123]\/[0123](?:\/3)?$/.test(data)) {
-                const [, mode, applied, ceiling] = data.split('/');
-                const highRefreshActive = ceiling === '3';
-                if ((highRefreshActive && !receiver.highRefresh) ||
-                    (!highRefreshActive && (mode === '3' || applied === '3'))) return;
+            } else if (/^quality\/[a01234]\/[01234](?:\/(?:3|4|34))?$/.test(data)) {
+                const [, mode, applied, tiers = ''] = data.split('/');
+                if ((tiers.includes('3') && !receiver.highRefresh) || (tiers.includes('4') && !receiver.fullHD) ||
+                    !('a012' + tiers).includes(mode) || !('012' + tiers).includes(applied)) return;
                 if (receiver.qualityMode !== mode) receiver.qualitySample = null;
                 receiver.qualityMode = mode;
-                receiver.highRefreshActive = highRefreshActive;
-                if (receiver.pendingQuality?.mode === mode) receiver.pendingQuality = null;
-                RomateLink.updateQuality(id, mode, Number(applied), highRefreshActive);
+                receiver.qualityTiers = tiers;
+                if (receiver.pendingQuality && (receiver.pendingQuality.mode === mode ||
+                    !('a012' + tiers).includes(receiver.pendingQuality.mode))) receiver.pendingQuality = null;
+                RomateLink.updateQuality(id, mode, Number(applied), tiers);
             }
         };
         pulse.onmessage = ({ data }) => {
@@ -504,8 +510,9 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
         await peer.setLocalDescription(await peer.createOffer());
         const offer = await localOffer(peer, iceServers.length ? 15000 : 8000);
         if (session?.id === id) {
-            const description = describeReceiver(offer.sdp, highRefresh)
-                .replace(/^m=/m, 'a=x-romate-audio-control:1\r\nm=');
+            const description = describeReceiver(offer.sdp, highRefresh, fullHD)
+                .replace(/^m=/m, 'a=x-romate-audio-control:1\r\n' +
+                    (fullHD ? 'a=x-romate-quality:4\r\n' : '') + 'm=');
             RomateLink.sendOffer(id, description);
         }
     } catch (error) {
@@ -544,7 +551,8 @@ window.createReceiverRestart = async function (id, round, iceServers) {
         if (session !== receiver) return;
         await peer.setLocalDescription(offer);
         const complete = await localOffer(peer, iceServers.length ? 10000 : 7000);
-        if (session === receiver) RomateLink.sendRestart(id, round, describeReceiver(complete.sdp, receiver.highRefresh));
+        if (session === receiver) RomateLink.sendRestart(id, round,
+            describeReceiver(complete.sdp, receiver.highRefresh, receiver.fullHD));
     } catch (error) {
         if (session === receiver) RomateLink.report(id, error.message);
     }

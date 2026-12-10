@@ -9,7 +9,8 @@ from pathlib import Path
 
 
 def verify(encoder):
-    with subprocess.Popen([str(encoder), "--stream-test-pattern"], env={**os.environ, "ROMATE_VIDEO_HFR": "0"},
+    with subprocess.Popen([str(encoder), "--stream-test-pattern"],
+                          env={**os.environ, "ROMATE_VIDEO_HFR": "0", "ROMATE_VIDEO_FHD": "0"},
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         watchdog = threading.Timer(15, child.terminate)
         watchdog.start()
@@ -50,8 +51,14 @@ def verify(encoder):
             child.terminate()
 
 
-def verify_high_refresh(encoder):
-    with subprocess.Popen([str(encoder), "--stream-test-pattern"], env={**os.environ, "ROMATE_VIDEO_HFR": "1"},
+def verify_full_resolution(encoder, high_refresh):
+    fps = 120 if high_refresh else 60
+    selected = 3 if high_refresh else 4
+    level = 0x33 if high_refresh else 0x2a
+    magic = b"RMA3" if high_refresh else b"RMA4"
+    environment = {**os.environ, "ROMATE_VIDEO_HFR": str(int(high_refresh)),
+                   "ROMATE_VIDEO_FHD": str(int(not high_refresh))}
+    with subprocess.Popen([str(encoder), "--stream-test-pattern"], env=environment,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         watchdog = threading.Timer(15, child.terminate)
         watchdog.start()
@@ -62,30 +69,33 @@ def verify_high_refresh(encoder):
                     raise RuntimeError("NVENC stream ended while reading a frame header")
                 length, tier = struct.unpack("<II", header)
                 if not 0 < length <= 1024 * 1024:
-                    raise RuntimeError("Invalid high-refresh access unit length")
+                    raise RuntimeError("Invalid full-resolution access unit length")
                 return tier, child.stdout.read(length)
 
-            if child.stdout.read(12) != struct.pack("<4sII", b"RMA3", 1920, 1080):
-                raise RuntimeError("The hardware did not provide the 1920x1080 high-refresh stream")
+            header = struct.pack("<4sII", magic, 1920, 1080)
+            if not high_refresh:
+                header += struct.pack("<I", 1)
+            if child.stdout.read(len(header)) != header:
+                raise RuntimeError(f"The hardware did not provide a 1920x1080 stream with {fps} FPS support")
             tier, data = frame()
             sps = re.search(rb"\x00\x00(?:\x00)?\x01\x67\x42(.)(.)", data, re.S)
-            if tier != 2 or sps is None or sps[2] != b"\x33":
-                raise RuntimeError("The initial high-refresh stream did not use H.264 Baseline Level 5.1")
-            child.stdin.write(b"3")
+            if tier != 2 or sps is None or sps[2][0] != level:
+                raise RuntimeError("The full-resolution stream did not start at the expected H.264 Baseline level")
+            child.stdin.write(str(selected).encode("ascii"))
             child.stdin.flush()
             for _ in range(8):
-                if frame()[0] == 3:
+                if frame()[0] == selected:
                     break
             else:
-                raise RuntimeError("The encoder did not apply 120 FPS")
+                raise RuntimeError(f"The encoder did not apply {fps} FPS")
             started = time.monotonic()
-            for _ in range(360):
-                if frame()[0] != 3:
-                    raise RuntimeError("The encoder dropped the 120 FPS setting")
-            fps = 360 / (time.monotonic() - started)
-            print(f"1920x1080 NVENC high-refresh pattern paced at {fps:.1f} FPS.")
-            if not 110 <= fps <= 123:
-                raise RuntimeError(f"High-refresh output fell outside the expected range: {fps:.1f} FPS")
+            for _ in range(fps * 3):
+                if frame()[0] != selected:
+                    raise RuntimeError(f"The encoder dropped the {fps} FPS setting")
+            measured = fps * 3 / (time.monotonic() - started)
+            print(f"1920x1080 NVENC test pattern paced at {measured:.1f} FPS (requested {fps}).")
+            if not fps * 0.92 <= measured <= fps * 1.04:
+                raise RuntimeError(f"Full-resolution output fell outside the expected range: {measured:.1f} FPS")
             child.stdin.write(b"2")
             child.stdin.flush()
             for _ in range(8):
@@ -101,8 +111,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Verify requested H.264 keyframes on Windows NVENC hardware")
     parser.add_argument("--encoder", type=Path, default=Path("out/windows/Release/romate-nvenc-probe.exe"))
     parser.add_argument("--high-refresh", action="store_true", help="also verify live 1920x1080 switching to 120 FPS")
+    parser.add_argument("--full-hd60", action="store_true", help="also verify live 1920x1080 switching to 60 FPS")
     args = parser.parse_args()
     encoder = args.encoder.resolve(strict=True)
     verify(encoder)
+    if args.full_hd60:
+        verify_full_resolution(encoder, high_refresh=False)
     if args.high_refresh:
-        verify_high_refresh(encoder)
+        verify_full_resolution(encoder, high_refresh=True)

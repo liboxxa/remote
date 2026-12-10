@@ -12,15 +12,34 @@ const (
 	qualityLow     = 0
 	qualityHigh    = 2
 	quality120     = 3
+	quality60      = 4
 	qualityCadence = 900 * time.Millisecond
 )
 
-var qualityFPS = [...]int{15, 24, 30, 120}
+var qualityFPS = [...]int{15, 24, 30, 120, 60}
+
+type videoModes uint32
+
+const (
+	videoFullHD videoModes = 1 << iota
+	videoHighRefresh
+)
+
+func (m videoModes) supports(tier uint32) bool {
+	switch tier {
+	case quality120:
+		return m&videoHighRefresh != 0
+	case quality60:
+		return m&videoFullHD != 0
+	default:
+		return tier <= qualityHigh
+	}
+}
 
 type videoQuality struct {
 	mu           sync.Mutex
 	available    bool
-	highRefresh  bool
+	modes        videoModes
 	mode         string
 	target       int
 	revision     uint64
@@ -43,14 +62,15 @@ func (q *videoQuality) command(command string, now time.Time) {
 	if mode, ok := strings.CutPrefix(command, "set/"); ok {
 		switch mode {
 		case qualityAuto:
-			q.target = min(q.target, qualityHigh)
-		case "0", "1", "2":
-			q.target = int(mode[0] - '0')
-		case "3":
-			if !q.highRefresh {
+			if q.target == quality120 {
+				q.target = qualityHigh
+			}
+		case "0", "1", "2", "3", "4":
+			tier := uint32(mode[0] - '0')
+			if !q.modes.supports(tier) {
 				return
 			}
-			q.target = quality120
+			q.target = int(tier)
 		default:
 			return
 		}
@@ -68,7 +88,7 @@ func (q *videoQuality) command(command string, now time.Time) {
 		return
 	}
 	samples := strings.Split(fields, "/")
-	if len(samples) != 4 {
+	if len(samples) != 4 && len(samples) != 5 {
 		return
 	}
 	loss, errLoss := strconv.Atoi(samples[0])
@@ -79,26 +99,38 @@ func (q *videoQuality) command(command string, now time.Time) {
 		rtt < -1 || rtt > 5000 || buffer < -1 || buffer > 5000 || nacks < -1 || nacks > 999 {
 		return
 	}
+	dropped := -1
+	if len(samples) == 5 {
+		var err error
+		dropped, err = strconv.Atoi(samples[4])
+		if err != nil || dropped < -1 || dropped > 1000 {
+			return
+		}
+	}
 	if now.Sub(q.lastFeedback) > 3*time.Second {
 		q.poor, q.good = 0, 0
 	}
 	q.lastFeedback = now
 	switch {
-	case loss >= 35 || nacks >= 6 || buffer >= 180 || (rtt >= 350 && buffer >= 75):
+	case loss >= 35 || nacks >= 6 || buffer >= 180 || dropped >= 40 || (rtt >= 350 && buffer >= 75):
 		q.poor++
 		q.good = 0
 		if q.poor == 2 {
-			if q.target > qualityLow {
+			if q.target == quality60 {
+				q.target = qualityHigh
+			} else if q.target > qualityLow {
 				q.target--
 			}
 			q.poor = 0
 		}
-	case loss <= 8 && nacks <= 1 && rtt >= 0 && rtt < 200 && buffer >= 0 && buffer <= 100:
+	case loss <= 8 && nacks <= 1 && dropped <= 10 && rtt >= 0 && rtt < 200 && buffer >= 0 && buffer <= 100:
 		q.good++
 		q.poor = 0
 		if q.good == 8 {
 			if q.target < qualityHigh {
 				q.target++
+			} else if q.target == qualityHigh && q.modes&videoFullHD != 0 {
+				q.target = quality60
 			}
 			q.good = 0
 		}
@@ -107,18 +139,24 @@ func (q *videoQuality) command(command string, now time.Time) {
 	}
 }
 
-func (q *videoQuality) frame(applied int, highRefresh bool) (string, int, uint64) {
+func (q *videoQuality) frame(applied int, modes videoModes) (string, int, uint64) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.available = true
-	q.highRefresh = highRefresh
-	if q.mode == "3" && !highRefresh {
+	q.modes = modes
+	if !modes.supports(uint32(q.target)) {
 		q.mode, q.target = qualityAuto, qualityHigh
+		q.poor, q.good = 0, 0
 		q.revision++
 	}
 	status := "quality/" + q.mode + "/" + strconv.Itoa(applied)
-	if highRefresh {
+	switch modes {
+	case videoHighRefresh:
 		status += "/3"
+	case videoFullHD:
+		status += "/4"
+	case videoHighRefresh | videoFullHD:
+		status += "/34"
 	}
 	return status, q.target, q.revision
 }

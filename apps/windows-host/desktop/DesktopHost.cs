@@ -11,6 +11,7 @@ using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows;
@@ -37,6 +38,8 @@ namespace Romate.Desktop
         private bool resumeAfterStop;
         private bool directoryMode;
         private bool fixedPassword;
+        private bool exitRequested;
+        private bool notifiedAboutTray;
         private string deviceCode;
         private string invitation;
         private string approvalCode;
@@ -50,10 +53,32 @@ namespace Romate.Desktop
             try
             {
                 if (!InstallChoices.Run(arguments, ProgramPath("Romate.exe"))) return;
-                var app = new Application();
-                var view = LoadWindow();
-                new DesktopHost(view);
-                app.Run(view);
+                using (var activate = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\Romate.Desktop.Show"))
+                using (var instance = new Mutex(false, @"Local\Romate.Desktop.Instance"))
+                {
+                    bool owns;
+                    try { owns = instance.WaitOne(0); }
+                    catch (AbandonedMutexException) { owns = true; }
+                    if (!owns)
+                    {
+                        activate.Set();
+                        return;
+                    }
+                    try
+                    {
+                        var app = new Application();
+                        var view = LoadWindow();
+                        var host = new DesktopHost(view);
+                        app.SessionEnding += delegate { host.exitRequested = true; host.StopShare(); };
+                        var waiter = ThreadPool.RegisterWaitForSingleObject(activate, delegate {
+                            if (!view.Dispatcher.HasShutdownStarted)
+                                view.Dispatcher.BeginInvoke(new Action(host.Activate));
+                        }, null, Timeout.Infinite, false);
+                        try { app.Run(view); }
+                        finally { waiter.Unregister(null); }
+                    }
+                    finally { instance.ReleaseMutex(); }
+                }
             }
             catch (Exception error)
             {
@@ -120,6 +145,7 @@ namespace Romate.Desktop
             trayMenu.Items.Add("打开 Romate", null, delegate { window.Dispatcher.BeginInvoke(new Action(Activate)); });
             trayStop = (Dialogs.ToolStripMenuItem)trayMenu.Items.Add("暂停接收连接", null,
                 delegate { window.Dispatcher.BeginInvoke(new Action(StopShare)); });
+            trayMenu.Items.Add("退出 Romate", null, delegate { window.Dispatcher.BeginInvoke(new Action(Exit)); });
             trayStop.Enabled = false;
             tray.ContextMenuStrip = trayMenu;
             tray.DoubleClick += delegate { window.Dispatcher.BeginInvoke(new Action(Activate)); };
@@ -137,9 +163,7 @@ namespace Romate.Desktop
         private bool ReadyToGoOnline()
         {
             return Ui<ComboBox>("ConnectionMode").SelectedIndex == 2 &&
-                Ui<TextBox>("SignalAddress").Text.Trim().Length != 0 &&
-                (Ui<PasswordBox>("DeviceToken").Password.Trim().Length != 0 ||
-                 !String.IsNullOrEmpty(Environment.GetEnvironmentVariable("ROMATE_DEVICE_TOKEN")));
+                Ui<TextBox>("SignalAddress").Text.Trim().Length != 0;
         }
 
         private void SetSetup(bool open)
@@ -302,6 +326,7 @@ namespace Romate.Desktop
                 files = Ui<CheckBox>("EnableFiles").IsChecked == true,
                 passwordAccess = passwordAccess,
                 temporaryAccess = directoryMode && rememberSettings,
+                automatic = directoryMode && rememberSettings,
                 newDevicePassword = newPassword,
             });
         }
@@ -443,7 +468,7 @@ namespace Romate.Desktop
                     break;
                 case "connecting":
                     Status("连接中", "正在建立连接", Flag(data, "password") ?
-                        "已核验绑定设备和连接密码。" : "已在 Windows 确认本次共享。");
+                        "已核验设备签名和连接密码。" : "已在 Windows 确认本次共享。");
                     break;
                 case "sharing":
                     sharingScope = Flag(data, "control") ? "桌面和键鼠控制" : "桌面观看";
@@ -630,14 +655,33 @@ namespace Romate.Desktop
 
         private void CloseWindow(object sender, CancelEventArgs args)
         {
+            if (rememberSettings && !exitRequested)
+            {
+                args.Cancel = true;
+                window.Hide();
+                if (!notifiedAboutTray)
+                {
+                    notifiedAboutTray = true;
+                    tray.ShowBalloonTip(3500, "Romate 正在后台运行", "可从系统托盘打开或退出 Romate。", Dialogs.ToolTipIcon.Info);
+                }
+                return;
+            }
             if (!running) return;
             args.Cancel = true;
             closeAfterStop = true;
             StopShare();
         }
 
-        private void Activate()
+        internal void Exit()
         {
+            exitRequested = true;
+            resumeAfterStop = false;
+            window.Close();
+        }
+
+        internal void Activate()
+        {
+            if (exitRequested) return;
             window.Show();
             if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
             window.Activate();

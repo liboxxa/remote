@@ -34,10 +34,12 @@ type Directory struct {
 	limits     map[string]attempts
 	online     map[string]presence
 	requests   map[string]directoryRequest
+	automatic  bool
 }
 
 type login struct {
 	user       string
+	device     string
 	expires    time.Time
 	remembered [32]byte
 }
@@ -75,6 +77,9 @@ func OpenDirectory(path, signup string) (*Directory, error) {
 func (d *Directory) Close() error {
 	return d.db.Close()
 }
+
+// EnableAutomaticDevices configures the service before it accepts requests.
+func (d *Directory) EnableAutomaticDevices() { d.automatic = true }
 
 func (d *Directory) sweep() {
 	now := d.now()
@@ -141,19 +146,22 @@ func (d *Directory) allowAttempt(remote, user string) bool {
 	now := d.now()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	allow := func(key string, interval time.Duration, burst int) bool {
-		value, ok := d.limits[key]
-		if !ok {
-			if len(d.limits) >= 8192 {
-				return false
-			}
-			value.limit = rate.NewLimiter(rate.Every(interval), burst)
+	return d.allowLimited(now, "ip:"+addressGroup(remote), 4*time.Second, 16) &&
+		d.allowLimited(now, "user:"+user, 15*time.Second, 8)
+}
+
+// allowLimited requires d.mu.
+func (d *Directory) allowLimited(now time.Time, key string, interval time.Duration, burst int) bool {
+	value, ok := d.limits[key]
+	if !ok {
+		if len(d.limits) >= 8192 {
+			return false
 		}
-		value.last = now
-		d.limits[key] = value
-		return value.limit.AllowN(now, 1)
+		value.limit = rate.NewLimiter(rate.Every(interval), burst)
 	}
-	return allow("ip:"+addressGroup(remote), 4*time.Second, 16) && allow("user:"+user, 15*time.Second, 8)
+	value.last = now
+	d.limits[key] = value
+	return value.limit.AllowN(now, 1)
 }
 
 func (d *Directory) operator(token string) string {

@@ -91,10 +91,16 @@ namespace Romate.Desktop
                 try { saved = json.Deserialize<HostProfile>(Encoding.UTF8.GetString(clear)); }
                 finally { Array.Clear(clear, 0, clear.Length); }
                 if (saved == null || saved.Mode < 0 || saved.Mode > 2) throw new InvalidDataException();
-                Ui<ComboBox>("ConnectionMode").SelectedIndex = saved.Mode;
+                bool restoreTrialDefaults = !String.IsNullOrWhiteSpace(Ui<TextBox>("SignalAddress").Text) &&
+                    String.IsNullOrWhiteSpace(saved.Signal) && String.IsNullOrWhiteSpace(saved.Registration) &&
+                    (saved.Mode == 0 || saved.Mode == 2);
+                Ui<ComboBox>("ConnectionMode").SelectedIndex = restoreTrialDefaults ? 2 : saved.Mode;
                 Ui<TextBox>("LanPort").Text = saved.Port ?? "8443";
-                Ui<TextBox>("SignalAddress").Text = saved.Signal ?? "";
-                Ui<TextBox>("CertificatePath").Text = saved.Certificate ?? "";
+                if (!restoreTrialDefaults)
+                {
+                    Ui<TextBox>("SignalAddress").Text = saved.Signal ?? "";
+                    Ui<TextBox>("CertificatePath").Text = saved.Certificate ?? "";
+                }
                 Ui<TextBox>("DeviceDirectory").Text = saved.DeviceDirectory ?? "";
                 Ui<PasswordBox>("DeviceToken").Password = saved.Registration ?? "";
                 Ui<CheckBox>("EnableControl").IsChecked = saved.Control;
@@ -102,7 +108,8 @@ namespace Romate.Desktop
                 Ui<CheckBox>("EnableClipboard").IsChecked = saved.Clipboard;
                 Ui<CheckBox>("EnableFiles").IsChecked = saved.Files;
                 Ui<CheckBox>("PasswordAccess").IsChecked = saved.PasswordAccess;
-                Ui<Expander>("ConnectionSetup").IsExpanded = saved.Mode != 2 || String.IsNullOrEmpty(saved.Signal);
+                Ui<Expander>("ConnectionSetup").IsExpanded = !restoreTrialDefaults &&
+                    (saved.Mode != 2 || String.IsNullOrEmpty(saved.Signal));
             }
             catch (Exception error)
             {

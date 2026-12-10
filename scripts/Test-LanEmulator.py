@@ -404,6 +404,43 @@ def verify_display_switch(find_node, tap):
     print("Android rendered the selected display and returned to the initial display in one session.", flush=True)
 
 
+def verify_full_hd60(find_node, tap):
+    def button(label):
+        return find_node(lambda node: node.get("text") == label and node.get("enabled") == "true")
+
+    def choose(label):
+        tap(button("画质"))
+        tap(button(label))
+        time.sleep(1)
+        tap(button("画质"))
+        button("当前画质 · " + label)
+        tap(button("关闭"))
+
+    def frame_count():
+        node = find_node(lambda item: VIDEO_STATS.search(item.get("text", "")))
+        width, height, frames = map(int, VIDEO_STATS.search(node["text"]).groups())
+        if width > 1920 or height > 1080 or (width < 1920 and height < 1080):
+            raise RuntimeError(f"Expected an aspect-preserving full HD stream, received {width}x{height}")
+        return frames, time.monotonic(), (width, height)
+
+    choose("60 FPS")
+    before, start, size = frame_count()
+    time.sleep(5)
+    after, end, _ = frame_count()
+    fps = (after - before) / (end - start)
+    print(f"Android decoded {size[0]}x{size[1]} at {fps:.1f} FPS with the 60 FPS tier.", flush=True)
+    if not 50 <= fps <= 66:
+        raise RuntimeError("Android did not sustain the negotiated 60 FPS tier")
+    choose("清晰")
+    before, start, _ = frame_count()
+    time.sleep(5)
+    after, end, _ = frame_count()
+    restored = (after - before) / (end - start)
+    if not 23 <= restored <= 34:
+        raise RuntimeError(f"Android did not return to the 30 FPS tier: {restored:.1f} FPS")
+    print(f"Android returned to {restored:.1f} decoded FPS without reconnecting.", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Verify Romate video using the isolated Android emulator")
     parser.add_argument("--adb", default="adb")
@@ -433,6 +470,7 @@ def main():
     parser.add_argument("--control", action="store_true", help="test control with a dedicated Windows window")
     parser.add_argument("--expect-path", choices=("direct", "relay"))
     parser.add_argument("--quality", action="store_true", help="verify live NVENC quality changes and Android decode pacing")
+    parser.add_argument("--full-hd60", action="store_true", help="verify a full HD desktop stream at 60 then 30 FPS")
     parser.add_argument("--displays", action="store_true", help="verify selecting and rendering two displays within one session")
     parser.add_argument("--quality-loss", action="store_true", help="also verify automatic quality under emulator UDP loss")
     recovery = parser.add_mutually_exclusive_group()
@@ -445,6 +483,8 @@ def main():
     args = parser.parse_args()
     if args.control and not args.desktop:
         parser.error("--control requires --desktop")
+    if args.full_hd60 and not args.desktop:
+        parser.error("--full-hd60 requires a display at least 1920x1080 in one dimension")
     if args.displays and not args.desktop:
         parser.error("--displays requires a desktop or synthetic display encoder")
     if args.desktop_events and not args.desktop:
@@ -673,6 +713,8 @@ def main():
                 print(f"Android confirmed the {args.expect_path} WebRTC path.", flush=True)
             if args.quality:
                 verify_quality(adb, find_node, tap, udp_host if args.quality_loss else None)
+            if args.full_hd60:
+                verify_full_hd60(find_node, tap)
             if args.displays:
                 verify_display_switch(find_node, tap)
             clipboard_epoch = None

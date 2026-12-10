@@ -17,7 +17,7 @@ func TestVideoQualityTracksLossAndHonorsManualSelection(t *testing.T) {
 	quality.command("set/0", now) // Only a running RMA2 encoder enables negotiation.
 	check := func(applied, target int, status string) {
 		t.Helper()
-		gotStatus, gotTarget, _ := quality.frame(applied, false)
+		gotStatus, gotTarget, _ := quality.frame(applied, 0)
 		if gotStatus != status || gotTarget != target {
 			t.Fatalf("status %q, target %d; wanted %q, %d", gotStatus, gotTarget, status, target)
 		}
@@ -65,7 +65,7 @@ func TestRMA2CarriesAppliedFramePacing(t *testing.T) {
 		stream.Write([]byte{0, 0, 1, byte(tier)})
 	}
 	var tiers []int
-	err := readVideoFrames(bytes.NewReader(stream.Bytes()), false, func(sample media.Sample, tier int, _ bool) error {
+	err := readVideoFrames(bytes.NewReader(stream.Bytes()), 0, func(sample media.Sample, tier int, _ videoModes) error {
 		tiers = append(tiers, tier)
 		if sample.Duration != time.Second/time.Duration(qualityFPS[tier]) || sample.Data[3] != byte(tier) {
 			t.Fatalf("invalid frame at tier %d: %+v", tier, sample)
@@ -76,7 +76,7 @@ func TestRMA2CarriesAppliedFramePacing(t *testing.T) {
 		t.Fatalf("tiers %v, %v", tiers, err)
 	}
 	appendWords(4, 3)
-	err = readVideoFrames(&stream, false, func(media.Sample, int, bool) error { return nil })
+	err = readVideoFrames(&stream, 0, func(media.Sample, int, videoModes) error { return nil })
 	if err == nil || err.Error() != "invalid encoder quality tier" {
 		t.Fatalf("invalid tier was not rejected: %v", err)
 	}
@@ -103,18 +103,61 @@ func TestVideoKeyframeRequestsAreCoalesced(t *testing.T) {
 func TestVideo120FPSRequiresHighRefreshEncoder(t *testing.T) {
 	quality := newVideoQuality()
 	now := time.Unix(100, 0)
-	quality.frame(qualityHigh, false)
+	quality.frame(qualityHigh, 0)
 	quality.command("set/3", now)
-	if status, target, _ := quality.frame(qualityHigh, false); status != "quality/a/2" || target != qualityHigh {
+	if status, target, _ := quality.frame(qualityHigh, 0); status != "quality/a/2" || target != qualityHigh {
 		t.Fatalf("a regular encoder accepted 120 FPS: status=%q target=%d", status, target)
 	}
-	quality.frame(qualityHigh, true)
+	quality.frame(qualityHigh, videoHighRefresh)
 	quality.command("set/3", now)
-	if status, target, _ := quality.frame(quality120, true); status != "quality/3/3/3" || target != quality120 {
+	if status, target, _ := quality.frame(quality120, videoHighRefresh); status != "quality/3/3/3" || target != quality120 {
 		t.Fatalf("high-refresh stream did not acknowledge 120 FPS: status=%q target=%d", status, target)
 	}
 	quality.command("set/a", now)
-	if _, target, _ := quality.frame(quality120, true); target != qualityHigh {
+	if _, target, _ := quality.frame(quality120, videoHighRefresh); target != qualityHigh {
 		t.Fatalf("automatic quality retained 120 FPS: target=%d", target)
+	}
+}
+
+func TestFullHDTracksDecoderPressureAndFallsBackWhenDisplayChanges(t *testing.T) {
+	quality := newVideoQuality()
+	now := time.Unix(100, 0)
+	modes := videoFullHD | videoHighRefresh
+	quality.frame(qualityHigh, modes)
+	for i := range 8 {
+		quality.command("net/0/30/10/0/0", now.Add(time.Duration(i)*time.Second))
+	}
+	if status, target, _ := quality.frame(quality60, modes); status != "quality/a/4/34" || target != quality60 {
+		t.Fatalf("automatic quality did not rise to 60 FPS: %q %d", status, target)
+	}
+	quality.command("net/0/30/10/0/80", now.Add(8*time.Second))
+	quality.command("net/0/30/10/0/80", now.Add(9*time.Second))
+	if _, target, _ := quality.frame(quality60, modes); target != qualityHigh {
+		t.Fatalf("automatic quality did not react to decoder frame drops: %d", target)
+	}
+	quality.command("set/4", now.Add(10*time.Second))
+	if status, target, _ := quality.frame(qualityHigh, 0); status != "quality/a/2" || target != qualityHigh {
+		t.Fatalf("quality did not reset when the display lost 60 FPS: %q %d", status, target)
+	}
+}
+
+func TestRMA4EnforcesNegotiatedCapabilities(t *testing.T) {
+	var stream bytes.Buffer
+	stream.WriteString("RMA4")
+	if err := binary.Write(&stream, binary.LittleEndian, []uint32{1920, 1080, uint32(videoFullHD), 4, quality60}); err != nil {
+		t.Fatal(err)
+	}
+	stream.Write([]byte{0, 0, 1, 0x65})
+	handler := func(frame media.Sample, tier int, modes videoModes) error {
+		if modes != videoFullHD || tier != quality60 || frame.Duration != time.Second/60 {
+			t.Fatalf("unexpected 60 FPS frame: %+v %d %d", frame, tier, modes)
+		}
+		return nil
+	}
+	if err := readVideoFrames(bytes.NewReader(stream.Bytes()), 0, handler); err == nil {
+		t.Fatal("accepted an unnegotiated full HD stream")
+	}
+	if err := readVideoFrames(bytes.NewReader(stream.Bytes()), videoFullHD, handler); !errors.Is(err, io.EOF) {
+		t.Fatal(err)
 	}
 }

@@ -121,10 +121,13 @@ func directoryRound(parent context.Context, client rendezvous.Client, token stri
 	}
 	if report != nil {
 		dashboardContext, finish := context.WithTimeout(parent, 3*time.Second)
-		if dashboard, err := client.Dashboard(dashboardContext, token); err == nil {
-			event.Dashboard = &dashboard
-		}
+		dashboard, err := client.Dashboard(dashboardContext, token)
 		finish()
+		if err == nil {
+			event.Dashboard = &dashboard
+		} else if device.registration != "" {
+			return fmt.Errorf("read enrolled device ID: %w", err)
+		}
 	}
 	report.send(event)
 	idle, stop := context.WithTimeout(parent, wait)
@@ -155,7 +158,8 @@ func directoryRound(parent context.Context, client rendezvous.Client, token stri
 		return client.DirectoryDecide(parent, token, lease, request.ID, false)
 	}
 	seed, password, err := rendezvous.OpenDirectoryEnvelope(key, envelope,
-		rendezvous.DirectorySeedContext(lease, request.ID, device.id, guest), passwordMode && !pairing)
+		rendezvous.DirectorySeedContext(lease, request.ID, device.id, guest),
+		passwordMode && (!pairing || device.registration != ""))
 	if err != nil {
 		return client.DirectoryDecide(parent, token, lease, request.ID, false)
 	}

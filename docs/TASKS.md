@@ -41,4 +41,7 @@
 | P1 | 会话内选择 NVIDIA 显示器 | IMPLEMENTED | 单块实体屏枚举与采集，以及 Windows + API 35 模拟器对同分辨率双测试屏的切换及切回通过。实体副屏和竖屏待验收 |
 | P1 | 接收端关键帧请求 | VERIFIED | 双端 Pion 实发 RTCP PLI，NVENC 管道实测按请求生成 IDR，模拟器通过短断恢复回归 |
 | P1 | 最高 1080p、120 FPS | IMPLEMENTED | NVIDIA 1080p 编码及 Windows 桌面 WebRTC 环回达标，60 Hz 模拟器通过常规档回归，120 Hz 安卓真机待验收 |
+| P1 | 1080p60 和画质自动调节 | VERIFIED | Windows 桌面环回实收 60.0 FPS，API 35 模拟器在 1728×1080 下解码 54.3 FPS，原会话切回 30 FPS 档通过 |
+| P1 | 首次启动自动登记和按 ID 连接 | VERIFIED | 公网 Windows 图形版和 API 35 模拟器验证稳定 ID、临时密码、无密码申请、直连和 TURN UDP |
+| P1 | 关窗后托盘驻留 | VERIFIED | WPF 自检核对关闭隐藏、在线状态保持、还原窗口和主动退出 |
 | P1 | 弱网、产品功能与发布 | TODO | 见 [路线](ROADMAP.md) |

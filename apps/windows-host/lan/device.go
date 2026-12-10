@@ -21,6 +21,7 @@ type hostDevice struct {
 	mode            string
 	password        *devicePassword
 	temporaryAccess bool
+	registration    string
 }
 
 func loadHostDevice(directory string, pair bool) (*hostDevice, error) {

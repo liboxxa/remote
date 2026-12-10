@@ -11,6 +11,7 @@ services:
     security_opt: [no-new-privileges:true]
     command: [-listen, ':8443', -cert, /tls/fullchain.pem, -key, /tls/privkey.pem, -accounts-db, /data/accounts.db]
     environment:
+      ROMATE_AUTO_REGISTER: ${ROMATE_AUTO_REGISTER:-0}
       ROMATE_STUN_URLS: stun:${ROMATE_TURN_HOST:?set ROMATE_TURN_HOST}:3478
       ROMATE_TURN_URLS: >-
         turn:${ROMATE_TURN_HOST:?set ROMATE_TURN_HOST}:3478?transport=udp

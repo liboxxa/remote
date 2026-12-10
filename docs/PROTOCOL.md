@@ -10,19 +10,21 @@ Android 校验会话证书指纹、有时效的证书及 IP 主机名，经 TLS 
 
 ## Windows 编码进程管道
 
-标准输出以四字节 ASCII `RMA1`、`RMA2` 或 `RMA3` 开头，随后为两个 32 位无符号小端尺寸。宽高为偶数，保留原始比例。普通管道上限为 1280×720。每个访问单元包含 32 位无符号小端码流长度、仅在 `RMA2` 及 `RMA3` 中出现的 32 位无符号小端生效档位，以及至多 1 MiB 的 Annex B H.264 字节。主机写入 ASCII `0`、`1`、`2` 请求 15、24、30 FPS。`RMA1` 保留 30 FPS 样本节拍。编码进程约每两秒插入带 SPS/PPS 的 IDR，换档也请求 IDR。管道仅存在于 Windows 进程之间。
+标准输出以四字节 ASCII `RMA1` 至 `RMA4` 开头，随后为两个 32 位无符号小端尺寸。宽高为偶数，保留原始比例。普通管道上限为 1280×720。每个访问单元包含 32 位无符号小端码流长度、在 `RMA2` 及更新版本中出现的 32 位无符号小端生效档位，以及至多 1 MiB 的 Annex B H.264 字节。主机写入 ASCII `0`、`1`、`2` 请求 15、24、30 FPS。`RMA1` 保留 30 FPS 样本节拍。编码进程约每两秒插入带 SPS/PPS 的 IDR，换档也请求 IDR。管道仅存在于 Windows 进程之间。
 
 当控制端的 H.264 视频 offer 在 `recvonly` 媒体轨上为 `42e01f` 声明 `max-recv-level=e033`、`level-asymmetry-allowed=1` 和 `packetization-mode=1` 时，主机可用 `ROMATE_VIDEO_HFR=1` 请求高刷新率管道。编码端在自身能力符合条件时回报 `RMA3`，采用 Level 5.1 并允许最高 1920×1080，以及额外命令 `3` 对应 120 FPS。 [RFC 6184](https://www.rfc-editor.org/rfc/rfc6184.html#section-8.2.2)
 
-H.264 SDP 协商支持 `nack pli`。Windows 接收与当前发送轨 SSRC 匹配的 PLI，将请求合并并限至每秒一次。运行 `RMA2` 或 `RMA3` 的主机向标准输入写入 ASCII `i`，编码器随下一帧输出 IDR、SPS 和 PPS。 [RFC 4585](https://www.rfc-editor.org/rfc/rfc4585.html#section-6.3.1)
+支持 1080p60 的接收端另外声明会话属性 `a=x-romate-quality:4`，H.264 的 `max-recv-level` 使用 `e02a` 或 `e033`。主机用 `ROMATE_VIDEO_FHD=1` 请求该档。编码器确认能力后回报 `RMA4`，在尺寸后追加 32 位无符号小端能力掩码。最低位表示支持 60 FPS 的命令 `4`，次低位表示还支持 120 FPS 的命令 `3`。同时支持两档时用 Level 5.1，仅支持 60 FPS 时用 Level 4.2。尺寸上限均为 1920×1080。 [RFC 6184](https://www.rfc-editor.org/rfc/rfc6184.html#section-8.2.2)
+
+H.264 SDP 协商支持 `nack pli`。Windows 接收与当前发送轨 SSRC 匹配的 PLI，将请求合并并限至每秒一次。运行 `RMA2` 及更新版本的主机向标准输入写入 ASCII `i`，编码器随下一帧输出 IDR、SPS 和 PPS。 [RFC 4585](https://www.rfc-editor.org/rfc/rfc4585.html#section-6.3.1)
 
 ## 会话内画质
 
-Windows 从编码进程读到 `RMA2` 或 `RMA3` 帧后通过可靠有序的 `romate-session/1` 发送 `quality/<模式>/<生效档位>`。模式为自动 `a` 或手动 `0` 至 `2`。在 `RMA3` 会话中，状态增加后缀 `/3` 并接受额外模式 `3`。Android 在收到状态后显示入口，用 `quality/set/<模式>` 选择画质。Windows 回报模式和编码器当前有效档位。
+Windows 从编码进程读到 `RMA2` 及更新版本的帧后，通过可靠有序的 `romate-session/1` 发送 `quality/<模式>/<生效档位>`。模式为自动 `a` 或手动 `0` 至 `2`。协商额外档位时，状态后缀为 `/3`、`/4` 或 `/34`，同时接受对应手动档。Android 用 `quality/set/<模式>` 选择画质。Windows 回报模式和编码器当前有效档位。
 
 自动模式从清晰档起步。每秒采样一次，Android 以 `quality/net/<丢包千分比>/<RTT毫秒>/<抖动缓冲毫秒>/<NACK每秒>` 报告接收数据。RTT、抖动缓冲和 NACK 无可用数据时填 `-1`。主机最多每 900 ms 处理一次有效反馈，遥测间隔超过 3 秒时重新计数。手动模式优先。
 
-连续两次达到任一条件时降一档。丢包达 3.5%、每秒至少 6 次 NACK、抖动缓冲达 180 ms，或 RTT 达 350 ms 且抖动缓冲达 75 ms。连续八次丢包不高于 0.8%、RTT 低于 200 ms、抖动缓冲不高于 100 ms 时升一档。具备 NACK 统计时，还要求每秒最多一次。 [WebRTC 统计](https://www.w3.org/TR/webrtc-stats/)
+支持 60 FPS 时追加 `/<解码丢帧千分比>`，缺少数据时填 `-1`。连续两次达到任一条件时降一档。丢包达 3.5%、每秒至少 6 次 NACK、抖动缓冲达 180 ms、解码丢帧达 4%，或 RTT 达 350 ms 且抖动缓冲达 75 ms。连续八次丢包不高于 0.8%、RTT 低于 200 ms、抖动缓冲不高于 100 ms 时升一档。具备 NACK 或解码丢帧统计时，还要求每秒最多一次 NACK、解码丢帧不高于 1%。支持 60 FPS 时，自动模式可以升到该档。 [WebRTC 统计](https://www.w3.org/TR/webrtc-stats/)
 
 ## 会话内显示器切换
 

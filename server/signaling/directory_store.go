@@ -17,13 +17,14 @@ import (
 )
 
 var (
-	accountsBucket = []byte("accounts-v1")
-	devicesBucket  = []byte("devices-v1")
-	ownersBucket   = []byte("device-owners-v1")
-	codesBucket    = []byte("device-codes-v1")
-	errExists      = errors.New("record already exists")
-	errLimit       = errors.New("capacity reached")
-	errMissing     = errors.New("device not found")
+	accountsBucket  = []byte("accounts-v1")
+	devicesBucket   = []byte("devices-v1")
+	ownersBucket    = []byte("device-owners-v1")
+	codesBucket     = []byte("device-codes-v1")
+	automaticBucket = []byte("automatic-devices-v1")
+	errExists       = errors.New("record already exists")
+	errLimit        = errors.New("capacity reached")
+	errMissing      = errors.New("device not found")
 )
 
 type passwordRecord struct {
@@ -56,7 +57,7 @@ func openDirectoryDB(path string) (*bolt.DB, error) {
 		return nil, err
 	}
 	if err := db.Update(func(tx *bolt.Tx) error {
-		for _, name := range [][]byte{accountsBucket, devicesBucket, ownersBucket, codesBucket, rememberedBucket, rememberedIndex} {
+		for _, name := range [][]byte{accountsBucket, devicesBucket, ownersBucket, codesBucket, automaticBucket, rememberedBucket, rememberedIndex} {
 			if _, err := tx.CreateBucketIfNotExists(name); err != nil {
 				return err
 			}

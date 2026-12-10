@@ -47,6 +47,11 @@ func (d *Directory) operatorConnections(w http.ResponseWriter, r *http.Request, 
 		http.NotFound(w, r)
 		return
 	}
+	d.deviceConnection(w, r, session, device, requestID, nested)
+}
+
+func (d *Directory) deviceConnection(w http.ResponseWriter, r *http.Request, session [32]byte,
+	device, requestID string, nested bool) {
 	if !nested {
 		d.requestConnection(w, r, session, device)
 		return

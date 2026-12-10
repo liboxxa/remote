@@ -29,6 +29,8 @@ func (e *StatusError) Error() string {
 const PresencePath = "/v1/host/presence/"
 
 const HostDashboardPath = "/v1/host/dashboard"
+const HostEnrollmentPath = "/v1/host/enroll"
+const LinkPath = "/v1/link"
 
 type DashboardDevice struct {
 	Code   string `json:"code"`
@@ -39,6 +41,11 @@ type DashboardDevice struct {
 type HostDashboard struct {
 	Code    string            `json:"code"`
 	Devices []DashboardDevice `json:"devices"`
+}
+
+func (c Client) EnrollHost(ctx context.Context, token string) error {
+	_, _, err := c.send(ctx, http.MethodPut, HostEnrollmentPath, token, "", nil, http.StatusNoContent)
+	return err
 }
 
 func (c Client) Dashboard(ctx context.Context, token string) (HostDashboard, error) {

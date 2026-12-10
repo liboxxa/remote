@@ -17,6 +17,8 @@ CGO_ENABLED=0 go build -trimpath -o out/romate-signaling ./cmd/romate-signaling
 
 仅使用逐设备注册时，服务无需配置全局 `ROMATE_ENROLLMENT_TOKEN`。Windows 主机改用操作员创建的 `ROMATE_DEVICE_TOKEN`，并启用本地 `-device-dir`。每个凭证独立撤销。 [账号和设备操作](BUILD_GUIDE.md#使用账号查看在线设备) · [接口](API.md#操作员账号和注册设备)
 
+提供免账号设备连接时，保留 `-accounts-db` 并设置 `ROMATE_AUTO_REGISTER=1`。在 systemd 部署中把它写入 `/etc/romate/signaling.env` 后重启信令服务。Compose 从部署环境读取同名变量，默认为关闭。用同一个 HTTPS 信令地址及相应证书构建两端试用包。Windows 在首次启动时生成机器用户范围内的安装凭证，用 DPAPI 保存。信令只保存凭证摘要及登记记录。 [接口](API.md#自动登记和按设备-id-连接) · [试用包](BUILD_GUIDE.md#双端试用包)
+
 ## STUN 和 TURN
 
 `ROMATE_STUN_URLS` 和 `ROMATE_TURN_URLS` 支持空格分隔的地址列表，总数最多八个。启用 TURN 时，`ROMATE_TURN_SECRET` 需包含另一组 32 个随机字节的无填充 Base64url，并与 Coturn 的 `static-auth-secret` 一致。信令签发的角色凭证在邀请到期后十五分钟到期。

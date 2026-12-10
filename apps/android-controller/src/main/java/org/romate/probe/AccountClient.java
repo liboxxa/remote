@@ -14,14 +14,22 @@ final class AccountClient {
     private final URI origin;
     private final SignalHttp http;
     private final String pin;
+    private final SharedPreferences recent;
     private String session;
     private String remembered = "";
 
     AccountClient(String server, String pin) {
+        this(server, pin, null);
+    }
+
+    AccountClient(String server, String pin, SharedPreferences recent) {
         origin = SignalHttp.origin(server);
         this.pin = pin.isEmpty() ? "-" : pin;
         http = new SignalHttp(this.pin);
+        this.recent = recent;
     }
+
+    boolean direct() { return recent != null; }
 
     AccountClient(JSONObject saved) throws Exception {
         this(saved.getString("origin"), saved.getString("pin"));
@@ -58,6 +66,14 @@ final class AccountClient {
     }
 
     JSONArray devices() throws Exception {
+        if (direct()) {
+            var rows = new JSONArray();
+            for (String code : new java.util.TreeSet<>(recent.getAll().keySet())) {
+                if (code.matches("[1-9][0-9]{8}"))
+                    rows.put(new JSONObject().put("id", code).put("code", code).put("name", "Windows"));
+            }
+            return rows;
+        }
         return new JSONArray(accountRequest("/v1/devices", "GET", null, 200));
     }
 
@@ -67,6 +83,10 @@ final class AccountClient {
     }
 
     void remove(String id) throws Exception {
+        if (direct()) {
+            recent.edit().remove(id).apply();
+            return;
+        }
         if (!id.matches("[A-Za-z0-9_-]{22}")) throw new IOException("设备编号无效");
         accountRequest("/v1/devices/" + id, "DELETE", null, 204);
     }
@@ -78,6 +98,24 @@ final class AccountClient {
     }
 
     JSONObject onlineDevice(String id) throws Exception {
+        if (direct()) {
+            if (!id.matches("[1-9][0-9]{8}")) throw new IOException("请输入 9 位设备 ID");
+            var lookup = new JSONObject().put("code", id);
+            var reply = http.send(origin.resolve("/v1/link"), "POST", null, "application/json",
+                    lookup.toString().getBytes(StandardCharsets.UTF_8), 10000, 2048);
+            if (reply.status == 404) throw new IOException("找不到此设备，或 Windows 当前离线。");
+            if (reply.status == 409) throw new IOException("设备正在处理连接，请稍后再试。");
+            var device = new JSONObject(expect(reply, 200));
+            if (!id.equals(device.optString("code")) || !device.optString("id").matches("[A-Za-z0-9_-]{22}")) {
+                throw new IOException("设备 ID 回执无效");
+            }
+            accessToken(device);
+            String rememberedHost = recent.getString(id, "");
+            if (!rememberedHost.isEmpty() && !rememberedHost.equals(DeviceProof.sender(device.getString("proof")))) {
+                throw new IOException("设备身份已变化。请在 Windows 重新核对设备 ID 后，从本机列表移除旧记录。");
+            }
+            return device;
+        }
         var current = devices();
         for (int index = 0; index < current.length(); index++) {
             var row = current.getJSONObject(index);
@@ -91,15 +129,24 @@ final class AccountClient {
         throw new IOException("设备已从列表中移除。");
     }
 
-    String connectDevice(String id, SharedPreferences bindings, byte[] password) throws Exception {
+    String connectDevice(String id, SharedPreferences bindings, byte[] password, String expectedHost) throws Exception {
         var device = onlineDevice(id);
         String lease = device.optString("lease");
-        try (var invite = DirectoryInvite.create(id, lease, device.optString("proof"), bindings, password)) {
-            String queue = "/v1/devices/" + id + "/connections";
+        String proof = device.getString("proof");
+        if (!expectedHost.equals(DeviceProof.sender(proof))) throw new IOException("设备身份已变化，请重新选择。");
+        try (var invite = DirectoryInvite.create(device.getString("id"), lease, proof, bindings, password, direct())) {
+            String queue = direct() ? "/v1/link/connections" : "/v1/devices/" + id + "/connections";
             String operation = queue + "/" + invite.room;
             var payload = new JSONObject().put("id", invite.room).put("lease", lease).put("proof", invite.proof);
-            accountRequest(queue, "POST", payload, 201);
-            String requestSession = session;
+            String requestSession;
+            if (direct()) {
+                requestSession = accessToken(device);
+                expect(http.send(origin.resolve(queue), "POST", requestSession, "application/json",
+                        payload.toString().getBytes(StandardCharsets.UTF_8), 10000, 256), 201);
+            } else {
+                accountRequest(queue, "POST", payload, 201);
+                requestSession = session;
+            }
             try {
                 long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(35);
                 while (System.nanoTime() < deadline && !Thread.currentThread().isInterrupted()) {

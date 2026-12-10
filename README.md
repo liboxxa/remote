@@ -12,10 +12,10 @@ Romate 面向 Android 手机和平板控制 Windows 10/11，目标是高清、�
 ## 快速启动
 
 - 试用者可下载 Windows MSI 和 Android APK。Windows 安装后从开始菜单打开 Romate。 [试用包](docs/BUILD_GUIDE.md#双端试用包)
-- Windows 首次登记后会在应用打开时自动上线。首页显示九位设备 ID、随机临时密码、固定密码设置和设备列表。会话期间可以从同一窗口断开。 [图形版构建和运行](docs/BUILD_GUIDE.md#windows-图形被控端)
-- Android 登录后直接打开设备列表。点击已保存的设备或输入同一账号内的 Windows 设备 ID 即可发起连接。首次连接在 Windows 核对后批准。已绑定设备输入正确的临时或固定密码即可连接，也可向 Windows 申请批准。ICE 优先直连，必要时自动使用中继。 [设置方法](docs/BUILD_GUIDE.md#已保存设备密码连接)
+- 试用版 Windows 首次打开会自动登记并上线。首页显示九位设备 ID、随机临时密码、固定密码设置和设备列表。关闭窗口后仍可接收连接，从系统托盘选择「退出 Romate」可结束程序。 [图形版构建和运行](docs/BUILD_GUIDE.md#windows-图形被控端)
+- Android 打开即进入设备列表。点击已保存的设备或输入 Windows 显示的设备 ID，使用正确的临时或固定密码连接。没有密码时可向 Windows 申请批准。ICE 自动选择直连或中继。 [使用方法](docs/BUILD_GUIDE.md#已保存设备密码连接)
 - 一次性邀请仍可通过两端设置使用。 [跨网部署](docs/DEPLOYMENT.md)
-- 会话画质默认自动调节。需要手动切换时，在 Android 会话顶部点「画质」。两端设备符合条件时可选择最高 1080p、120 FPS 的高帧率档。 [画质档位](docs/MEDIA_PIPELINE.md#局域网实时路径)
+- 会话画质默认自动调节，两端设备和连接条件允许时可升到最高 1080p60。需要手动切换时，在 Android 会话顶部点「画质」，符合条件的设备可选择最高 120 FPS。 [画质档位](docs/MEDIA_PIPELINE.md#局域网实时路径)
 - Windows 有多块可采集的 NVIDIA 显示器时，可在 Android 会话顶部点「显示器」切换。获准控制时，Android 显示新画面后才恢复键鼠。 [显示器切换](docs/MEDIA_PIPELINE.md#显示器切换)
 - Windows 采集诊断：编译并运行 DXGI 探针，生成 H.264 验证片段。
 - Android 本地解码诊断：在 Android 11+ 真机或模拟器播放验证片段，观察解码器和输出帧数。

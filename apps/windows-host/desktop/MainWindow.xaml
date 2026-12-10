@@ -252,10 +252,6 @@
                             </DockPanel>
                             <TextBlock x:Name="HostName" Visibility="Collapsed" />
                             <TextBlock x:Name="ConnectionSummary" Visibility="Collapsed" />
-                            <StackPanel x:Name="RegistrationSettings">
-                                <TextBlock Text="Windows 注册凭证" Style="{StaticResource FieldLabel}" />
-                                <PasswordBox x:Name="DeviceToken" AutomationProperties.Name="Windows 注册凭证" MaxLength="100" />
-                            </StackPanel>
                             <TextBlock x:Name="SettingsDetail" Foreground="{StaticResource Muted}" Margin="0,8,0,0" />
                             <Expander x:Name="ConnectionSetup" Header="高级设置" IsExpanded="True" Margin="0,10,0,0" Foreground="#354256">
                             <StackPanel>
@@ -271,6 +267,8 @@
                             <StackPanel x:Name="WanSettings" Visibility="Collapsed">
                                 <TextBlock Text="HTTPS 信令地址" Style="{StaticResource FieldLabel}" />
                                 <TextBox x:Name="SignalAddress" AutomationProperties.Name="HTTPS 信令地址" MaxLength="512" />
+                                <TextBlock Text="已有的注册凭证（可选）" Style="{StaticResource FieldLabel}" />
+                                <PasswordBox x:Name="DeviceToken" AutomationProperties.Name="Windows 注册凭证" MaxLength="100" />
                                 <Expander x:Name="Advanced" Header="证书与设备绑定" Margin="0,10,0,0" Foreground="#354256">
                                     <StackPanel>
                                         <TextBlock Text="私有证书文件（可选）" Style="{StaticResource FieldLabel}" />
@@ -359,7 +357,7 @@
                 </Border>
             </Grid>
             <Grid Grid.Row="2" Margin="0,16,0,0">
-                <TextBlock x:Name="SetupRequired" Text="首次使用，请在设置中绑定本机。" Foreground="{StaticResource Muted}" VerticalAlignment="Center" />
+                <TextBlock x:Name="SetupRequired" Text="设置信令服务后，本机会自动登记上线。" Foreground="{StaticResource Muted}" VerticalAlignment="Center" />
                 <Button x:Name="StartShare" Content="保存并上线" Style="{StaticResource Primary}" HorizontalAlignment="Right" MinWidth="112" Visibility="Collapsed" />
                 <Button x:Name="StopShare" Content="断开连接" HorizontalAlignment="Right" MinWidth="112" Visibility="Collapsed"
                         Background="#FFFFFF" BorderBrush="#8696AA" />

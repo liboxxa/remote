@@ -59,7 +59,13 @@ class Emulator:
                          "account sign-in or a saved account")
         if page["text"] == "设备列表":
             self.button("设置")
-            self.button("退出登录")
+            entry = self.find(lambda node: node.get("text") in ("退出登录", "登录已有账号"), "account menu")
+            self.tap(entry)
+            if entry["text"] == "退出登录":
+                page = self.find(lambda node: node.get("text") in ("设备列表", "账号"), "sign-out result")
+                if page["text"] == "设备列表":
+                    self.button("设置")
+                    self.button("登录已有账号")
         elif page["text"] == "退出登录":
             self.tap(page)
         if not defaults:
@@ -236,6 +242,84 @@ def verify_simplified(android, host_path, environment, settings, name, correct, 
         print("A passwordless request still required approval and respected Windows denial.", flush=True)
 
 
+def verify_automatic(android, host_path, settings, relay_port):
+    environment = os.environ.copy()
+    environment.pop("ROMATE_DEVICE_TOKEN", None)
+    options = dict(settings, directory=True, automatic=True, temporaryAccess=True, control=True)
+
+    def direct_home():
+        android.restart_app()
+        android.device_home()
+        android.button("设置")
+        mode = android.find(lambda node: node.get("text") in ("登录已有账号", "按 ID 连接"), "direct connection menu")
+        if mode["text"] == "按 ID 连接":
+            android.tap(mode)
+        else:
+            android.run("shell", "input", "keyevent", "KEYCODE_BACK")
+
+    def enter_code(code):
+        direct_home()
+        android.fill("输入 Windows 设备 ID", code)
+        android.button("连接")
+
+    with desktop(host_path, environment, options) as (send, event):
+        started = event("online")
+        code = started.get("dashboard", {}).get("code", "")
+        temporary = started.get("temporary", "")
+        if not re.fullmatch("[1-9][0-9]{8}", code) or not re.fullmatch("[0-9]{12}", temporary):
+            raise RuntimeError("Windows did not automatically publish a numeric ID and temporary password")
+        first_code = code
+        enter_code(code)
+        wrong = "000000000001" if temporary != "000000000001" else "000000000002"
+        android.fill("设备连接密码", wrong)
+        android.button("连接")
+        android.find(lambda node: "Windows 拒绝了密码连接" in node.get("text", ""), "invalid automatic-device password")
+        event("online", forbid="request")
+        enter_code(code)
+        android.fill("设备连接密码", temporary)
+        android.button("连接")
+        if not event("connecting", forbid="request").get("password"):
+            raise RuntimeError("The first authenticated connection did not verify the temporary password")
+        event("sharing", forbid="request")
+        android.visible_video()
+        android.button("断开")
+        current = event("online", forbid="request")
+        if temporary == current.get("temporary"):
+            raise RuntimeError("Windows reused a consumed temporary password")
+        print("Windows enrolled automatically; Android used the numeric ID and password without logging in.", flush=True)
+
+        if relay_port is not None:
+            enter_code(code)
+            android.fill("设备连接密码", current["temporary"])
+            with android.relay_only(relay_port) as path:
+                android.button("连接")
+                event("connecting", forbid="request")
+                event("sharing", forbid="request")
+                android.visible_video(path)
+                android.button("断开")
+            event("online")
+            print("The automatic device also connected through TURN UDP.", flush=True)
+
+        enter_code(code)
+        android.button("申请连接")
+        pending = event("request", forbid="connecting")
+        android.find(lambda node: pending["code"] in node.get("text", ""), "automatic-device approval code")
+        send("allow " + pending["code"])
+        if event("sharing").get("control"):
+            raise RuntimeError("A view-only approval granted control")
+        android.visible_video()
+        android.button("断开")
+        event("online")
+        print("The passwordless request required matching local approval.", flush=True)
+
+    with desktop(host_path, environment, options) as (_, event):
+        if event("online").get("dashboard", {}).get("code") != first_code:
+            raise RuntimeError("Automatic registration changed after a host restart")
+        direct_home()
+        android.find(lambda node: node.get("text") == first_code, "locally saved automatic device ID")
+    print("Restarting Windows preserved its ID and Android displayed the saved device.", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Verify saved-device passwords on the isolated Android emulator")
     parser.add_argument("--signal", required=True)
@@ -247,14 +331,20 @@ def main():
     parser.add_argument("--relay-udp-port", type=int, help="during password connection block emulator UDP except the test TURN port")
     parser.add_argument("--simplified", action="store_true", help="verify the numeric ID and first-launch device list")
     parser.add_argument("--preconfigured", action="store_true", help="use the installed APK's signal settings")
+    parser.add_argument("--automatic", action="store_true", help="verify account-free registration and connection by device ID")
     args = parser.parse_args()
     if args.relay_udp_port is not None and not 1 <= args.relay_udp_port <= 65535:
         parser.error("--relay-udp-port must be a valid UDP port")
+    origin = args.signal.rstrip("/")
+    cert = Path(args.signal_ca).resolve()
+    if args.automatic:
+        with tempfile.TemporaryDirectory(prefix="romate-automatic-", dir="out") as folder:
+            options = dict(signal=origin, certificate=str(cert), deviceDir=str(Path(folder).resolve()))
+            verify_automatic(Emulator(args.adb, args.serial), str(Path(args.host).resolve()), options, args.relay_udp_port)
+        return
     signup = os.environ.get("ROMATE_SIGNUP_TOKEN")
     if not signup:
         parser.error("set ROMATE_SIGNUP_TOKEN for the dedicated test account service")
-    origin = args.signal.rstrip("/")
-    cert = Path(args.signal_ca).resolve()
     cafile = ssl.create_default_context(cafile=str(cert))
     pin = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text(encoding="ascii"))).hexdigest()
 

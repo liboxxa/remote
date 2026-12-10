@@ -29,6 +29,9 @@ func runWAN(parent context.Context, endpoint, ca string, sources sessionSources,
 	}
 	enrollment := os.Getenv("ROMATE_ENROLLMENT_TOKEN")
 	deviceToken := os.Getenv("ROMATE_DEVICE_TOKEN")
+	if device != nil && device.registration != "" {
+		deviceToken = device.registration
+	}
 	if deviceToken != "" {
 		if _, _, ok := rendezvous.SplitDeviceToken(deviceToken); !ok || device == nil {
 			return errors.New("ROMATE_DEVICE_TOKEN must be a registered host credential, with -device-dir configured")
@@ -47,6 +50,11 @@ func runWAN(parent context.Context, endpoint, ca string, sources sessionSources,
 	defer httpClient.CloseIdleConnections()
 	client := rendezvous.Client{Origin: origin, HTTP: httpClient}
 	if directory {
+		if device.registration != "" {
+			if err := enrollInstallation(parent, client, deviceToken, report); err != nil {
+				return err
+			}
+		}
 		return runDirectory(parent, client, deviceToken, device, sources, pattern, enableControl, commands, report)
 	}
 	if deviceToken != "" {
@@ -65,6 +73,30 @@ func runWAN(parent context.Context, endpoint, ca string, sources sessionSources,
 		return err
 	}
 	return runWANRoom(parent, client, enrollment, pin, invitation, "", device, sources, pattern, enableControl, commands, nil, nil, report)
+}
+
+func enrollInstallation(ctx context.Context, client rendezvous.Client, token string, report hostEvents) error {
+	for ctx.Err() == nil {
+		probe, finish := context.WithTimeout(ctx, 6*time.Second)
+		err := client.EnrollHost(probe, token)
+		finish()
+		if err == nil {
+			return nil
+		}
+		var refused *rendezvous.StatusError
+		if errors.As(err, &refused) && refused.Code >= 400 && refused.Code < 500 &&
+			refused.Code != http.StatusTooManyRequests {
+			return fmt.Errorf("设备自动登记失败: %w", err)
+		}
+		report.send(hostEvent{Type: "retrying", Text: "暂时无法登记本机，正在重试。"})
+		delay := time.NewTimer(5 * time.Second)
+		select {
+		case <-ctx.Done():
+			delay.Stop()
+		case <-delay.C:
+		}
+	}
+	return ctx.Err()
 }
 
 func runWANRoom(parent context.Context, client rendezvous.Client, enrollment, pin string,
