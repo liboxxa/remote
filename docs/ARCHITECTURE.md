@@ -3,10 +3,13 @@
 ```mermaid
 flowchart LR
   A[Android 控制端] <-->|WebRTC 媒体和数据通道| W[Windows 被控端]
+  C[Windows 控制端] <-->|WebRTC 媒体和数据通道| W
   A <-->|认证与信令| S[Go 控制平面]
+  C <-->|认证与信令| S
   W <-->|设备状态与信令| S
   S -->|账号和设备登记| D[本地 bbolt]
   A <-->|直连不足时转发加密流量| T[Coturn]
+  C <--> T
   W <--> T
 ```
 

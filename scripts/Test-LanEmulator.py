@@ -419,12 +419,15 @@ def verify_control(adb, find_node, tap, host, dimensions, virtual_input=False):
                     tap(find_node(lambda item: item.get("text") == "关闭设置"))
                     print("Android opened its keyboard on an editable Windows field and mapped a virtual right click.", flush=True)
                     for mode in ("触屏", "键鼠"):
-                        set_control_mode(mode)
                         center = video_point(desktop_point)
-                        before = read_events()
                         if win.GetAncestor(win.WindowFromPoint(desktop_point), 2) != handle:
                             raise RuntimeError("the Windows test target is obscured")
-                        adb("shell", "input", "swipe", *center, *center, "750")
+                        adb("shell", "input", "mouse", "tap", *center)
+                        set_control_mode(mode)
+                        x1, y1, x2, y2 = bounds(video_box())
+                        touch = (str((x1 + x2) // 2), str((y1 + y2) // 2))
+                        before = read_events()
+                        adb("shell", "input", "swipe", *touch, *touch, "750")
                         after = await_event(lambda entries: entries if
                                             entries.count("right-down") > before.count("right-down") else None)
                         if after.count("left-down") != before.count("left-down"):

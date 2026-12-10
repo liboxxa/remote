@@ -81,6 +81,12 @@ out/romate-release.exe sign -key 'C:/private/romate-release.pem' -packages out/r
 4. 在服务器运行 `romate-release publish`。发布工具验证签名、摘要和版本递增，先写入两个安装包，再切换公开清单。常规发版无需重启信令、中继或更新服务。
 5. 用有安装旧版的 Windows 与隔离 Android 模拟器在公网检查版本，至少走一次覆盖安装和重启后版本核对。 [发布命令](DEPLOYMENT.md#更新分发服务) · [验收](TEST_PLAN.md#签名更新验收)
 
+## Windows 控制端
+
+在控制端的 Windows 首页点「连接设备」，输入另一台 Windows 的九位设备 ID，或粘贴 `romate://connect/<设备 ID>` 邀请链接。填写设备密码后点「连接」，或点「申请连接」等待另一台电脑批准。成功连接的设备保存在本机列表。从列表再次连接时，会优先使用已保存的固定密码授权。
+
+控制窗口使用系统 WebView2 Runtime，安装包包含所需的 SDK 加载器。对端仍启用可见共享状态，并可随时结束。使用同一信令配置的两台电脑会自动协商直连或 TURN。 [Windows 控制验收](TEST_PLAN.md#windows-控制-windows) · [运行时说明](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution)
+
 ## Android 验证 APK
 
 需要 JDK 17、SDK API 36 和 Build Tools 35.0.0。仓库根目录可执行 SDK 离线构建。
