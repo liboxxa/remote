@@ -36,8 +36,10 @@ namespace Romate.Desktop
             var window = DesktopHost.LoadWindow();
             try
             {
+                Directory.CreateDirectory(arguments[0]);
                 var controller = new DesktopHost(window, false);
                 TestLocalDeviceCard(arguments[0]);
+                TestDeviceAliases(arguments[0]);
                 TestDiagnostics(arguments[0]);
                 ((TextBlock)window.FindName("HostName")).Text = "测试电脑";
                 var address = (ComboBox)window.FindName("LanAddress");
@@ -45,7 +47,6 @@ namespace Romate.Desktop
                 address.SelectedIndex = 0;
                 ((CheckBox)window.FindName("EnableAudio")).IsEnabled = true;
                 var target = (FrameworkElement)window.Content;
-                Directory.CreateDirectory(arguments[0]);
                 Capture(target, Path.Combine(arguments[0], "ready.png"));
 
                 var request = new Dictionary<string, object> {
@@ -124,6 +125,10 @@ namespace Romate.Desktop
                 var passwordSettings = (StackPanel)window.FindName("NewPasswordSettings");
                 if (allowPassword.IsChecked != false || passwordSettings.Visibility != Visibility.Collapsed)
                     throw new InvalidOperationException("Password access must be off at first setup.");
+                var copyLink = (Button)window.FindName("CopyDeviceLink");
+                var copyTemporary = (Button)window.FindName("CopyTemporaryPassword");
+                if (copyLink.IsEnabled || copyTemporary.IsEnabled)
+                    throw new InvalidOperationException("Copy buttons should wait for a device ID and a temporary password.");
                 allowPassword.IsChecked = true;
                 if (passwordSettings.Visibility != Visibility.Visible)
                     throw new InvalidOperationException("Enabling password access did not show its settings.");
@@ -138,10 +143,16 @@ namespace Romate.Desktop
                 });
                 if (((TextBlock)window.FindName("DeviceId")).Text != "123456789" ||
                     ((TextBlock)window.FindName("TemporaryPassword")).Text != "928374650123" ||
+                    !copyLink.IsEnabled || !copyTemporary.IsEnabled ||
                     ((TextBlock)window.FindName("FixedPasswordState")).Text != "已设置" ||
                     ((StackPanel)window.FindName("DeviceRows")).Children.Count != 1 ||
                     ((ScrollViewer)window.FindName("SavedDevices")).Visibility != Visibility.Visible)
                     throw new InvalidOperationException("The online home must display the current credentials and device list.");
+                if (liveClipboard)
+                {
+                    CheckPrivateCopy(copyLink, "romate://connect/123456789");
+                    CheckPrivateCopy(copyTemporary, "928374650123");
+                }
                 Capture(target, Path.Combine(arguments[0], "password-setup.png"));
                 ((Expander)window.FindName("ConnectionSetup")).IsExpanded = false;
                 controller.ShowRunning(true);
@@ -150,8 +161,12 @@ namespace Romate.Desktop
                     ((Border)window.FindName("SetupPanel")).Visibility != Visibility.Collapsed)
                     throw new InvalidOperationException("The online home exposed the initial setup.");
                 controller.Receive(new Dictionary<string, object> { { "type", "temporary-used" } });
-                if (((TextBlock)window.FindName("TemporaryPassword")).Text != "—")
-                    throw new InvalidOperationException("The consumed password is still visible.");
+                if (((TextBlock)window.FindName("TemporaryPassword")).Text != "—" || copyTemporary.IsEnabled)
+                    throw new InvalidOperationException("The consumed password is still available.");
+                controller.Receive(new Dictionary<string, object> { { "type", "online" }, { "temporary", "321098765432" } });
+                if (!copyTemporary.IsEnabled)
+                    throw new InvalidOperationException("The copy button did not re-enable for the rotated password.");
+                if (liveClipboard) CheckPrivateCopy(copyTemporary, "321098765432");
                 controller.Receive(new Dictionary<string, object> { { "type", "connecting" }, { "password", true } });
                 if (!((TextBlock)window.FindName("SessionText")).Text.Contains("连接密码"))
                     throw new InvalidOperationException("Password authentication was not indicated at the host.");
@@ -190,10 +205,16 @@ namespace Romate.Desktop
                     var scroll = view.FindName("LocalDeviceScroll") as ScrollViewer;
                     if (scroll == null) throw new InvalidOperationException("The local-device card has no scroll viewport.");
                     var content = (FrameworkElement)view.Content;
-                    content.Measure(new Size(640, 460));
-                    content.Arrange(new Rect(0, 0, 640, 460));
+                    content.Measure(new Size(640, 400));
+                    content.Arrange(new Rect(0, 0, 640, 400));
                     content.UpdateLayout();
                     if (scroll.ScrollableHeight <= 0) throw new InvalidOperationException("The compact window did not expose card overflow.");
+                    var bar = (System.Windows.Controls.Primitives.ScrollBar)scroll.Template.FindName("PART_VerticalScrollBar", scroll);
+                    var indicator = (Border)bar.Track.Thumb.Template.FindName("Indicator", bar.Track.Thumb);
+                    if (indicator == null || indicator.Width != 3 || bar.ActualWidth < 10)
+                        throw new InvalidOperationException("The scroll indicator should be slim within a wider drag target.");
+                    if (setting == null)
+                        Capture(content, Path.Combine(output, "home-compact.png"), 640, 400);
                     scroll.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, 0, -120) { RoutedEvent = Mouse.MouseWheelEvent });
                     content.UpdateLayout();
                     if (scroll.VerticalOffset <= 0) throw new InvalidOperationException("The local-device card did not scroll with the mouse wheel.");
@@ -206,6 +227,58 @@ namespace Romate.Desktop
                 finally { controller.Exit(); }
             }
             Console.WriteLine("Local-device scrolling, default control and explicit view-only preference verified.");
+        }
+
+        private static void TestDeviceAliases(string output)
+        {
+            string profile = Path.Combine(output, "device-alias-" + Guid.NewGuid().ToString("N"));
+            var dashboard = new Dictionary<string, object> {
+                { "type", "online" }, { "temporary", "928374650123" }, { "dashboard", new Dictionary<string, object> {
+                    { "code", "123456789" }, { "devices", new[] {
+                        new Dictionary<string, object> { { "code", "879123456" }, { "name", "原始设备" }, { "online", true } },
+                        new Dictionary<string, object> { { "code", "579123456" }, { "name", "其他设备" }, { "online", false } }
+                    } }
+                } }
+            };
+            var original = DesktopHost.LoadWindow();
+            var host = new DesktopHost(original, true, profile);
+            try
+            {
+                host.Receive(dashboard);
+                if (!host.SaveDeviceAlias("879123456", "测试别名") || host.SaveDeviceAlias("579123456", "多行\n名称"))
+                    throw new InvalidOperationException("The device alias cannot be saved or accepted invalid input.");
+                CheckDeviceAliasRow(original, "测试别名");
+                host.Receive(dashboard);
+                CheckDeviceAliasRow(original, "测试别名");
+                Capture((FrameworkElement)original.Content, Path.Combine(output, "home-devices.png"));
+            }
+            finally { host.Exit(); }
+
+            var reopened = DesktopHost.LoadWindow();
+            var restarted = new DesktopHost(reopened, true, profile);
+            try
+            {
+                restarted.Receive(dashboard);
+                CheckDeviceAliasRow(reopened, "测试别名");
+                if (!restarted.SaveDeviceAlias("879123456", "")) throw new InvalidOperationException("Could not restore the server-provided device name.");
+                CheckDeviceAliasRow(reopened, "原始设备");
+            }
+            finally { restarted.Exit(); }
+            Console.WriteLine("Device aliases persist across dashboard refresh and restart and can be restored.");
+        }
+
+        private static void CheckDeviceAliasRow(Window view, string expected)
+        {
+            var rows = (StackPanel)view.FindName("DeviceRows");
+            var first = (DockPanel)((Border)rows.Children[0]).Child;
+            var content = (StackPanel)first.Children[1];
+            var second = (DockPanel)((Border)rows.Children[1]).Child;
+            var other = (StackPanel)second.Children[1];
+            if (((Button)first.Children[0]).Content.ToString() != "重命名" ||
+                ((TextBlock)content.Children[0]).Text != expected ||
+                !((TextBlock)content.Children[1]).Text.StartsWith("879123456", StringComparison.Ordinal) ||
+                ((TextBlock)other.Children[0]).Text != "其他设备")
+                throw new InvalidOperationException("A device rename changed another row or its device ID.");
         }
 
         private static void TestDiagnostics(string output)
@@ -330,6 +403,28 @@ namespace Romate.Desktop
         private static string ReadClipboardText()
         {
             return RetryClipboard(() => Clipboard.GetText());
+        }
+
+        private static void CheckPrivateCopy(Button button, string expected)
+        {
+            var prior = RetryClipboard(() => Clipboard.GetDataObject());
+            try
+            {
+                button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                var copied = RetryClipboard(() => Clipboard.GetDataObject());
+                if (copied == null || !copied.GetDataPresent("ExcludeClipboardContentFromMonitorProcessing", false) ||
+                    copied.GetData(DataFormats.UnicodeText) as string != expected)
+                    throw new InvalidOperationException("The button did not copy the current value to the private clipboard.");
+            }
+            finally
+            {
+                if (ReadClipboardText() == expected)
+                    RetryClipboard(() => {
+                        if (prior == null) Clipboard.Clear();
+                        else Clipboard.SetDataObject(prior, true);
+                        return true;
+                    });
+            }
         }
 
         private static void SetTestClipboardText(string value)
@@ -486,10 +581,8 @@ namespace Romate.Desktop
             }
         }
 
-        private static void Capture(FrameworkElement content, string path)
+        private static void Capture(FrameworkElement content, string path, int width = 824, int height = 560)
         {
-            const int width = 824;
-            const int height = 560;
             content.Measure(new Size(width, height));
             content.Arrange(new Rect(0, 0, width, height));
             content.UpdateLayout();

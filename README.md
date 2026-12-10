@@ -14,13 +14,15 @@ Romate 面向 Android 手机和平板控制 Windows 10/11，目标是高清、�
 - 试用者可下载 Windows MSI 和 Android APK。Windows 安装后从开始菜单打开 Romate。 [试用包](docs/BUILD_GUIDE.md#双端试用包)
 - 试用版 Windows 首次打开会自动登记并上线。首页显示九位设备 ID、随机临时密码、固定密码设置和设备列表。关闭窗口后仍可接收连接，从系统托盘选择「退出 Romate」可结束程序。 [图形版构建和运行](docs/BUILD_GUIDE.md#windows-图形被控端)
 - Windows「本机」卡片内容超出窗口时可纵向滚动。键鼠控制默认开启，已保存的关闭设置在升级时继续生效。 [验收](docs/TEST_PLAN.md#windows-本机卡片)
+- Windows「本机」可复制当前临时密码或邀请链接。Android 在「设备 ID 或邀请链接」输入框中粘贴链接后点「连接」。首次连接可输入密码，也可申请 Windows 本机批准。 [使用方法](docs/BUILD_GUIDE.md#已保存设备密码连接)
 - Android 打开即进入设备列表。点击已保存的设备或输入 Windows 显示的设备 ID，使用正确的临时或固定密码连接。已用固定密码连过的设备可直接重连，Windows 更换固定密码后需重新输入。没有密码时可向 Windows 申请批准。ICE 自动选择直连或中继。 [使用方法](docs/BUILD_GUIDE.md#已保存设备密码连接)
+- 在设备列表选择「重命名」可给设备设置本机别名，Android 的入口在设备右侧的「⋯」。可在改名窗口恢复默认名称。 [设备重命名](docs/TEST_PLAN.md#设备重命名)
 - 一次性邀请仍可通过两端设置使用。 [跨网部署](docs/DEPLOYMENT.md)
 - Android 收到桌面画面后自动全屏。点右上角可调节控制模式、画质、帧率及分辨率。键鼠模式可用虚拟按键、左右键映射和系统键盘。两端符合硬件条件时可使用 1440p60、4K60 或 1080p120。 [画质档位](docs/MEDIA_PIPELINE.md#局域网实时路径)
 - Android 双指轻点和单指长按都是右键，双指捏合可缩放画面。双击 Windows 编辑框后用 Android 原生键盘直接输入。 [触控手势](docs/TEST_PLAN.md#触控手势)
 - 获授权的会话默认进入控制模式，并同步新复制的纯文本。Windows 设置可关闭键鼠或剪贴板授权，Android 侧栏的「控制模式」和「剪贴板」可独立关闭相应功能。 [权限与剪贴板](docs/TEST_PLAN.md#文本剪贴板)
 - Android 会话侧栏的「连接诊断」显示网络和视频指标。Windows 的「设置 → 连接诊断」显示本机授权与会话事件。断开后，两端可查看、复制或清除最近一份报告。 [验收](docs/TEST_PLAN.md#连接诊断)
-- Windows 有多块可采集的 NVIDIA 显示器时，可在 Android 会话侧栏点「显示器」切换。获准控制时，Android 显示新画面后才恢复键鼠。 [显示器切换](docs/MEDIA_PIPELINE.md#显示器切换)
+- Windows 有多块可采集的显示器时，可在 Android 会话侧栏点「显示器」切换。获准控制时，Android 显示新画面后才恢复键鼠。 [显示器切换](docs/MEDIA_PIPELINE.md#显示器切换)
 - Windows 采集诊断：编译并运行 DXGI 探针，生成 H.264 验证片段。
 - Android 本地解码诊断：在 Android 11+ 真机或模拟器播放验证片段，观察解码器和输出帧数。
 - WebRTC：运行本地验证页面，观察实际编解码器、连接路径和数据通道回显。

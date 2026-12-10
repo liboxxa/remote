@@ -3,6 +3,9 @@
 当前版本能通过经 Windows 逐次确认的局域网会话，在 Android 观看真实桌面，并在单独授权后输入键鼠。API 35 的 `RomateLanApi35` 模拟器已覆盖关键路径。
 
 - 最新产品范围见需求文档。局域网通过设备 ID、已保存设备或邀请连接。 [产品需求](REQUIREMENTS.md#已保存设备的连接体验)
+- 0.1.14 的设备邀请链接采用 `romate://connect/<设备 ID>`，使用当前信令和原有认证流程。在 Android 首页粘贴，或由系统打开并填好设备 ID。Windows 两个新按钮共用私有剪贴板写入路径。 [验收](TEST_PLAN.md#临时密码和邀请链接复制)
+- 0.1.13 的 WPF 首页在同一 `CardScroll` 样式下统一三个可滚动区域。滚动条常态指示宽 3 DIP，实际拖动区域宽 12 DIP。自检输出 `home-devices.png` 和 `home-compact.png`。
+- 0.1.12 两端保存本机设备别名。Windows 用 DPAPI，Android 用应用私有存储。可用 `Test-SavedDeviceEmulator.py --automatic --rename` 复测。 [设备重命名](TEST_PLAN.md#设备重命名)
 - 0.1.12 的 `software_h264.cpp` 使用系统 Media Foundation。在未写出流头之前，实际桌面模式可在 NVENC 启动失败后回退。用 `python scripts/Test-NvencStream.py --software` 核对 SPS、IDR、帧率档位与现有管道；实际桌面可临时设置 `ROMATE_VIDEO_SOFTWARE=1`。 [媒体设计](MEDIA_PIPELINE.md)
 - 0.1.11 在 `desktop-input.js` 中区分短触、右键和双指缩放。缩放变换后的绘制矩形用于输入映射；无可见文本框的 WebView 输入接收已提交的原生输入法文字并转给 Windows。 [触控回归](TEST_PLAN.md#触控手势)
 - 0.1.10 两端支持本地连接诊断。Android 的 `receiver-stats.js` 处理浏览器计数及路径，`SessionDiagnostics` 渲染并保存最近报告。Windows `HostDiagnostics.cs` 从图形版的有界状态事件生成记录。 [验收](TEST_PLAN.md#连接诊断)

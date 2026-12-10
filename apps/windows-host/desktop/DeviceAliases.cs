@@ -1,0 +1,146 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Web.Script.Serialization;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+
+namespace Romate.Desktop
+{
+    internal sealed partial class DesktopHost
+    {
+        private const int MaxDeviceAliases = 128;
+        private static readonly Regex AliasDeviceCode = new Regex(@"\A[1-9][0-9]{8}\z");
+        private readonly JavaScriptSerializer aliasJson = new JavaScriptSerializer { MaxJsonLength = 131072 };
+        private Dictionary<string, string> deviceAliases = new Dictionary<string, string>();
+        private string AliasPath { get { return Path.Combine(ProfileDirectory, "device-aliases.dpapi"); } }
+
+        private string DeviceAliasKey(string code)
+        {
+            if (deviceCode == null || !AliasDeviceCode.IsMatch(code)) return null;
+            string signal = Ui<TextBox>("SignalAddress").Text.Trim();
+            Uri endpoint;
+            if (Uri.TryCreate(signal, UriKind.Absolute, out endpoint)) signal = endpoint.GetLeftPart(UriPartial.Authority);
+            using (var sha = SHA256.Create())
+                return Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(signal + "\n" + deviceCode + "\n" + code)));
+        }
+
+        private string DisplayDeviceName(string code, string original)
+        {
+            string alias;
+            string key = DeviceAliasKey(code);
+            return key != null && deviceAliases.TryGetValue(key, out alias) ? alias : original;
+        }
+
+        private void RestoreDeviceAliases()
+        {
+            if (!File.Exists(AliasPath)) return;
+            try
+            {
+                if (new FileInfo(AliasPath).Length > 131072) throw new InvalidDataException("oversized device alias file");
+                var clear = ProtectedData.Unprotect(File.ReadAllBytes(AliasPath), null, DataProtectionScope.CurrentUser);
+                try
+                {
+                    var saved = aliasJson.Deserialize<Dictionary<string, string>>(Encoding.UTF8.GetString(clear));
+                    if (saved == null || saved.Count > MaxDeviceAliases) throw new InvalidDataException("invalid device aliases");
+                    foreach (var entry in saved)
+                        if (entry.Key.Length == 44 && !String.IsNullOrWhiteSpace(entry.Value) &&
+                            entry.Value.Length <= 80 && !entry.Value.Any(Char.IsControl))
+                            deviceAliases.Add(entry.Key, entry.Value);
+                }
+                finally { Array.Clear(clear, 0, clear.Length); }
+            }
+            catch (Exception error)
+            {
+                if (!ProfileError(error)) throw;
+                Detail("无法读取已保存的设备别名。");
+            }
+        }
+
+        internal bool SaveDeviceAlias(string code, string name)
+        {
+            string key = DeviceAliasKey(code);
+            if (key == null || name.Length > 80 || name.Any(Char.IsControl)) return false;
+            var updated = new Dictionary<string, string>(deviceAliases);
+            if (name.Length == 0) updated.Remove(key);
+            else updated[key] = name;
+            if (updated.Count > MaxDeviceAliases) return false;
+
+            string candidate = AliasPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                Directory.CreateDirectory(ProfileDirectory);
+                var clear = Encoding.UTF8.GetBytes(aliasJson.Serialize(updated));
+                byte[] sealedAliases;
+                try { sealedAliases = ProtectedData.Protect(clear, null, DataProtectionScope.CurrentUser); }
+                finally { Array.Clear(clear, 0, clear.Length); }
+                File.WriteAllBytes(candidate, sealedAliases);
+                if (File.Exists(AliasPath)) File.Replace(candidate, AliasPath, null);
+                else File.Move(candidate, AliasPath);
+            }
+            catch (Exception error)
+            {
+                if (!ProfileError(error)) throw;
+                return false;
+            }
+            finally
+            {
+                try { File.Delete(candidate); }
+                catch (Exception error) { if (!ProfileError(error)) throw; }
+            }
+            deviceAliases = updated;
+            RenderDeviceRows();
+            return true;
+        }
+
+        private void EditDeviceAlias(string code, string original)
+        {
+            string key = DeviceAliasKey(code);
+            if (key == null) return;
+            var dialog = new Window {
+                Owner = window, Title = "重命名设备", Width = 374, SizeToContent = SizeToContent.Height,
+                ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                Background = new SolidColorBrush(Color.FromRgb(248, 250, 252)), FontFamily = window.FontFamily,
+                FontSize = 14, ShowInTaskbar = false
+            };
+            var panel = new StackPanel { Margin = new Thickness(20) };
+            var field = new TextBox { Text = DisplayDeviceName(code, original), MaxLength = 80, MinHeight = 34,
+                Padding = new Thickness(7, 5, 7, 5), ToolTip = "设备名称" };
+            System.Windows.Automation.AutomationProperties.SetName(field, "设备名称");
+            panel.Children.Add(field);
+            var notice = new TextBlock { Margin = new Thickness(0, 8, 0, 0), TextWrapping = TextWrapping.Wrap,
+                Visibility = Visibility.Collapsed };
+            panel.Children.Add(notice);
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
+                Margin = new Thickness(0, 12, 0, 0) };
+            var save = new Button { Content = "保存", IsDefault = true, MinWidth = 62, Padding = new Thickness(9, 5, 9, 5) };
+            var cancel = new Button { Content = "取消", IsCancel = true, MinWidth = 62, Padding = save.Padding,
+                Margin = new Thickness(8, 0, 0, 0) };
+            if (deviceAliases.ContainsKey(key))
+            {
+                var restore = new Button { Content = "恢复默认", Padding = save.Padding, Margin = new Thickness(0, 0, 8, 0) };
+                restore.Click += delegate {
+                    if (SaveDeviceAlias(code, "")) dialog.DialogResult = true;
+                    else { notice.Text = "无法恢复设备名称，请重试。"; notice.Visibility = Visibility.Visible; }
+                };
+                actions.Children.Add(restore);
+            }
+            save.Click += delegate {
+                string name = field.Text.Trim();
+                if (SaveDeviceAlias(code, name == original ? "" : name)) dialog.DialogResult = true;
+                else { notice.Text = "无法保存设备名称，请检查后重试。"; notice.Visibility = Visibility.Visible; }
+            };
+            actions.Children.Add(save);
+            actions.Children.Add(cancel);
+            panel.Children.Add(actions);
+            dialog.Content = panel;
+            dialog.Loaded += delegate { field.Focus(); field.SelectAll(); };
+            dialog.ShowDialog();
+        }
+    }
+}

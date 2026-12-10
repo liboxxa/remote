@@ -14,6 +14,7 @@ import android.media.MediaFormat;
 import android.net.ConnectivityManager;
 import android.net.LinkProperties;
 import android.net.Network;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -547,7 +548,14 @@ public class ControllerActivity extends Activity {
     }
 
     private void connect() {
-        connect(invitation.getText().toString());
+        String value = invitation.getText().toString();
+        if (AccountActivity.codeFromLink(value) != null) {
+            var device = new Intent(Intent.ACTION_VIEW, Uri.parse(value.trim()), this, AccountActivity.class);
+            device.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            startActivity(device);
+            return;
+        }
+        connect(value);
     }
 
     private void connect(String value) {

@@ -15,10 +15,17 @@
         android:usesCleartextTraffic="false">
         <activity android:name=".ProbeActivity" android:exported="false" />
         <activity android:name=".AccountActivity" android:exported="true"
+            android:launchMode="singleTop"
             android:theme="@android:style/Theme.Material.Light.NoActionBar">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="romate" android:host="connect" />
             </intent-filter>
         </activity>
         <activity android:name=".DirectorySessionActivity" android:exported="false"

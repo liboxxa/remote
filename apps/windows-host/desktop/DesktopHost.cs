@@ -43,6 +43,7 @@ namespace Romate.Desktop
         private bool exitRequested;
         private bool notifiedAboutTray;
         private string deviceCode;
+        private System.Collections.IEnumerable dashboardDevices;
         private string invitation;
         private string approvalCode;
         private string sharingScope;
@@ -156,6 +157,7 @@ namespace Romate.Desktop
             {
                 ApplyTrialSignal();
                 RestoreProfile();
+                RestoreDeviceAliases();
             }
             SelectMode();
             Ui<Button>("OpenSettings").Click += delegate { OpenSettings(); };
@@ -168,6 +170,13 @@ namespace Romate.Desktop
             };
             Ui<Button>("CopyDeviceId").Click += delegate {
                 if (deviceCode != null) CopyPrivateText(deviceCode, "已复制设备 ID。");
+            };
+            Ui<Button>("CopyDeviceLink").Click += delegate {
+                if (deviceCode != null) CopyPrivateText("romate://connect/" + deviceCode, "已复制邀请链接。");
+            };
+            Ui<Button>("CopyTemporaryPassword").Click += delegate {
+                if (Ui<Button>("CopyTemporaryPassword").IsEnabled)
+                    CopyPrivateText(Ui<TextBlock>("TemporaryPassword").Text, "已复制临时密码。");
             };
             Ui<Button>("EditFixedPassword").Click += delegate { EditFixedPassword(); };
             Ui<Button>("EditControlAccess").Click += delegate { EditControlAccess(); };
@@ -525,7 +534,7 @@ namespace Romate.Desktop
                     SavePendingProfile();
                     break;
                 case "temporary-used":
-                    Ui<TextBlock>("TemporaryPassword").Text = "—";
+                    ShowTemporaryPassword("");
                     break;
                 case "request":
                     var code = Text(data, "code");
@@ -625,7 +634,7 @@ namespace Romate.Desktop
                 case "retrying":
                     FinishDiagnostic("本次连接失败，正在重新上线");
                     Status("恢复中", "正在重新上线", "正在连接信令服务。");
-                    Ui<TextBlock>("TemporaryPassword").Text = "—";
+                    ShowTemporaryPassword("");
                     Detail(Text(data, "text"));
                     break;
                 case "expired":
@@ -642,8 +651,7 @@ namespace Romate.Desktop
         {
             fixedPassword = Flag(data, "fixed");
             Ui<TextBlock>("FixedPasswordState").Text = fixedPassword ? "已设置" : "未设置";
-            var temporary = Text(data, "temporary");
-            Ui<TextBlock>("TemporaryPassword").Text = Regex.IsMatch(temporary, @"\A[0-9]{12}\z") ? temporary : "—";
+            ShowTemporaryPassword(Text(data, "temporary"));
             object raw;
             if (!data.TryGetValue("dashboard", out raw)) return;
             var dashboard = raw as Dictionary<string, object>;
@@ -653,24 +661,51 @@ namespace Romate.Desktop
             deviceCode = code;
             Ui<TextBlock>("DeviceId").Text = code;
             Ui<Button>("CopyDeviceId").IsEnabled = true;
+            Ui<Button>("CopyDeviceLink").IsEnabled = true;
+            object entries;
+            dashboardDevices = dashboard.TryGetValue("devices", out entries) ? entries as System.Collections.IEnumerable : null;
+            RenderDeviceRows();
+        }
+
+        private void ShowTemporaryPassword(string password)
+        {
+            bool available = Regex.IsMatch(password, @"\A[0-9]{12}\z");
+            Ui<TextBlock>("TemporaryPassword").Text = available ? password : "—";
+            Ui<Button>("CopyTemporaryPassword").IsEnabled = available;
+        }
+
+        private void RenderDeviceRows()
+        {
             var rows = Ui<StackPanel>("DeviceRows");
             rows.Children.Clear();
-            object entries;
-            var devices = dashboard.TryGetValue("devices", out entries) ? entries as System.Collections.IEnumerable : null;
-            if (devices != null)
-                foreach (var entry in devices.OfType<Dictionary<string, object>>())
+            if (dashboardDevices != null)
+                foreach (var entry in dashboardDevices.OfType<Dictionary<string, object>>())
                 {
-                    var name = new TextBlock { Text = Text(entry, "name"), FontWeight = FontWeights.SemiBold,
+                    string code = Text(entry, "code");
+                    string original = Text(entry, "name");
+                    if (original.Length == 0) original = "Windows";
+                    var name = new TextBlock { Text = DisplayDeviceName(code, original), FontWeight = FontWeights.SemiBold,
                         TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap };
-                    var summary = new TextBlock { Text = Text(entry, "code") + (Flag(entry, "online") ? "  ·  在线" : "  ·  离线"),
-                        Foreground = new SolidColorBrush(Color.FromRgb(80, 92, 108)), FontSize = 12, Margin = new Thickness(0, 3, 0, 0) };
+                    var summary = new TextBlock { Text = code + (Flag(entry, "online") ? "  ·  在线" : "  ·  离线"),
+                        Foreground = (Brush)window.FindResource("Muted"), FontSize = 12, Margin = new Thickness(0, 3, 0, 0) };
                     var item = new StackPanel();
                     item.Children.Add(name);
                     item.Children.Add(summary);
+                    var row = new DockPanel();
+                    if (AliasDeviceCode.IsMatch(code))
+                    {
+                        var rename = new Button { Content = "重命名", MinHeight = 30, Padding = new Thickness(8, 4, 8, 4),
+                            Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+                        System.Windows.Automation.AutomationProperties.SetName(rename, "重命名设备 · " + name.Text);
+                        DockPanel.SetDock(rename, Dock.Right);
+                        rename.Click += delegate { EditDeviceAlias(code, original); };
+                        row.Children.Add(rename);
+                    }
+                    row.Children.Add(item);
                     rows.Children.Add(new Border {
-                        Child = item, BorderBrush = new SolidColorBrush(Color.FromRgb(217, 224, 232)),
-                        BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(7),
-                        Padding = new Thickness(11, 8, 11, 8), Margin = new Thickness(0, 0, 0, 7)
+                        Child = row, BorderBrush = (Brush)window.FindResource("CardEdge"),
+                        BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(9),
+                        Padding = new Thickness(11, 9, 11, 9), Margin = new Thickness(0, 0, 0, 8)
                     });
                 }
             Ui<TextBlock>("EmptyDevices").Visibility = rows.Children.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -823,6 +858,7 @@ namespace Romate.Desktop
             Ui<Button>("StopShare").IsEnabled = false;
             trayStop.Enabled = false;
             Status("正在停止", "正在结束共享", "正在关闭会话并释放远程输入。");
+            ShowTemporaryPassword("");
             Detail("");
             SendCommand("stop");
             CloseCommands();
@@ -885,7 +921,7 @@ namespace Romate.Desktop
 
         private void ResetSession()
         {
-            Ui<TextBlock>("TemporaryPassword").Text = "—";
+            ShowTemporaryPassword("");
             Status(rememberSettings ? "离线" : "未共享", "", "");
             Ui<TextBlock>("SetupRequired").Visibility = rememberSettings && !ReadyToGoOnline()
                 ? Visibility.Visible : Visibility.Collapsed;

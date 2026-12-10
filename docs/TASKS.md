@@ -18,6 +18,8 @@
 | P0 | Android 模拟器本地 MediaCodec 解码 | VERIFIED | API 35 的 `c2.goldfish.h264.decoder` 向 Surface 提交 90 帧 |
 | P0 | Android 真机 H.264 硬件解码 | DEFERRED | 当前按用户要求先用模拟器，设备可用后补测 |
 | P0 | 已保存设备输入密码并自动连接 | VERIFIED | Windows 与 Android API 35 隔离模拟器通过新入口验证直连、TURN UDP、错误密码拒绝和关闭密码授权 |
+| P1 | 设备列表重命名 | VERIFIED | WPF 验证刷新、重启及恢复，API 35 模拟器验证改名后重启、连接原设备并恢复默认 |
+| P1 | 临时密码和设备邀请链接复制 | VERIFIED | WPF 实测两种数据写入剪贴板与密码轮换，API 35 模拟器验证调用、粘贴和密码连接 |
 | P0 | 简化首页与数字设备 ID | VERIFIED | WPF 使用公网信令两次自动上线，模拟器验证数字 ID、首次绑定、临时密码轮换及错误密码拒绝 |
 | P0 | 浏览器内 WebRTC 媒体与数据通道 | VERIFIED | Edge H.264 与 VP8 回环 |
 | P0 | Windows 到 Android 局域网桌面观看 | VERIFIED | DXGI、NVENC、Pion 与 API 35 模拟器，实际 H.264 解码 |
@@ -50,7 +52,8 @@
 | P1 | 1440p60 与 4K60 | IMPLEMENTED | 两种尺寸的 NVENC 和双端 WebRTC 均接近 60 FPS。实际 2560×1600 桌面在 API 35 模拟器以 2304×1440 解码 59.9 FPS。4K60 安卓真机待验收 |
 | P1 | 虚拟键鼠及编辑框双击 | VERIFIED | API 35 模拟器在真实 Windows 测试窗口双击打开原生键盘、输入文字及验证交换映射后的虚拟右键。Node 和 WPF 自检验证旧回执及非编辑控件 |
 | P1 | Android 右键手势与画面缩放 | VERIFIED | Node 验证手势分流和输入保护。API 35 模拟器实测双指轻点、双指缩放后的 Windows 坐标、两种模式的长按及原生键盘直输 |
-| P1 | Windows 本机卡片滚动及键鼠默认值 | VERIFIED | WPF 自检在紧凑布局中发送滚轮事件并核对设置按钮可见，验证新配置、缺少键鼠字段的旧配置及显式关闭 |
+| P1 | Windows 本机卡片滚动及键鼠默认值 | VERIFIED | WPF 紧凑布局验证细滚动条、可拖动区域和滚轮露出键鼠按钮，验证新配置、缺少键鼠字段的旧配置及显式关闭 |
+| P1 | 客户端版本检查和安装流程 | TODO | 增加版本显示、签名清单检查、提醒和受系统管理的更新安装。 [产品需求](REQUIREMENTS.md#客户端更新) |
 | P1 | DXGI 暂时不可用后的捕获恢复 | IMPLEMENTED | Go 测试验证原显示器重开和拒绝变更后的输入坐标，真实锁屏和显示设备变更场景待验收 |
 | P1 | 1080p60 和画质自动调节 | VERIFIED | Windows 桌面环回实收 60.0 FPS，API 35 模拟器在 1728×1080 下解码 54.3 FPS，原会话切回 30 FPS 档通过 |
 | P1 | 静止桌面降帧 | VERIFIED | NVENC 验证静止、变化与手动档节拍，Go 用例验证额外的静止时间计入 RTP 时钟 |

@@ -87,9 +87,9 @@ class Emulator:
                         self.tap(confirm.attrib)
                         continue
                 for node in nodes:
-                    description = node.get("content-desc", "")
-                    if "已解码" in description:
-                        node.set("text", description)
+                    accessible_label = node.get("content-desc", "")
+                    if "已解码" in accessible_label:
+                        node.set("text", accessible_label)
                     if predicate(node.attrib):
                         return node.attrib
             except (RuntimeError, ET.ParseError):
@@ -199,7 +199,7 @@ def verify_simplified(android, host_path, environment, settings, name, correct, 
         if not re.fullmatch("[1-9][0-9]{8}", code) or not re.fullmatch("[0-9]{12}", temporary) or not online.get("fixed"):
             raise RuntimeError("Windows home did not receive the numeric ID and both password states")
         android.find(lambda node: node.get("text") == entry, "online Windows device")
-        android.fill("输入 Windows 设备 ID", code)
+        android.fill("设备 ID 或邀请链接", code)
         android.tap(android.find(lambda node: node.get("text") == "连接" and node.get("enabled") == "true",
                                  "connect by ID"))
         android.button("申请连接")
@@ -256,7 +256,7 @@ def verify_simplified(android, host_path, environment, settings, name, correct, 
         print("A passwordless request still required approval and respected Windows denial.", flush=True)
 
 
-def verify_automatic(android, host_path, settings, relay_port, remembered):
+def verify_automatic(android, host_path, settings, relay_port, remembered, rename, device_link):
     environment = os.environ.copy()
     environment.pop("ROMATE_DEVICE_TOKEN", None)
     options = dict(settings, directory=True, automatic=True, temporaryAccess=True, control=True)
@@ -275,8 +275,22 @@ def verify_automatic(android, host_path, settings, relay_port, remembered):
 
     def enter_code(code):
         direct_home()
-        android.fill("输入 Windows 设备 ID", code)
+        android.fill("设备 ID 或邀请链接", code)
         android.button("连接")
+
+    def device_actions(code, name=None):
+        saved = android.find(lambda node: node.get("text") == code, "saved device ID")
+        _, top, _, bottom = map(int, re.findall(r"\d+", saved["bounds"]))
+        center = (top + bottom) // 2
+
+        def matches(node):
+            label = node.get("content-desc", "")
+            if not label.startswith("设备操作 · ") or (name is not None and label != "设备操作 · " + name):
+                return False
+            _, row_top, _, row_bottom = map(int, re.findall(r"\d+", node["bounds"]))
+            return row_top <= center < row_bottom
+
+        return saved, android.find(matches, "actions for the saved device")
 
     with desktop(host_path, environment, options) as (send, event):
         started = event("online")
@@ -285,24 +299,82 @@ def verify_automatic(android, host_path, settings, relay_port, remembered):
         if not re.fullmatch("[1-9][0-9]{8}", code) or not re.fullmatch("[0-9]{12}", temporary):
             raise RuntimeError("Windows did not automatically publish a numeric ID and temporary password")
         first_code = code
-        enter_code(code)
-        wrong = "000000000001" if temporary != "000000000001" else "000000000002"
-        android.fill("设备连接密码", wrong)
-        android.button("连接")
-        android.find(lambda node: "Windows 拒绝了密码连接" in node.get("text", ""), "invalid automatic-device password")
-        event("online", forbid="request")
-        enter_code(code)
+        if not rename and not device_link:
+            enter_code(code)
+            wrong = "000000000001" if temporary != "000000000001" else "000000000002"
+            android.fill("设备连接密码", wrong)
+            android.button("连接")
+            android.find(lambda node: "Windows 拒绝了密码连接" in node.get("text", ""), "invalid automatic-device password")
+            event("online", forbid="request")
+        if device_link:
+            link = "romate://connect/" + code
+            direct_home()
+            android.run("shell", "am", "start", "-W", "-a", "android.intent.action.VIEW",
+                        "-c", "android.intent.category.BROWSABLE", "-d", link, "-p", PACKAGE)
+            android.find(lambda node: node.get("class") == "android.widget.EditText" and node.get("text") == code,
+                         "device ID filled by an opened link")
+            android.button("设置")
+            android.button("使用邀请")
+            android.fill("粘贴邀请", link)
+            android.button("连接")
+            android.find(lambda node: node.get("class") == "android.widget.EditText" and node.get("text") == code,
+                         "device ID filled by the invitation screen")
+            enter_code(link)
+        else:
+            enter_code(code)
         android.fill("设备连接密码", temporary)
         android.button("连接")
         if not event("connecting", forbid="request").get("password"):
             raise RuntimeError("The first authenticated connection did not verify the temporary password")
         event("sharing", forbid="request")
         android.visible_video()
-        android.button("断开")
+        if rename or device_link:
+            android.run("shell", "input", "keyevent", "KEYCODE_HOME")
+        else:
+            android.button("断开")
         current = event("online", forbid="request")
         if temporary == current.get("temporary"):
             raise RuntimeError("Windows reused a consumed temporary password")
         print("Windows enrolled automatically; Android used the numeric ID and password without logging in.", flush=True)
+        if device_link:
+            print("Opened and pasted links used the existing password-authenticated device flow.", flush=True)
+            if not rename:
+                return
+
+        if rename:
+            direct_home()
+            _, actions = device_actions(code)
+            original = actions["content-desc"].removeprefix("设备操作 · ")
+            alias = "RenameQA-" + code[-4:]
+            android.tap(actions)
+            android.button("重命名")
+            field = android.find(lambda node: node.get("class") == "android.widget.EditText"
+                                 and node.get("text") == original, "device name field")
+            android.tap(field)
+            android.run("shell", "input", "keycombination", "KEYCODE_CTRL_LEFT", "KEYCODE_A")
+            android.run("shell", "input", "text", alias)
+            android.button("保存")
+            device_actions(code, alias)
+            direct_home()
+            saved, _ = device_actions(code, alias)
+            android.tap(saved)
+            android.find(lambda node: alias in node.get("text", ""), "renamed device connection prompt")
+            android.fill("设备连接密码", current["temporary"])
+            android.button("连接")
+            event("connecting", forbid="request")
+            event("sharing", forbid="request")
+            android.visible_video()
+            android.run("shell", "input", "keyevent", "KEYCODE_HOME")
+            event("online")
+            direct_home()
+            _, actions = device_actions(code, alias)
+            android.tap(actions)
+            android.button("重命名")
+            android.button("恢复默认")
+            direct_home()
+            device_actions(code, original)
+            print("Device rename survived a restart, connected by the unchanged ID, and restored the original name.", flush=True)
+            return
 
         if relay_port is not None:
             enter_code(code)
@@ -387,9 +459,13 @@ def main():
     parser.add_argument("--preconfigured", action="store_true", help="use the installed APK's signal settings")
     parser.add_argument("--automatic", action="store_true", help="verify account-free registration and connection by device ID")
     parser.add_argument("--remembered", action="store_true", help="verify saved fixed-password access and revocation on rotation")
+    parser.add_argument("--rename", action="store_true", help="verify renaming and restoring a saved direct device")
+    parser.add_argument("--device-link", action="store_true", help="verify opening and pasting a device invitation link")
     args = parser.parse_args()
     if args.remembered and not args.automatic:
         parser.error("--remembered requires --automatic")
+    if (args.rename or args.device_link) and (not args.automatic or args.remembered or args.relay_udp_port is not None):
+        parser.error("--rename and --device-link require --automatic without --remembered or --relay-udp-port")
     if args.relay_udp_port is not None and not 1 <= args.relay_udp_port <= 65535:
         parser.error("--relay-udp-port must be a valid UDP port")
     origin = args.signal.rstrip("/")
@@ -398,7 +474,7 @@ def main():
         with tempfile.TemporaryDirectory(prefix="romate-automatic-", dir="out") as folder:
             options = dict(signal=origin, certificate=str(cert), deviceDir=str(Path(folder).resolve()))
             verify_automatic(Emulator(args.adb, args.serial), str(Path(args.host).resolve()), options,
-                             args.relay_udp_port, args.remembered)
+                             args.relay_udp_port, args.remembered, args.rename, args.device_link)
         return
     signup = os.environ.get("ROMATE_SIGNUP_TOKEN")
     if not signup:

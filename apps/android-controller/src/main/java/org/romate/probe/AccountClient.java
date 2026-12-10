@@ -32,6 +32,10 @@ final class AccountClient {
 
     boolean direct() { return recent != null; }
 
+    String deviceAliasKey(String id) {
+        return origin.toASCIIString() + "/" + id;
+    }
+
     AccountClient(JSONObject saved) throws Exception {
         this(saved.getString("origin"), saved.getString("pin"));
         session = saved.getString("token");

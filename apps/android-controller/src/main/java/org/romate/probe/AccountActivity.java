@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -37,8 +38,10 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 public final class AccountActivity extends Activity {
+    private static final Pattern DEVICE_LINK = Pattern.compile("\\Aromate://connect/([1-9][0-9]{8})\\z");
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Handler clock = new Handler(Looper.getMainLooper());
     private final Runnable heartbeat = new Runnable() {
@@ -51,9 +54,11 @@ public final class AccountActivity extends Activity {
     private SessionAppearance appearance;
     private LinearLayout card;
     private TextView status;
+    private EditText deviceInput;
     private LinearLayout devicesPanel;
     private AccountClient account;
     private AccountVault vault;
+    private SharedPreferences deviceAliases;
     private AlertDialog passwordPrompt;
     private View home;
     private ConnectionProgress progress;
@@ -109,6 +114,7 @@ public final class AccountActivity extends Activity {
         setContentView(root);
         appearance.lightBars(getWindow());
         vault = new AccountVault(this);
+        deviceAliases = getSharedPreferences("device-aliases-v1", MODE_PRIVATE);
         automatic = trialClient();
         status.setText("正在打开设备列表…");
         work(vault::load, restored -> {
@@ -118,7 +124,29 @@ public final class AccountActivity extends Activity {
         }, false);
     }
 
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        fillDeviceLink();
+    }
+
+    private void fillDeviceLink() {
+        if (deviceInput == null || !Intent.ACTION_VIEW.equals(getIntent().getAction())) return;
+        String code = codeFromLink(getIntent().getDataString());
+        if (code == null) return;
+        deviceInput.setText(code);
+        getIntent().setData(null);
+    }
+
+    static String codeFromLink(String value) {
+        if (value == null || value.length() > 64) return null;
+        var match = DEVICE_LINK.matcher(value.trim());
+        return match.matches() ? match.group(1) : null;
+    }
+
     private void showLogin() {
+        deviceInput = null;
         devicesPanel = null;
         card.removeAllViews();
         var server = field("信令服务器 HTTPS 地址", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, 320);
@@ -213,13 +241,14 @@ public final class AccountActivity extends Activity {
         var find = new LinearLayout(this);
         find.setGravity(Gravity.CENTER_VERTICAL);
         var code = new EditText(this);
-        code.setHint("输入 Windows 设备 ID");
+        deviceInput = code;
+        code.setHint("设备 ID 或邀请链接");
         code.setSingleLine();
         code.setTextSize(14);
-        code.setInputType(InputType.TYPE_CLASS_NUMBER);
+        code.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         code.setImeOptions(EditorInfo.IME_ACTION_GO);
         code.setSaveEnabled(false);
-        code.setFilters(new InputFilter[]{new InputFilter.LengthFilter(9)});
+        code.setFilters(new InputFilter[]{new InputFilter.LengthFilter(64)});
         appearance.field(code);
         find.addView(code, new LinearLayout.LayoutParams(0, -1, 1));
         var connect = appearance.button("连接", true, false);
@@ -239,6 +268,7 @@ public final class AccountActivity extends Activity {
         rowsSpace.topMargin = appearance.dp(8);
         card.addView(devicesPanel, rowsSpace);
         render(new JSONArray());
+        fillDeviceLink();
         refresh();
     }
 
@@ -263,9 +293,10 @@ public final class AccountActivity extends Activity {
         for (int i = 0; i < devices.length(); i++) {
             var device = devices.optJSONObject(i);
             if (device == null) continue;
-            String name = device.optString("name", "Windows");
+            String original = device.optString("name", "Windows");
             String id = device.optString("id");
             String code = device.optString("code");
+            String name = deviceName(account, id, original);
             var row = new FrameLayout(this);
             row.setBackground(appearance.shape(SessionAppearance.SURFACE, SessionAppearance.BORDER, 9));
             boolean online = device.optBoolean("online");
@@ -276,38 +307,122 @@ public final class AccountActivity extends Activity {
             entry.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
             entry.setOnClickListener(view -> requestConnection(id, name));
             entry.setOnLongClickListener(view -> {
-                if (!busy) confirmRemoval(id, name);
+                showDeviceActions(view, id, original, name);
                 return true;
             });
             row.addView(entry, new FrameLayout.LayoutParams(-1, -1));
+            int endPadding = 52;
             if (code.matches("[1-9][0-9]{8}")) {
                 var number = appearance.label(code, 13, SessionAppearance.MUTED, false);
                 var position = new FrameLayout.LayoutParams(-2, -2, Gravity.END | Gravity.CENTER_VERTICAL);
-                position.rightMargin = appearance.dp(12);
+                position.setMarginEnd(appearance.dp(48));
                 row.addView(number, position);
-                entry.setPaddingRelative(appearance.dp(12), 0, appearance.dp(100), 0);
+                endPadding += 82;
             }
+            entry.setPaddingRelative(appearance.dp(12), 0, appearance.dp(endPadding), 0);
+            var actions = appearance.button("⋯", false, false);
+            actions.setBackgroundResource(android.R.drawable.list_selector_background);
+            actions.setMinWidth(0);
+            actions.setMinimumWidth(0);
+            actions.setPadding(0, 0, 0, 0);
+            actions.setContentDescription("设备操作 · " + name);
+            actions.setOnClickListener(view -> showDeviceActions(view, id, original, name));
+            row.addView(actions, new FrameLayout.LayoutParams(appearance.dp(44), -1, Gravity.END));
             var space = new LinearLayout.LayoutParams(-1, appearance.dp(50));
             space.topMargin = appearance.dp(7);
             devicesPanel.addView(row, space);
         }
     }
 
+    private String deviceName(AccountClient client, String id, String original) {
+        return deviceAliases.getString(client.deviceAliasKey(id), original);
+    }
+
+    private void showDeviceActions(View anchor, String id, String original, String name) {
+        if (busy || account == null) return;
+        AccountClient client = account;
+        var menu = new PopupMenu(this, anchor);
+        menu.getMenu().add("重命名").setOnMenuItemClickListener(item -> {
+            renameDevice(client, id, original);
+            return true;
+        });
+        menu.getMenu().add("移除设备").setOnMenuItemClickListener(item -> {
+            confirmRemoval(id, name);
+            return true;
+        });
+        menu.show();
+    }
+
+    private void renameDevice(AccountClient client, String id, String original) {
+        String key = client.deviceAliasKey(id);
+        var field = new EditText(this);
+        field.setSingleLine();
+        field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        field.setHint("设备名称");
+        field.setText(deviceAliases.getString(key, original));
+        field.setSelectAllOnFocus(true);
+        field.setSaveEnabled(false);
+        field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(80)});
+        appearance.field(field);
+        var panel = new LinearLayout(this);
+        panel.setPadding(appearance.dp(20), 0, appearance.dp(20), 0);
+        panel.addView(field, new LinearLayout.LayoutParams(-1, appearance.dp(48)));
+        var prompt = new AlertDialog.Builder(this).setTitle("重命名设备").setView(panel)
+                .setNegativeButton("取消", null).setPositiveButton("保存", null);
+        if (deviceAliases.contains(key)) prompt.setNeutralButton("恢复默认", null);
+        var dialog = prompt.create();
+        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        dialog.show();
+        field.requestFocus();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String name = field.getText().toString().trim();
+            if (name.codePoints().anyMatch(Character::isISOControl)) {
+                field.setError("请输入单行设备名称");
+                return;
+            }
+            saveDeviceAlias(client, key, name.equals(original) || name.codePoints().allMatch(Character::isWhitespace)
+                    ? "" : name, field, dialog);
+        });
+        if (deviceAliases.contains(key)) dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view ->
+                saveDeviceAlias(client, key, "", field, dialog));
+    }
+
+    private void saveDeviceAlias(AccountClient client, String key, String name, EditText field, AlertDialog dialog) {
+        if (account != client) { dialog.dismiss(); return; }
+        if (!name.isEmpty() && !deviceAliases.contains(key) && deviceAliases.getAll().size() >= 128) {
+            field.setError("已保存的设备别名过多，请先恢复其他设备的默认名称");
+            return;
+        }
+        var change = deviceAliases.edit();
+        if (name.isEmpty()) change.remove(key);
+        else change.putString(key, name);
+        if (!change.commit()) {
+            field.setError("无法保存设备名称，请重试");
+            return;
+        }
+        dialog.dismiss();
+        lastSnapshot = null;
+        render(currentDevices);
+    }
+
     private void connectByCode(EditText input) {
         if (busy || account == null) return;
-        String code = input.getText().toString();
+        String code = input.getText().toString().trim();
+        String invitedCode = codeFromLink(code);
+        if (invitedCode != null) code = invitedCode;
         if (!code.matches("[1-9][0-9]{8}")) {
-            input.setError("请输入 9 位设备 ID");
+            input.setError("请输入 9 位设备 ID 或 Romate 邀请链接");
             return;
         }
         if (account.direct()) {
-            requestConnection(code, "Windows " + code);
+            requestConnection(code, deviceName(account, code, "Windows " + code));
             return;
         }
         for (int i = 0; i < currentDevices.length(); i++) {
             var device = currentDevices.optJSONObject(i);
             if (device != null && code.equals(device.optString("code"))) {
-                requestConnection(device.optString("id"), device.optString("name", "Windows"));
+                String id = device.optString("id");
+                requestConnection(id, deviceName(account, id, device.optString("name", "Windows")));
                 return;
             }
         }
@@ -515,6 +630,7 @@ public final class AccountActivity extends Activity {
                         if (!host.isEmpty()) vault.forgetRememberedAccess(host);
                     }
                     account.remove(id);
+                    deviceAliases.edit().remove(account.deviceAliasKey(id)).apply();
                     return account.devices();
                 }, this::render, true)).show();
     }
