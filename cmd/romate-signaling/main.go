@@ -5,10 +5,13 @@ import (
 	"crypto/tls"
 	"errors"
 	"flag"
+	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -30,12 +33,23 @@ func run(address, cert, key, accounts string) error {
 	if cert == "" || key == "" {
 		return errors.New("-cert and -key are required")
 	}
-	ice, err := signaling.NewICE(os.Getenv("ROMATE_STUN_URLS"), os.Getenv("ROMATE_TURN_URLS"), os.Getenv("ROMATE_TURN_SECRET"))
+	turnSecret, err := readSecret("ROMATE_TURN_SECRET")
+	if err != nil {
+		return err
+	}
+	enrollment, err := readSecret("ROMATE_ENROLLMENT_TOKEN")
+	if err != nil {
+		return err
+	}
+	signup, err := readSecret("ROMATE_SIGNUP_TOKEN")
+	if err != nil {
+		return err
+	}
+	ice, err := signaling.NewICE(os.Getenv("ROMATE_STUN_URLS"), os.Getenv("ROMATE_TURN_URLS"), turnSecret)
 	if err != nil {
 		return err
 	}
 	var directory *signaling.Directory
-	signup := os.Getenv("ROMATE_SIGNUP_TOKEN")
 	if accounts != "" {
 		directory, err = signaling.OpenDirectory(accounts, signup)
 		if err != nil {
@@ -45,7 +59,7 @@ func run(address, cert, key, accounts string) error {
 	} else if signup != "" {
 		return errors.New("ROMATE_SIGNUP_TOKEN requires -accounts-db")
 	}
-	handler, err := signaling.New(os.Getenv("ROMATE_ENROLLMENT_TOKEN"), ice, directory)
+	handler, err := signaling.New(enrollment, ice, directory)
 	if err != nil {
 		return err
 	}
@@ -83,4 +97,28 @@ func run(address, cert, key, accounts string) error {
 		return nil
 	}
 	return err
+}
+
+func readSecret(name string) (string, error) {
+	value, filePath := os.Getenv(name), os.Getenv(name+"_FILE")
+	if filePath == "" {
+		return value, nil
+	}
+	if value != "" {
+		return "", fmt.Errorf("set only one of %s and %s_FILE", name, name)
+	}
+	file, err := os.Open(filePath)
+	if err != nil {
+		return "", fmt.Errorf("open %s_FILE: %w", name, err)
+	}
+	defer file.Close()
+	const maxSecretFile = 128
+	raw, err := io.ReadAll(io.LimitReader(file, maxSecretFile+1))
+	if err != nil {
+		return "", fmt.Errorf("read %s_FILE: %w", name, err)
+	}
+	if len(raw) > maxSecretFile {
+		return "", fmt.Errorf("%s_FILE exceeds %d bytes", name, maxSecretFile)
+	}
+	return strings.TrimSpace(string(raw)), nil
 }

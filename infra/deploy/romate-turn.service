@@ -1,0 +1,28 @@
+[Unit]
+Description=Romate TURN relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=romate-turn
+Group=romate-turn
+RootDirectory=/opt/romate-turn/rootfs
+BindReadOnlyPaths=/etc/romate-turn:/etc/romate-turn
+TemporaryFileSystem=/tmp:rw,nosuid,nodev,noexec,mode=1777
+ExecStart=/usr/bin/turnserver -c /etc/romate-turn/turnserver.conf --pidfile /tmp/turnserver.pid --userdb /tmp/turndb --log-file stdout --simple-log
+Restart=on-failure
+RestartSec=2s
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

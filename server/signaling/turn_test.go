@@ -1,11 +1,12 @@
 package signaling
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net"
 	"net/http/httptest"
-	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -14,11 +15,10 @@ import (
 	"github.com/pion/logging"
 	"github.com/pion/turn/v5"
 	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v4/pkg/media"
 )
 
 func TestTemporaryTURNCredentialsRelayWebRTC(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-	defer cancel()
 	socket, err := net.ListenPacket("udp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -42,7 +42,27 @@ func TestTemporaryTURNCredentialsRelayWebRTC(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer server.Close()
-	ice, err := NewICE("", fmt.Sprintf("turn:%s?transport=udp", socket.LocalAddr()), secret)
+	verifyTURNRelayWebRTC(t, fmt.Sprintf("turn:%s?transport=udp", socket.LocalAddr()), secret)
+}
+
+func TestExternalTURNRelayWebRTC(t *testing.T) {
+	urls := strings.Fields(os.Getenv("ROMATE_TEST_TURN_URLS"))
+	if len(urls) == 0 {
+		t.Skip("set ROMATE_TEST_TURN_URLS to run against a dedicated TURN server")
+	}
+	secret := os.Getenv("ROMATE_TEST_TURN_SECRET")
+	for _, relayURL := range urls {
+		t.Run(relayURL, func(t *testing.T) {
+			verifyTURNRelayWebRTC(t, relayURL, secret)
+		})
+	}
+}
+
+func verifyTURNRelayWebRTC(t *testing.T, relayURL, secret string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	ice, err := NewICE("", relayURL, secret)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,9 +94,8 @@ func TestTemporaryTURNCredentialsRelayWebRTC(t *testing.T) {
 			t.Fatalf("room ICE config: %v", err)
 		}
 		cfg := config.Servers[0]
-		relayURL, err := url.Parse(cfg.URLs[0])
-		if err != nil || relayURL.Scheme != "turn" {
-			t.Fatal("expected TURN server URL")
+		if len(cfg.URLs) != 1 || cfg.URLs[0] != relayURL {
+			t.Fatal("the signaling service did not provide the specified TURN transport")
 		}
 		settings := webrtc.SettingEngine{}
 		settings.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
@@ -94,6 +113,29 @@ func TestTemporaryTURNCredentialsRelayWebRTC(t *testing.T) {
 	}
 
 	caller, callee := setup(guest), setup(host)
+	video, err := webrtc.NewTrackLocalStaticSample(
+		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: 90000}, "screen", "romate-test",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sender, err := caller.AddTrack(video)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for {
+			if _, _, err := sender.ReadRTCP(); err != nil {
+				return
+			}
+		}
+	}()
+	relayedVideo := make(chan []byte, 1)
+	callee.OnTrack(func(track *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+		if packet, _, err := track.ReadRTP(); err == nil {
+			relayedVideo <- packet.Payload
+		}
+	})
 	received := make(chan string, 1)
 	callee.OnDataChannel(func(channel *webrtc.DataChannel) {
 		channel.OnMessage(func(message webrtc.DataChannelMessage) {
@@ -155,5 +197,18 @@ func TestTemporaryTURNCredentialsRelayWebRTC(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("TURN data channel did not carry the message")
+	}
+	expected := []byte{0x65, 0x88, 0x84, 0x21}
+	if err := video.WriteSample(media.Sample{Data: append([]byte{0, 0, 0, 1}, expected...),
+		Duration: time.Second / 30}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case data := <-relayedVideo:
+		if !bytes.Equal(data, expected) {
+			t.Fatal("TURN did not relay the H.264 payload intact")
+		}
+	case <-ctx.Done():
+		t.Fatal("TURN did not relay the video RTP packet")
 	}
 }

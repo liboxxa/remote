@@ -31,4 +31,10 @@ turnserver -c /etc/turnserver.conf
 
 当前服务适合单实例测试。自动证书续期、集中审计、连续监控及公开部署验收仍待完成。启用云资源或修改生产配置前取得授权。
 
+### 单机公网试用部署
+
+`infra/deploy` 提供独立 systemd 服务和 Compose 配置。没有容器运行环境时，`install-signaling.sh` 安装 Linux 信令二进制，`install-turn.sh` 启动独立用户和只读根目录中的 Coturn。Coturn 4.18.0-r0 的 OCI 发布清单摘要固定于 `compose.yml`。首次安装信令时生成的注册和 TURN 密钥只在服务器受限目录保存。按公网和服务器私网地址配置 Coturn，放行 TCP 8443、TCP/UDP 3478、TCP 5349 和 UDP 49160–49359。
+
+试用构建可用 `Build-TrialPackages.ps1 -SignalOrigin <HTTPS地址> -SignalCertificate <公开PEM>` 将信令和证书预置在两端。试用证书有有效期，续签部署前需同步客户端信任。客户端 ICE 列表可以先启用 TURN UDP 和 TCP，终端系统信任中继服务器证书后再公布 TLS 端点。生产环境使用受系统信任的 TLS 证书，并记录续期和监控验证。
+
 部署现状见 [进度](PROGRESS.md)。

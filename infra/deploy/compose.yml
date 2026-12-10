@@ -1,0 +1,49 @@
+name: romate
+
+services:
+  signaling:
+    image: ${ROMATE_SIGNAL_IMAGE:-romate/signaling:local}
+    pull_policy: never
+    network_mode: host
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    command: [-listen, ':8443', -cert, /tls/fullchain.pem, -key, /tls/privkey.pem, -accounts-db, /data/accounts.db]
+    environment:
+      ROMATE_STUN_URLS: stun:${ROMATE_TURN_HOST:?set ROMATE_TURN_HOST}:3478
+      ROMATE_TURN_URLS: >-
+        turn:${ROMATE_TURN_HOST:?set ROMATE_TURN_HOST}:3478?transport=udp
+        turn:${ROMATE_TURN_HOST:?set ROMATE_TURN_HOST}:3478?transport=tcp
+        turns:${ROMATE_TURN_HOST:?set ROMATE_TURN_HOST}:5349?transport=tcp
+      ROMATE_TURN_SECRET_FILE: /run/secrets/turn-secret
+      ROMATE_SIGNUP_TOKEN_FILE: /run/secrets/signup-token
+    secrets: [turn-secret, signup-token]
+    volumes:
+      - ${ROMATE_SIGNAL_TLS_DIR:?set ROMATE_SIGNAL_TLS_DIR}:/tls:ro
+      - ${ROMATE_DATA_DIR:?set ROMATE_DATA_DIR}:/data
+
+  turn:
+    image: coturn/coturn:4.18.0-r0@sha256:bbefd3e1fdfdc0d58770fe01b581fd8b00d9f3a5580d00acb77cf719a6bc78e3
+    network_mode: host
+    restart: unless-stopped
+    user: '65532:65532'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: [/tmp:rw,nosuid,nodev,noexec]
+    entrypoint: [/bin/sh, /etc/romate/turn-entrypoint.sh]
+    environment:
+      ROMATE_TURN_HOST: ${ROMATE_TURN_HOST:?set ROMATE_TURN_HOST}
+      ROMATE_TURN_EXTERNAL_IP: ${ROMATE_TURN_EXTERNAL_IP:-}
+    secrets: [turn-secret]
+    volumes:
+      - ./turn-entrypoint.sh:/etc/romate/turn-entrypoint.sh:ro
+      - ../coturn/turnserver.conf.example:/etc/romate/turnserver.conf:ro
+      - ${ROMATE_TURN_TLS_DIR:?set ROMATE_TURN_TLS_DIR}:/etc/turn/tls:ro
+
+secrets:
+  turn-secret:
+    file: ${ROMATE_TURN_SECRET_FILE:?set ROMATE_TURN_SECRET_FILE}
+  signup-token:
+    file: ${ROMATE_SIGNUP_TOKEN_FILE:?set ROMATE_SIGNUP_TOKEN_FILE}
