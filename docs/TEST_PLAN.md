@@ -105,6 +105,12 @@ python scripts/Test-SavedDeviceEmulator.py --signal https://192.168.1.30:4852 --
 
 追加 `Test-NvencStream.py --full-hd60` 检查 1080p60 的码流和帧节拍。运行 Go 用例 `TestNVENCFullHDWebRTC` 检查 WebRTC 环回，再用 `Test-LanEmulator.py --full-hd60` 观察真实桌面的 Android 解码帧率和切回清晰档后的变化。
 
+### 会话内分辨率切换
+
+运行 `python scripts/Test-NvencStream.py --resolution`，核对 4K、1080p、1440p 和返回 4K 的真实 SPS 尺寸。每次切换的首帧包含 IDR、SPS 与 PPS，所选码率档和帧率保持独立。`TestResolutionFrameRequiresNegotiatedGeometry` 拒绝越界尺寸和未协商的能力。`TestPairedPeersTransmitH264/resolution_boundary` 使用两个 WebRTC 端点验证键盘释放、等待帧回执及重新同步前拒绝输入。`TestControlledResolutionChangeRequiresPresentationChannel` 验证远程控制端没有可用的呈现回执通道时，主机释放输入并关闭会话。
+
+Android 模拟器使用 `Test-LanEmulator.py --listen <Windows私有地址:端口> --uhd --resolution` 检查在原视频连接中解码三种尺寸。以 `--desktop --resolution --resolution-loss` 复测实际桌面，并在隔离模拟器临时施加 8% UDP 随机丢包，观察自动分辨率降低及移除规则后的恢复。测试固定画质和帧率，验证两项选择均保留。
+
 ### 会话内显示器切换
 
 运行 Go 用例 `TestCaptureReopensOnlyWithinOriginalGeometry`，复现一次暂时性的捕获失败，检查重开原显示器及拒绝已改变坐标的显示器。真实显示模式变化中断后，观察状态提示和恢复时的输入同步。

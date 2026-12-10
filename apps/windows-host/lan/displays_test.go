@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
+	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media"
 )
 
@@ -97,5 +99,32 @@ func TestCaptureReopensOnlyWithinOriginalGeometry(t *testing.T) {
 		if !changed && (err != nil || attempts != 2 || rendered != 1 || recovery.display.reopening) {
 			t.Fatalf("capture did not resume on the original display: attempts=%d rendered=%d err=%v", attempts, rendered, err)
 		}
+	}
+}
+
+func TestControlledResolutionChangeRequiresPresentationChannel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	device := &testInput{}
+	input := newRemoteInput(ctx)
+	input.start(device)
+	input.enable()
+	if err := input.reliable([]byte{inputKey, 'A', 1}); err != nil {
+		t.Fatal(err)
+	}
+	session := &sessionRecovery{ctx: ctx, stop: cancel, input: input, controls: &webrtc.DataChannel{},
+		display: &displayState{displays: []captureDisplay{{name: "DISPLAY1"}}, pending: -1}}
+	frames := 0
+	err := session.playDisplays(ctx, func(string) mediaSource {
+		return func(_ context.Context, write func(media.Sample) error) error {
+			if err := write(media.Sample{Metadata: videoFrameInfo{width: 1920, height: 1080}}); err != nil {
+				return err
+			}
+			return write(media.Sample{Metadata: videoFrameInfo{width: 960, height: 540}})
+		}
+	}, func(media.Sample) (uint32, error) { frames++; return uint32(frames), nil }, func() {})
+	if frames != 1 || !errors.Is(err, context.Canceled) || input.enabled ||
+		!reflect.DeepEqual(device.seen, []string{"key 65 true", "key 65 false"}) {
+		t.Fatalf("unconfirmed resolution change kept input or sent a frame: frames=%d events=%v err=%v", frames, device.seen, err)
 	}
 }

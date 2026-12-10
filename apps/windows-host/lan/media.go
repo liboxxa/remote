@@ -22,7 +22,10 @@ var errCaptureUnavailable = errors.New("desktop capture temporarily unavailable"
 
 type mediaSource func(context.Context, func(media.Sample) error) error
 type videoEncoder func(videoModes, *videoQuality, func(string) bool) mediaSource
-type videoFrameGap time.Duration
+type videoFrameInfo struct {
+	gap                       time.Duration
+	resolution, width, height uint32
+}
 
 type sessionSources struct {
 	clipboard        *desktopClipboard
@@ -44,7 +47,8 @@ func processSource(executable string, diagnostics io.Writer, read func(io.Reader
 func processEncoder(executable string, diagnostics io.Writer, options ...string) videoEncoder {
 	return func(offered videoModes, quality *videoQuality, status func(string) bool) mediaSource {
 		return processMedia(executable, diagnostics, true, offered, func(input io.Reader, commands io.Writer, write func(media.Sample) error) error {
-			requested, requestedRate, sentStatus := qualityHigh, qualityHigh, ""
+			requested, requestedRate, requestedResolution := qualityHigh, qualityHigh, 2
+			sentStatus, sentResolution := "", ""
 			var sentRevision uint64
 			idlePacing := true
 			return readVideoFrames(input, offered, func(sample media.Sample, applied, appliedRate int, modes videoModes) error {
@@ -54,11 +58,12 @@ func processEncoder(executable string, diagnostics io.Writer, options ...string)
 				if applied < 0 {
 					return nil
 				}
-				var storage [4]byte
+				var storage [5]byte
 				command := storage[:0]
 				var pendingStatus string
 				var revision uint64
 				var automatic bool
+				var resolutionStatus string
 				if appliedRate >= 0 {
 					var rate, fps int
 					pendingStatus, rate, fps, revision, automatic = quality.settingsFrame(applied, appliedRate, modes)
@@ -78,6 +83,16 @@ func processEncoder(executable string, diagnostics io.Writer, options ...string)
 						requested = target
 					}
 				}
+				if modes&videoResize != 0 {
+					var resolution int
+					resolutionStatus, resolution = quality.resolutionFrame(sample.Metadata.(videoFrameInfo))
+					if resolution != requestedResolution {
+						command = append(command, byte('K'+resolution))
+						requestedResolution = resolution
+					}
+				} else if offered&videoResize != 0 {
+					resolutionStatus = "quality/resolution/off"
+				}
 				if automatic != idlePacing {
 					pacing := byte('v')
 					if automatic {
@@ -96,6 +111,9 @@ func processEncoder(executable string, diagnostics io.Writer, options ...string)
 				}
 				if (pendingStatus != sentStatus || revision != sentRevision) && status(pendingStatus) {
 					sentStatus, sentRevision = pendingStatus, revision
+				}
+				if resolutionStatus != sentResolution && status(resolutionStatus) {
+					sentResolution = resolutionStatus
 				}
 				return nil
 			})
@@ -135,6 +153,11 @@ func processMedia(executable string, diagnostics io.Writer, commands bool, modes
 				uhd = "1"
 			}
 			process.Env = append(process.Env, "ROMATE_VIDEO_UHD="+uhd)
+			if modes&videoResize != 0 {
+				process.Env = append(process.Env, "ROMATE_VIDEO_RESOLUTION=1")
+			} else {
+				process.Env = append(process.Env, "ROMATE_VIDEO_RESOLUTION=0")
+			}
 			input, err = process.StdinPipe()
 			if err != nil {
 				return err
@@ -180,18 +203,21 @@ func readVideoFrames(input io.Reader, offered videoModes, write func(media.Sampl
 	case "RMA1", "RMA2":
 	case "RMA3":
 		modes = videoHighRefresh
-	case "RMA4", "RMA5", "RMA6":
+	case "RMA4", "RMA5", "RMA6", "RMA7":
 		var options [4]byte
 		if _, err := io.ReadFull(input, options[:]); err != nil {
 			return fmt.Errorf("read media capabilities: %w", err)
 		}
 		modes = videoModes(binary.LittleEndian.Uint32(options[:]))
 		if modes & ^(videoFullHD|videoHighRefresh|videoUltraHD) != 0 ||
-			(modes&videoUltraHD != 0 && (version != "RMA6" || modes&(videoFullHD|videoHighRefresh) != 0)) {
+			(modes&videoUltraHD != 0 && ((version != "RMA6" && version != "RMA7") || modes&(videoFullHD|videoHighRefresh) != 0)) {
 			return errors.New("invalid encoder capability flags")
 		}
-		if version == "RMA6" {
+		if version == "RMA6" || version == "RMA7" {
 			modes |= videoIndependent
+		}
+		if version == "RMA7" {
+			modes |= videoResize
 		}
 		if version == "RMA4" && modes&videoFullHD == 0 {
 			return errors.New("invalid full HD media header")
@@ -212,7 +238,7 @@ func readVideoFrames(input io.Reader, offered videoModes, write func(media.Sampl
 		width%2 != 0 || height < 2 || height > maxHeight || height%2 != 0 {
 		return errors.New("invalid media header")
 	}
-	var fields [16]byte
+	var fields [28]byte
 	headerSize := 4
 	if version != "RMA1" {
 		headerSize = 8
@@ -221,6 +247,9 @@ func readVideoFrames(input io.Reader, offered videoModes, write func(media.Sampl
 		headerSize = 12
 	}
 	if version == "RMA6" {
+		headerSize = 16
+	}
+	if version == "RMA7" {
 		headerSize = len(fields)
 	}
 	for {
@@ -241,22 +270,32 @@ func readVideoFrames(input io.Reader, offered videoModes, write func(media.Sampl
 			duration = time.Second / time.Duration(qualityFPS[applied])
 		}
 		sample := media.Sample{Duration: duration}
+		var picture videoFrameInfo
 		if headerSize >= 12 {
 			gap := binary.LittleEndian.Uint32(fields[8:12])
 			if gap > 10_000_000 {
 				return errors.New("invalid encoder idle gap")
 			}
-			if gap > 0 {
-				sample.Metadata = videoFrameGap(time.Duration(gap) * time.Microsecond)
-			}
+			picture.gap = time.Duration(gap) * time.Microsecond
 		}
 		appliedRate := -1
-		if version == "RMA6" {
+		if headerSize >= 16 {
 			rate := binary.LittleEndian.Uint32(fields[12:16])
 			if !modes.supports(rate) {
 				return errors.New("invalid encoder bitrate tier")
 			}
 			appliedRate = int(rate)
+		}
+		if version == "RMA7" {
+			picture.resolution = binary.LittleEndian.Uint32(fields[16:20])
+			picture.width = binary.LittleEndian.Uint32(fields[20:24])
+			picture.height = binary.LittleEndian.Uint32(fields[24:28])
+			if !picture.matches(width, height) {
+				return errors.New("invalid encoder resolution")
+			}
+		}
+		if picture.gap != 0 || version == "RMA7" {
+			sample.Metadata = picture
 		}
 		sample.Data = make([]byte, size)
 		if _, err := io.ReadFull(input, sample.Data); err != nil {
@@ -266,4 +305,17 @@ func readVideoFrames(input io.Reader, offered videoModes, write func(media.Sampl
 			return err
 		}
 	}
+}
+
+func (frame videoFrameInfo) matches(width, height uint32) bool {
+	if frame.resolution > 2 || frame.width < 2 || frame.height < 2 {
+		return false
+	}
+	switch frame.resolution {
+	case 0:
+		width, height = (width/2)&^1, (height/2)&^1
+	case 1:
+		width, height = (width*2/3)&^1, (height*2/3)&^1
+	}
+	return frame.width == width && frame.height == height
 }

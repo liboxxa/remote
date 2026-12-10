@@ -95,12 +95,13 @@ func TestFramedVideo(t *testing.T) {
 }
 
 func TestPairedPeersTransmitH264(t *testing.T) {
-	t.Run("view only", func(t *testing.T) { testPairedPeers(t, false, false) })
-	t.Run("separate input grant", func(t *testing.T) { testPairedPeers(t, true, false) })
-	t.Run("input recovery", func(t *testing.T) { testPairedPeers(t, true, true) })
+	t.Run("view only", func(t *testing.T) { testPairedPeers(t, false, false, false) })
+	t.Run("separate input grant", func(t *testing.T) { testPairedPeers(t, true, false, false) })
+	t.Run("input recovery", func(t *testing.T) { testPairedPeers(t, true, true, false) })
+	t.Run("resolution boundary", func(t *testing.T) { testPairedPeers(t, true, false, true) })
 }
 
-func testPairedPeers(t *testing.T, control, recoverControl bool) {
+func testPairedPeers(t *testing.T, control, recoverControl, resize bool) {
 	device := &testInput{keyDown: make(chan struct{}, 1)}
 	var factory inputFactory
 	if control {
@@ -148,6 +149,26 @@ func testPairedPeers(t *testing.T, control, recoverControl bool) {
 		}
 	}
 	sources := sessionSources{video: relay, clipboard: clipboardSource}
+	var smaller atomic.Bool
+	if resize {
+		sources.displays = func(context.Context) []captureDisplay {
+			return []captureDisplay{{name: "DISPLAY1", bounds: screenRect{0, 0, 1920, 1080}, primary: true}}
+		}
+		sources.displayEncoder = func(string) videoEncoder {
+			return func(_ videoModes, _ *videoQuality, _ func(string) bool) mediaSource {
+				return func(ctx context.Context, send func(media.Sample) error) error {
+					return relay(ctx, func(sample media.Sample) error {
+						picture := videoFrameInfo{resolution: 2, width: 1920, height: 1080}
+						if smaller.Load() {
+							picture = videoFrameInfo{resolution: 0, width: 960, height: 540}
+						}
+						sample.Metadata = picture
+						return send(sample)
+					})
+				}
+			}
+		}
+	}
 	keyframes := make(chan struct{}, 1)
 	if !control {
 		sources.encoder = func(_ videoModes, video *videoQuality, _ func(string) bool) mediaSource {
@@ -211,6 +232,21 @@ func testPairedPeers(t *testing.T, control, recoverControl bool) {
 	var fallback atomic.Bool
 	established := make(chan struct{}, 1)
 	fallbackReceived := make(chan struct{}, 1)
+	displayEvents := make(chan string, 8)
+	if resize {
+		channel.OnOpen(func() {
+			_ = channel.SendText(recoveryHello)
+			_ = channel.SendText("display/1")
+		})
+		channel.OnMessage(func(message webrtc.DataChannelMessage) {
+			value := string(message.Data)
+			if message.IsString && strings.HasPrefix(value, "probe/") {
+				_ = channel.SendText(value)
+			} else if message.IsString && strings.HasPrefix(value, "display/") {
+				displayEvents <- value
+			}
+		})
+	}
 	if recoverControl {
 		ordered, retries := false, uint16(0)
 		pulse, err := controller.CreateDataChannel(healthChannel, &webrtc.DataChannelInit{
@@ -347,6 +383,53 @@ func testPairedPeers(t *testing.T, control, recoverControl bool) {
 		case <-ctx.Done():
 			t.Fatal("authorized key was not delivered")
 		}
+		if resize {
+			nextDisplay := func(prefix string) string {
+				t.Helper()
+				select {
+				case message := <-displayEvents:
+					if !strings.HasPrefix(message, prefix) {
+						t.Fatalf("got %q, wanted prefix %q", message, prefix)
+					}
+					return strings.TrimPrefix(message, prefix)
+				case <-ctx.Done():
+					t.Fatalf("display event %q was not sent", prefix)
+					return ""
+				}
+			}
+			nextDisplay("display/list/DISPLAY1/")
+			smaller.Store(true)
+			nextDisplay("display/resize")
+			marker := nextDisplay("display/frame/")
+			if mode := nextControlMessage(); mode != "paused" {
+				t.Fatalf("resolution switch did not pause input: %q", mode)
+			}
+			if err := input.Send([]byte{inputKey, 'B', 1}); err != nil {
+				t.Fatal(err)
+			}
+			if err := channel.SendText("display/seen/" + marker); err != nil {
+				t.Fatal(err)
+			}
+			nextDisplay("display/list/DISPLAY1/")
+			barrier := nextControlMessage()
+			if !strings.HasPrefix(barrier, "sync/") {
+				t.Fatalf("resolution switch did not require a new input epoch: %q", barrier)
+			}
+			if err := input.SendText(barrier); err != nil {
+				t.Fatal(err)
+			}
+			if mode := nextControlMessage(); mode != "enabled" {
+				t.Fatalf("input stayed disabled after the new frame was presented: %q", mode)
+			}
+			if err := input.Send([]byte{inputKey, 'C', 1}); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-device.keyDown:
+			case <-ctx.Done():
+				t.Fatal("input was not delivered after resizing")
+			}
+		}
 		if recoverControl {
 			epoch := exchangeClipboard(t, ctx, clipboard, clipboardEvents, clip, frames, "")
 			select {
@@ -422,7 +505,7 @@ func testPairedPeers(t *testing.T, control, recoverControl bool) {
 	}
 	if control {
 		want := "key 65 true,key 65 false,close"
-		if recoverControl {
+		if recoverControl || resize {
 			want = "key 65 true,key 65 false,key 67 true,key 67 false,close"
 		}
 		if got := strings.Join(device.seen, ","); got != want {

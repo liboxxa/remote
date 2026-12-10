@@ -10,7 +10,7 @@ Android 校验会话证书指纹、有时效的证书及 IP 主机名，经 TLS 
 
 ## Windows 编码进程管道
 
-标准输出以四字节 ASCII `RMA1` 至 `RMA6` 开头，随后为两个 32 位无符号小端尺寸。宽高为偶数，保留原始比例。普通管道上限为 1280×720。每个访问单元包含 32 位无符号小端码流长度、在 `RMA2` 及更新版本中出现的 32 位无符号小端生效帧率档位，以及至多 1 MiB 的 Annex B H.264 字节。主机写入 ASCII `0`、`1`、`2` 请求 15、24、30 FPS。`RMA1` 保留 30 FPS 样本节拍。编码进程约每两秒插入带 SPS/PPS 的 IDR，换档也请求 IDR。管道仅存在于 Windows 进程之间。
+标准输出以四字节 ASCII `RMA1` 至 `RMA7` 开头，随后为两个 32 位无符号小端尺寸。宽高为偶数，保留原始比例。普通管道上限为 1280×720。每个访问单元包含 32 位无符号小端码流长度、在 `RMA2` 及更新版本中出现的 32 位无符号小端生效帧率档位，以及至多 1 MiB 的 Annex B H.264 字节。主机写入 ASCII `0`、`1`、`2` 请求 15、24、30 FPS。`RMA1` 保留 30 FPS 样本节拍。编码进程约每两秒插入带 SPS/PPS 的 IDR，换档也请求 IDR。管道仅存在于 Windows 进程之间。
 
 当控制端的 H.264 视频 offer 在 `recvonly` 媒体轨上为 `42e01f` 声明 `max-recv-level=e033`、`level-asymmetry-allowed=1` 和 `packetization-mode=1` 时，主机可用 `ROMATE_VIDEO_HFR=1` 请求高刷新率管道。编码端在自身能力符合条件时回报 `RMA3`，采用 Level 5.1 并允许最高 1920×1080，以及额外命令 `3` 对应 120 FPS。 [RFC 6184](https://www.rfc-editor.org/rfc/rfc6184.html#section-8.2.2)
 
@@ -28,7 +28,11 @@ Windows 从编码进程读到 `RMA2` 及更新版本的帧后，通过可靠有�
 
 `RMA6` 使用 `quality/settings/<画质>/<帧率>` 分别提交码率与帧率设置，主机回报 `quality/settings/<画质>/<帧率>/<生效码率档>/<生效帧率档>/<额外档位>`。两个设置均支持 `a`，只将网络和解码反馈应用于自动项。帧率为自动时允许静止降帧。额外档位字段可以为空。
 
-Android 解码能力符合要求时，offer 用 `a=x-romate-uhd:1` 和 `max-recv-level=e033` 请求 4K。120 FPS 屏幕另用 `a=x-romate-high-refresh:1` 声明。Windows `RMA6` 管道能力位 `8` 代表最高 3840×2160，帧率档限制为 15、24、30 FPS，三个码率档分别为 4、9、18 Mbps。它与 1080p 高刷能力互斥。没有对应屏幕或硬件能力时，仍沿用原来的 720p 或 1080p 协商。 [RFC 6184](https://www.rfc-editor.org/rfc/rfc6184.html#section-8.2.2)
+`a=x-romate-resolution:1` 声明接收端支持动态分辨率与新画面呈现确认。编码器也支持时以 `RMA7` 输出，在 `RMA6` 每帧码率档后依次追加三个 32 位无符号小端字段，分别为分辨率档、宽度和高度。流头保留最高尺寸。`K`、`L`、`M` 分别选择最高尺寸的 1/2、2/3 和原档，宽高向下取偶数。Go 逐帧验证尺寸。接收端用 `quality/resolution/<a|0|1|2>` 选择自动或手动档，主机以 `quality/resolution/<选择>/<生效档>/<宽>/<高>` 回报实际状态，编码器无法调节时回报 `quality/resolution/off`。
+
+切换编码分辨率保留显示器和视频轨。Windows 在发送新尺寸首帧前释放远程输入，发送 `display/resize` 后沿用 `display/frame/<时间戳>` 和 `display/seen/<时间戳>` 完成呈现确认，再建立新的输入序列。旧版接收端沿用固定分辨率。
+
+Android 解码能力符合要求时，offer 用 `a=x-romate-uhd:1` 和 `max-recv-level=e033` 请求 4K。120 FPS 屏幕另用 `a=x-romate-high-refresh:1` 声明。Windows `RMA6` 和 `RMA7` 管道能力位 `8` 代表最高 3840×2160，帧率档限制为 15、24、30 FPS，三个码率档分别为 4、9、18 Mbps。它与 1080p 高刷能力互斥。没有对应屏幕或硬件能力时，仍沿用原来的 720p 或 1080p 协商。 [RFC 6184](https://www.rfc-editor.org/rfc/rfc6184.html#section-8.2.2)
 
 自动模式从清晰档起步。每秒采样一次，Android 以 `quality/net/<丢包千分比>/<RTT毫秒>/<抖动缓冲毫秒>/<NACK每秒>` 报告接收数据。RTT、抖动缓冲和 NACK 无可用数据时填 `-1`。主机最多每 900 ms 处理一次有效反馈，遥测间隔超过 3 秒时重新计数。手动模式优先。
 

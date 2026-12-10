@@ -31,8 +31,8 @@ func newVideoTrack() (*videoTrack, error) {
 func (v *videoTrack) write(sample media.Sample) (uint32, error) {
 	now := time.Now()
 	if !v.lastWrite.IsZero() {
-		if gap, ok := sample.Metadata.(videoFrameGap); ok {
-			v.packetizer.SkipSamples(v.ticks(time.Duration(gap)))
+		if frame, ok := sample.Metadata.(videoFrameInfo); ok && frame.gap > 0 {
+			v.packetizer.SkipSamples(v.ticks(frame.gap))
 		} else if gap := now.Sub(v.lastWrite) - v.lastFrame; gap > 250*time.Millisecond {
 			// Keep the clock advancing while replacing the capture process on display switch.
 			v.packetizer.SkipSamples(v.ticks(gap))

@@ -71,3 +71,36 @@ func TestUHDFrameRequiresNegotiatedUHD(t *testing.T) {
 		t.Fatalf("negotiated UHD frame failed: read %d, %v", count, err)
 	}
 }
+
+func TestResolutionFrameRequiresNegotiatedGeometry(t *testing.T) {
+	const modes = videoIndependent | videoUltraHD | videoResize
+	for _, test := range []struct {
+		offered videoModes
+		size    uint32
+		valid   bool
+	}{
+		{modes, 2560, true},
+		{modes &^ videoResize, 2560, false},
+		{modes &^ videoUltraHD, 2560, false},
+		{modes, 2562, false},
+	} {
+		var stream bytes.Buffer
+		stream.WriteString("RMA7")
+		words := []uint32{3840, 2160, uint32(videoUltraHD), 4, qualityHigh, 0, qualityHigh, 1, test.size, 1440}
+		if err := binary.Write(&stream, binary.LittleEndian, words); err != nil {
+			t.Fatal(err)
+		}
+		stream.Write([]byte{0, 0, 1, 0x65})
+		var received bool
+		err := readVideoFrames(&stream, test.offered, func(sample media.Sample, _, _ int, negotiated videoModes) error {
+			if negotiated != modes || sample.Metadata != (videoFrameInfo{resolution: 1, width: 2560, height: 1440}) {
+				t.Fatalf("unexpected resized video metadata: %v, modes %v", sample.Metadata, negotiated)
+			}
+			received = true
+			return nil
+		})
+		if test.valid != received || test.valid != errors.Is(err, io.EOF) {
+			t.Fatalf("offer = %v, width = %d: frame received = %t, err = %v", test.offered, test.size, received, err)
+		}
+	}
+}

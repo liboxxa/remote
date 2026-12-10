@@ -79,6 +79,7 @@ ComPtr<IDXGIAdapter1> findNvidiaAdapter() {
 struct FrameSize {
     UINT width;
     UINT height;
+    bool operator==(const FrameSize&) const = default;
 };
 
 enum class Mode { patternProbe, desktopProbe, patternStream, desktopStream, idlePatternStream };
@@ -105,6 +106,7 @@ using Clock = std::chrono::steady_clock;
 struct StreamQuality {
     unsigned rate = defaultQuality;
     unsigned fps = defaultQuality;
+    unsigned resolution = 2;
     bool operator==(const StreamQuality&) const = default;
 };
 
@@ -114,7 +116,8 @@ HANDLE qualityPipe() {
     return input != INVALID_HANDLE_VALUE && GetFileType(input) == FILE_TYPE_PIPE ? input : nullptr;
 }
 
-void readCommands(HANDLE input, unsigned modes, bool independent, StreamQuality& requested, bool& forceIdr, bool& automatic) {
+void readCommands(HANDLE input, unsigned modes, bool independent, bool resize, StreamQuality& requested,
+                  bool& forceIdr, bool& automatic) {
     DWORD available = 0;
     if (!input || !PeekNamedPipe(input, nullptr, 0, nullptr, &available, nullptr) || !available) {
         return;
@@ -129,11 +132,13 @@ void readCommands(HANDLE input, unsigned modes, bool independent, StreamQuality&
         for (DWORD index = 0; index < received; ++index) {
             const char command = buffer[index];
             if (command >= '0' && command <= '4' && supported(command - '0')) {
-                requested = StreamQuality{static_cast<unsigned>(command - '0'), static_cast<unsigned>(command - '0')};
+                requested.rate = requested.fps = static_cast<unsigned>(command - '0');
             } else if (independent && command >= 'A' && command <= 'E' && supported(command - 'A')) {
                 requested.rate = static_cast<unsigned>(command - 'A');
             } else if (independent && command >= 'F' && command <= 'J' && supported(command - 'F')) {
                 requested.fps = static_cast<unsigned>(command - 'F');
+            } else if (resize && command >= 'K' && command <= 'M') {
+                requested.resolution = static_cast<unsigned>(command - 'K');
             } else if (command == 'i') {
                 forceIdr = true;
             } else if (command == 's' || command == 'v') {
@@ -152,6 +157,13 @@ FrameSize fitStream(FrameSize size, FrameSize limit) {
             std::max(2u, static_cast<UINT>(size.height * factor) & ~1u)};
 }
 
+FrameSize scaledStream(FrameSize size, unsigned resolution) {
+    if (resolution == 2) return size;
+    const auto width = (resolution == 0 ? size.width / 2 : size.width * 2 / 3) & ~1u;
+    const auto height = (resolution == 0 ? size.height / 2 : size.height * 2 / 3) & ~1u;
+    return {width, height};
+}
+
 void writeWord(std::uint32_t value) {
     const std::array bytes{
         static_cast<unsigned char>(value),
@@ -162,12 +174,13 @@ void writeWord(std::uint32_t value) {
     std::cout.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
 }
 
-void beginStream(FrameSize size, bool adaptive, unsigned modes, bool idlePacing, bool independent) {
+void beginStream(FrameSize size, bool adaptive, unsigned modes, bool idlePacing, bool independent, bool resize) {
     const int output = _fileno(stdout);
     if (_isatty(output) || _setmode(output, _O_BINARY) < 0) {
         throw std::runtime_error("Binary video requires a pipe or redirected output");
     }
-    if (independent) std::cout.write("RMA6", 4);
+    if (resize) std::cout.write("RMA7", 4);
+    else if (independent) std::cout.write("RMA6", 4);
     else if (idlePacing) std::cout.write("RMA5", 4);
     else if (modes & fullHDMode) std::cout.write("RMA4", 4);
     else std::cout.write(modes & highRefreshMode ? "RMA3" : adaptive ? "RMA2" : "RMA1", 4);
@@ -181,7 +194,8 @@ void beginStream(FrameSize size, bool adaptive, unsigned modes, bool idlePacing,
 }
 
 void writeAccessUnit(const NV_ENC_LOCK_BITSTREAM& packet, std::optional<unsigned> quality,
-                     std::optional<std::uint32_t> idleGapMicros, std::optional<unsigned> appliedRate) {
+                     std::optional<std::uint32_t> idleGapMicros, std::optional<unsigned> appliedRate,
+                     std::optional<unsigned> resolution, FrameSize size) {
     if (packet.bitstreamSizeInBytes > 1024 * 1024) {
         throw std::runtime_error("Encoded frame exceeds stream limit");
     }
@@ -194,6 +208,11 @@ void writeAccessUnit(const NV_ENC_LOCK_BITSTREAM& packet, std::optional<unsigned
     }
     if (appliedRate) {
         writeWord(*appliedRate);
+    }
+    if (resolution) {
+        writeWord(*resolution);
+        writeWord(size.width);
+        writeWord(size.height);
     }
     std::cout.write(static_cast<const char*>(packet.bitstreamBufferPtr), packet.bitstreamSizeInBytes);
     std::cout.flush();
@@ -339,15 +358,15 @@ struct NvSession {
     NV_ENC_CONFIG config{};
     NV_ENC_INITIALIZE_PARAMS init{};
     void* encoder = nullptr;
-    NV_ENC_REGISTERED_PTR resource = nullptr;
+    std::array<NV_ENC_REGISTERED_PTR, 3> resources{};
     NV_ENC_OUTPUT_PTR output = nullptr;
 
     ~NvSession() {
         if (output) {
             api.nvEncDestroyBitstreamBuffer(encoder, output);
         }
-        if (resource) {
-            api.nvEncUnregisterResource(encoder, resource);
+        for (auto resource : resources) {
+            if (resource) api.nvEncUnregisterResource(encoder, resource);
         }
         if (encoder) {
             api.nvEncDestroyEncoder(encoder);
@@ -369,21 +388,26 @@ Quality streamQuality(unsigned modes, unsigned rate, unsigned fps) {
     return {bitrate, qualities[fps].fps};
 }
 
-bool reconfigure(NvSession& session, Quality quality) {
+bool reconfigure(NvSession& session, Quality quality, FrameSize size) {
     auto config = session.config;
     applyRate(config, quality);
     NV_ENC_RECONFIGURE_PARAMS params{};
     params.version = NV_ENC_RECONFIGURE_PARAMS_VER;
     params.reInitEncodeParams = session.init;
+    params.reInitEncodeParams.encodeWidth = params.reInitEncodeParams.darWidth = size.width;
+    params.reInitEncodeParams.encodeHeight = params.reInitEncodeParams.darHeight = size.height;
     params.reInitEncodeParams.frameRateNum = quality.fps;
     params.reInitEncodeParams.encodeConfig = &config;
     params.forceIDR = 1;
+    params.resetEncoder = session.init.encodeWidth != size.width || session.init.encodeHeight != size.height;
     const auto status = session.api.nvEncReconfigureEncoder(session.encoder, &params);
     if (status != NV_ENC_SUCCESS) {
         std::cerr << "NVENC kept previous video quality, NVENCSTATUS=" << status << '\n';
         return false;
     }
     session.config = config;
+    session.init.encodeWidth = session.init.darWidth = size.width;
+    session.init.encodeHeight = session.init.darHeight = size.height;
     session.init.frameRateNum = quality.fps;
     return true;
 }
@@ -417,24 +441,25 @@ void openSession(NvSession& session, HMODULE library, ID3D11Device* device) {
     checkNv(session.api.nvEncOpenEncodeSessionEx(&open, &session.encoder), "open session");
 }
 
-bool supportsFormat(NvSession& session, FrameSize profile, unsigned fps, NV_ENC_LEVEL level) {
-    const auto cap = [&session](NV_ENC_CAPS query) {
-        NV_ENC_CAPS_PARAM params{};
-        params.version = NV_ENC_CAPS_PARAM_VER;
-        params.capsToQuery = query;
-        int value = 0;
-        return session.api.nvEncGetEncodeCaps(session.encoder, NV_ENC_CODEC_H264_GUID, &params, &value)
-            == NV_ENC_SUCCESS ? value : 0;
-    };
-    const auto blocksPerSecond = (profile.width + 15) / 16 * ((profile.height + 15) / 16) * fps;
-    return cap(NV_ENC_CAPS_LEVEL_MAX) >= level &&
-        cap(NV_ENC_CAPS_WIDTH_MAX) >= static_cast<int>(profile.width) &&
-        cap(NV_ENC_CAPS_HEIGHT_MAX) >= static_cast<int>(profile.height) &&
-        cap(NV_ENC_CAPS_MB_PER_SEC_MAX) >= static_cast<int>(blocksPerSecond) &&
-        cap(NV_ENC_CAPS_SUPPORT_DYN_BITRATE_CHANGE) != 0;
+int encoderCap(NvSession& session, NV_ENC_CAPS query) {
+    NV_ENC_CAPS_PARAM params{};
+    params.version = NV_ENC_CAPS_PARAM_VER;
+    params.capsToQuery = query;
+    int value = 0;
+    return session.api.nvEncGetEncodeCaps(session.encoder, NV_ENC_CODEC_H264_GUID, &params, &value)
+        == NV_ENC_SUCCESS ? value : 0;
 }
 
-void initializeEncoder(NvSession& session, FrameSize size, bool streaming, unsigned modes) {
+bool supportsFormat(NvSession& session, FrameSize profile, unsigned fps, NV_ENC_LEVEL level) {
+    const auto blocksPerSecond = (profile.width + 15) / 16 * ((profile.height + 15) / 16) * fps;
+    return encoderCap(session, NV_ENC_CAPS_LEVEL_MAX) >= level &&
+        encoderCap(session, NV_ENC_CAPS_WIDTH_MAX) >= static_cast<int>(profile.width) &&
+        encoderCap(session, NV_ENC_CAPS_HEIGHT_MAX) >= static_cast<int>(profile.height) &&
+        encoderCap(session, NV_ENC_CAPS_MB_PER_SEC_MAX) >= static_cast<int>(blocksPerSecond) &&
+        encoderCap(session, NV_ENC_CAPS_SUPPORT_DYN_BITRATE_CHANGE) != 0;
+}
+
+void initializeEncoder(NvSession& session, FrameSize size, bool streaming, unsigned modes, bool resize) {
     NV_ENC_PRESET_CONFIG preset{};
     preset.version = NV_ENC_PRESET_CONFIG_VER;
     preset.presetCfg.version = NV_ENC_CONFIG_VER;
@@ -470,6 +495,10 @@ void initializeEncoder(NvSession& session, FrameSize size, bool streaming, unsig
     init.encodeHeight = size.height;
     init.darWidth = size.width;
     init.darHeight = size.height;
+    if (resize) {
+        init.maxEncodeWidth = size.width;
+        init.maxEncodeHeight = size.height;
+    }
     init.frameRateNum = qualities[defaultQuality].fps;
     init.frameRateDen = 1;
     init.enablePTD = 1;
@@ -477,7 +506,7 @@ void initializeEncoder(NvSession& session, FrameSize size, bool streaming, unsig
     checkNv(session.api.nvEncInitializeEncoder(session.encoder, &init), "initialize H.264");
 }
 
-void attachTexture(NvSession& session, ID3D11Texture2D* texture, FrameSize size) {
+NV_ENC_REGISTERED_PTR registerTexture(NvSession& session, ID3D11Texture2D* texture, FrameSize size) {
     NV_ENC_REGISTER_RESOURCE registration{};
     registration.version = NV_ENC_REGISTER_RESOURCE_VER;
     registration.resourceType = NV_ENC_INPUT_RESOURCE_TYPE_DIRECTX;
@@ -487,8 +516,10 @@ void attachTexture(NvSession& session, ID3D11Texture2D* texture, FrameSize size)
     registration.bufferFormat = pixelFormat;
     registration.bufferUsage = NV_ENC_INPUT_IMAGE;
     checkNv(session.api.nvEncRegisterResource(session.encoder, &registration), "register D3D11 texture");
-    session.resource = registration.registeredResource;
+    return registration.registeredResource;
+}
 
+void createBitstream(NvSession& session) {
     NV_ENC_CREATE_BITSTREAM_BUFFER stream{};
     stream.version = NV_ENC_CREATE_BITSTREAM_BUFFER_VER;
     checkNv(session.api.nvEncCreateBitstreamBuffer(session.encoder, &stream), "create bitstream");
@@ -500,12 +531,19 @@ struct PacketResult {
     bool idr;
 };
 
-PacketResult encode(NvSession& session, unsigned frame, FrameSize size, bool streaming,
+struct EncodeSurface {
+    FrameSize size{};
+    ComPtr<ID3D11Texture2D> texture;
+    std::optional<DesktopScaler> scaler;
+    ComPtr<ID3D11RenderTargetView> view;
+};
+
+PacketResult encode(NvSession& session, unsigned frame, FrameSize size, unsigned surface, bool streaming,
                     std::optional<unsigned> quality, bool forceIdr, std::optional<std::uint32_t> idleGapMicros,
-                    std::optional<unsigned> appliedRate) {
+                    std::optional<unsigned> appliedRate, std::optional<unsigned> resolution) {
     NV_ENC_MAP_INPUT_RESOURCE mapped{};
     mapped.version = NV_ENC_MAP_INPUT_RESOURCE_VER;
-    mapped.registeredResource = session.resource;
+    mapped.registeredResource = session.resources[surface];
     checkNv(session.api.nvEncMapInputResource(session.encoder, &mapped), "map GPU input");
     const Map map{session, mapped.mappedResource};
 
@@ -533,7 +571,7 @@ PacketResult encode(NvSession& session, unsigned frame, FrameSize size, bool str
         throw std::runtime_error("NVENC returned an empty packet or unexpected timestamp");
     }
     if (streaming) {
-        writeAccessUnit(bitstream, quality, idleGapMicros, appliedRate);
+        writeAccessUnit(bitstream, quality, idleGapMicros, appliedRate, resolution, size);
     }
     return {bitstream.bitstreamSizeInBytes, bitstream.pictureType == NV_ENC_PIC_TYPE_IDR};
 }
@@ -567,10 +605,14 @@ void runProbe(Mode mode, std::string_view displayName) {
     const bool idlePacing = (desktop || idlePattern) && requestedMode(L"ROMATE_VIDEO_IDLE");
     const bool independent = requestedMode(L"ROMATE_VIDEO_SETTINGS");
     const bool ultraHDRequested = independent && requestedMode(L"ROMATE_VIDEO_UHD");
+    const bool resizeRequested = independent && streaming && requestedMode(L"ROMATE_VIDEO_RESOLUTION");
+    ComPtr<ID3D11Texture2D> desktopCopy;
+    std::array<EncodeSurface, 3> surfaces;
     NvSession session;
     openSession(session, library.get(), device.Get());
     FrameSize desktopSize = ultraHDRequested ? ultraHDSize :
-        highRefreshRequested || fullHDRequested ? fullHDSize : FrameSize{320, 180};
+        highRefreshRequested || fullHDRequested ? fullHDSize :
+        resizeRequested ? FrameSize{1280, 720} : FrameSize{320, 180};
     auto captureSize = desktopSize;
     unsigned rotation = 0;
     if (desktop) {
@@ -600,6 +642,10 @@ void runProbe(Mode mode, std::string_view displayName) {
     }
     const FrameSize limit = modes & ultraHDMode ? ultraHDSize : modes ? fullHDSize : FrameSize{1280, 720};
     const FrameSize size = streaming ? fitStream(desktopSize, limit) : desktopSize;
+    const auto smallest = scaledStream(size, 0);
+    const bool resize = resizeRequested && encoderCap(session, NV_ENC_CAPS_SUPPORT_DYN_RES_CHANGE) != 0 &&
+        smallest.width >= static_cast<UINT>(std::max(2, encoderCap(session, NV_ENC_CAPS_WIDTH_MIN))) &&
+        smallest.height >= static_cast<UINT>(std::max(2, encoderCap(session, NV_ENC_CAPS_HEIGHT_MIN)));
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width = size.width;
     desc.Height = size.height;
@@ -609,26 +655,29 @@ void runProbe(Mode mode, std::string_view displayName) {
     desc.SampleDesc.Count = 1;
     desc.Usage = D3D11_USAGE_DEFAULT;
     desc.BindFlags = D3D11_BIND_RENDER_TARGET;
-    ComPtr<ID3D11Texture2D> texture;
-    checkWin(device->CreateTexture2D(&desc, nullptr, &texture), "create GPU texture");
-
-    ComPtr<ID3D11Texture2D> desktopCopy = texture;
-    std::optional<DesktopScaler> scaler;
-    if (desktop && (rotation || size.width != desktopSize.width || size.height != desktopSize.height)) {
+    if (desktop && (rotation || size != desktopSize || resize)) {
         desc.Width = captureSize.width;
         desc.Height = captureSize.height;
         desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        checkWin(device->CreateTexture2D(&desc, nullptr, desktopCopy.ReleaseAndGetAddressOf()),
-                 "create full-size GPU texture");
-        scaler.emplace(device.Get(), desktopCopy.Get(), texture.Get(), rotation);
+        checkWin(device->CreateTexture2D(&desc, nullptr, &desktopCopy), "create full-size GPU texture");
     }
-    ComPtr<ID3D11RenderTargetView> view;
-    if (!desktop) {
-        checkWin(device->CreateRenderTargetView(texture.Get(), nullptr, &view), "create render target");
+    initializeEncoder(session, size, streaming, modes, resize);
+    createBitstream(session);
+    for (unsigned tier = resize ? 0 : 2; tier <= 2; ++tier) {
+        auto& target = surfaces[tier];
+        target.size = scaledStream(size, tier);
+        desc.Width = target.size.width;
+        desc.Height = target.size.height;
+        desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+        checkWin(device->CreateTexture2D(&desc, nullptr, &target.texture), "create encode texture");
+        if (desktopCopy) {
+            target.scaler.emplace(device.Get(), desktopCopy.Get(), target.texture.Get(), rotation);
+        } else if (!desktop) {
+            checkWin(device->CreateRenderTargetView(target.texture.Get(), nullptr, &target.view), "create pattern target");
+        }
+        session.resources[tier] = registerTexture(session, target.texture.Get(), target.size);
     }
-
-    initializeEncoder(session, size, streaming, modes);
-    attachTexture(session, texture.Get(), size);
+    if (desktop && !desktopCopy) desktopCopy = surfaces[2].texture;
 
     std::uint64_t bytes = 0;
     unsigned idrFrames = 0;
@@ -636,7 +685,7 @@ void runProbe(Mode mode, std::string_view displayName) {
     const auto start = Clock::now();
     const auto deadline = start + std::chrono::seconds(5);
     if (streaming) {
-        beginStream(size, commands != nullptr, modes, idlePacing, independent);
+        beginStream(size, commands != nullptr, modes, idlePacing, independent, resize);
     }
     const auto timer = std::unique_ptr<std::remove_pointer_t<HANDLE>, decltype(&CloseHandle)>(
         modes ? CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
@@ -654,17 +703,21 @@ void runProbe(Mode mode, std::string_view displayName) {
     auto applied = requested;
     bool forceIdr = streaming;
     while (streaming || (frames < frameCount && (!desktop || Clock::now() < deadline))) {
+        bool resized = false;
         if (streaming) {
             waitUntil(nextFrame, timer.get());
-            readCommands(commands, modes, independent, requested, forceIdr, automatic);
+            readCommands(commands, modes, independent, resize, requested, forceIdr, automatic);
             if (requested != attempted) {
                 attempted = requested;
-                if (requested != applied && reconfigure(session, streamQuality(modes, requested.rate, requested.fps))) {
+                const Quality quality = streamQuality(modes, requested.rate, requested.fps);
+                if (requested != applied && reconfigure(session, quality, surfaces[requested.resolution].size)) {
+                    resized = requested.resolution != applied.resolution;
                     applied = requested;
                     forceIdr = true;
                 }
             }
         }
+        auto& surface = surfaces[applied.resolution];
         const auto frameInterval = std::chrono::nanoseconds(1'000'000'000 / qualities[applied.fps].fps);
         if (streaming) {
             nextFrame = std::max(nextFrame + frameInterval, Clock::now());
@@ -673,8 +726,8 @@ void runProbe(Mode mode, std::string_view displayName) {
         if (desktop) {
             updated = copyDesktopFrame(duplication.Get(), context.Get(), desktopCopy.Get(),
                                        captureSize, streaming ? 0 : 100);
-            if (updated && scaler) {
-                scaler->draw(context.Get());
+            if ((updated || (resized && haveDesktop)) && surface.scaler) {
+                surface.scaler->draw(context.Get());
             }
             haveDesktop |= updated;
             if (!updated && (!streaming || !haveDesktop)) {
@@ -687,9 +740,9 @@ void runProbe(Mode mode, std::string_view displayName) {
             // D3D11 直接生成有变化的测试纹理。
             const auto elapsed = Clock::now() - start;
             updated = !idlePattern || elapsed < std::chrono::milliseconds(750) || elapsed >= std::chrono::seconds(5);
-            if (updated) {
+            if (updated || resized) {
                 const std::array<float, 4> rgba{static_cast<float>(frames % 30) / 30.0f, 0.25f, 0.65f, 1.0f};
-                context->ClearRenderTargetView(view.Get(), rgba.data());
+                context->ClearRenderTargetView(surface.view.Get(), rgba.data());
             }
         }
         const auto now = Clock::now();
@@ -712,9 +765,10 @@ void runProbe(Mode mode, std::string_view displayName) {
         lastEncoded = now;
         lastInterval = frameInterval;
         context->Flush();
-        const auto packet = encode(session, frames, size, streaming,
+        const auto packet = encode(session, frames, surface.size, applied.resolution, streaming,
                                    commands ? std::optional{applied.fps} : std::nullopt, forceIdr, idleGapMicros,
-                                   independent ? std::optional{applied.rate} : std::nullopt);
+                                   independent ? std::optional{applied.rate} : std::nullopt,
+                                   resize ? std::optional{applied.resolution} : std::nullopt);
         if (packet.idr) {
             nextIdr = Clock::now() + std::chrono::seconds(2);
         }

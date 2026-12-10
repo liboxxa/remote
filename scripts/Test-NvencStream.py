@@ -264,6 +264,49 @@ def verify_uhd(encoder):
             child.terminate()
 
 
+def verify_resolution_switch(encoder):
+    environment = {**os.environ, "ROMATE_VIDEO_SETTINGS": "1", "ROMATE_VIDEO_RESOLUTION": "1",
+                   "ROMATE_VIDEO_UHD": "1"}
+    with subprocess.Popen([str(encoder), "--stream-test-pattern"], env=environment,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+        watchdog = threading.Timer(15, child.terminate)
+        watchdog.start()
+        try:
+            sizes = [(1920, 1080), (2560, 1440), (3840, 2160)]
+            if child.stdout.read(16) != struct.pack("<4sIII", b"RMA7", *sizes[2], 8):
+                raise RuntimeError("The encoder did not advertise live 4K resolution switching")
+
+            def await_tier(wanted, expected_rate):
+                for _ in range(15):
+                    length, fps, _, rate, tier, width, height = struct.unpack("<7I", child.stdout.read(28))
+                    if not 0 < length <= 1024 * 1024 or fps != 2:
+                        raise RuntimeError("The resolution switch produced invalid frame metadata")
+                    frame = child.stdout.read(length)
+                    if (tier, rate) != (wanted, expected_rate):
+                        continue
+                    if (width, height) != sizes[tier] or baseline_h264_size(frame) != sizes[tier]:
+                        raise RuntimeError("The first frame at the selected resolution has incorrect dimensions")
+                    nals = {nal[0] & 31 for nal in re.split(rb"\x00\x00(?:\x00)?\x01", frame) if nal}
+                    if not {5, 7, 8} <= nals:
+                        raise RuntimeError("The first frame at the selected resolution is missing IDR, SPS or PPS")
+                    return
+                raise RuntimeError(f"The encoder did not reach {sizes[wanted]}")
+
+            await_tier(2, 2)
+            longest = 0
+            for tier in (0, 1, 2):
+                started = time.monotonic()
+                child.stdin.write(bytes((ord('A'), ord('K') + tier)))
+                child.stdin.flush()
+                await_tier(tier, 0)
+                longest = max(longest, time.monotonic() - started)
+            print(f"NVENC switched through 1920x1080, 2560x1440 and 3840x2160 at 30 FPS, "
+                  f"retaining the selected bitrate tier. Slowest first IDR: {longest * 1000:.1f} ms.")
+        finally:
+            watchdog.cancel()
+            child.terminate()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Verify requested H.264 keyframes on Windows NVENC hardware")
     parser.add_argument("--encoder", type=Path, default=Path("out/windows/Release/romate-nvenc-probe.exe"))
@@ -272,6 +315,7 @@ if __name__ == "__main__":
     parser.add_argument("--idle", action="store_true", help="verify static, moving and manual pacing with timestamps")
     parser.add_argument("--independent", action="store_true", help="verify 120 FPS with an independent fixed bitrate")
     parser.add_argument("--uhd", action="store_true", help="verify the actual 4K 30 FPS H.264 picture dimensions")
+    parser.add_argument("--resolution", action="store_true", help="verify live H.264 resolution changes and keyframes")
     args = parser.parse_args()
     encoder = args.encoder.resolve(strict=True)
     verify(encoder)
@@ -285,3 +329,5 @@ if __name__ == "__main__":
         verify_full_resolution(encoder, high_refresh=True, independent=True)
     if args.uhd:
         verify_uhd(encoder)
+    if args.resolution:
+        verify_resolution_switch(encoder)

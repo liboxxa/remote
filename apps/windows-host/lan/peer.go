@@ -29,6 +29,7 @@ func receiverVideoModes(offer string) videoModes {
 	tuning, _ := description.Attribute("x-romate-video-settings")
 	ultraHD, _ := description.Attribute("x-romate-uhd")
 	fastDisplay, _ := description.Attribute("x-romate-high-refresh")
+	resolution, _ := description.Attribute("x-romate-resolution")
 	var modes videoModes
 	for _, track := range description.MediaDescriptions {
 		if track.MediaName.Media != "video" || track.MediaName.Port.Value == 0 {
@@ -64,6 +65,9 @@ func receiverVideoModes(offer string) videoModes {
 					modes |= videoIndependent
 					if ultraHD == "1" && level51 {
 						modes |= videoUltraHD
+					}
+					if resolution == "1" {
+						modes |= videoResize
 					}
 				}
 			}

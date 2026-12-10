@@ -85,6 +85,7 @@ public class ControllerActivity extends Activity {
     private Button audioButton;
     private Button qualityButton;
     private Button fpsButton;
+    private Button resolutionButton;
     private Button displayButton;
     private Button controlModeButton;
     private Button exitFullscreen;
@@ -99,12 +100,16 @@ public class ControllerActivity extends Activity {
     private static final String[] QUALITY_LABELS = {"自动", "流畅", "均衡", "清晰", "高帧率（120 FPS）", "60 FPS"};
     private static final String[] RATE_LABELS = {"自动", "流畅", "均衡", "清晰", "超清", "高清"};
     private static final String[] FPS_LABELS = {"自动", "15 FPS", "24 FPS", "30 FPS", "120 FPS", "60 FPS"};
+    private static final String RESOLUTION_MODES = "a012";
+    private static final String[] RESOLUTION_LABELS = {"自动", "50%（省流）", "67%（均衡）", "最高"};
     private char qualityMode = 'a';
     private char fpsMode = 'a';
     private boolean independentSettings;
     private String qualityOptions = "a012";
     private int appliedQuality = -1;
     private int appliedFps = -1;
+    private String resolutionMode = "";
+    private String resolutionSize = "";
     private float highRefreshRate;
     private Button clipboardButton;
     private FileTransfer files;
@@ -193,6 +198,10 @@ public class ControllerActivity extends Activity {
         fpsButton.setOnClickListener(view -> showFps());
         fpsButton.setVisibility(View.GONE);
         addSessionAction(toolbar, fpsButton, appearance);
+        resolutionButton = appearance.button("分辨率", false, false);
+        resolutionButton.setOnClickListener(view -> showResolution());
+        resolutionButton.setVisibility(View.GONE);
+        addSessionAction(toolbar, resolutionButton, appearance);
         controlModeButton = appearance.button("触屏", false, false);
         controlModeButton.setContentDescription("控制模式 · 触屏");
         controlModeButton.setOnClickListener(view -> showControlMode());
@@ -567,6 +576,8 @@ public class ControllerActivity extends Activity {
         setPreferredRefreshRate(0);
         qualityButton.setVisibility(View.GONE);
         fpsButton.setVisibility(View.GONE);
+        resolutionButton.setVisibility(View.GONE);
+        resolutionMode = resolutionSize = "";
         displayButton.setVisibility(View.GONE);
         displayNames = new String[0];
         displayLabels = new String[0];
@@ -611,6 +622,19 @@ public class ControllerActivity extends Activity {
     private void showFps() {
         if (!independentSettings || appliedFps < 0 || recovering) return;
         showVideoSetting("帧率", "fps", FPS_LABELS, fpsMode, appliedFps);
+    }
+
+    private void showResolution() {
+        if (resolutionMode.isEmpty() || recovering) return;
+        int id = generation;
+        new AlertDialog.Builder(this).setTitle("当前分辨率 · " + resolutionSize)
+                .setSingleChoiceItems(RESOLUTION_LABELS, RESOLUTION_MODES.indexOf(resolutionMode), (dialog, option) -> {
+                    dialog.dismiss();
+                    if (id == generation && current != null) {
+                        receiver.evaluateJavascript("window.setReceiverResolution(" + id + ",'"
+                                + RESOLUTION_MODES.charAt(option) + "')", null);
+                    }
+                }).setNegativeButton("关闭", null).show();
     }
 
     private void showVideoSetting(String title, String setting, String[] names, char selected, int applied) {
@@ -1079,6 +1103,21 @@ public class ControllerActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void updateResolution(int id, String choice, int width, int height) {
+            if (choice == null || (!choice.isEmpty() &&
+                    (choice.length() != 1 || !RESOLUTION_MODES.contains(choice) ||
+                    width < 2 || width > 3840 || height < 2 || height > 2160))) return;
+            runOnUiThread(() -> {
+                if (id != generation || current == null) return;
+                resolutionMode = choice;
+                resolutionSize = choice.isEmpty() ? "" : width + " × " + height;
+                resolutionButton.setContentDescription(choice.isEmpty() ? "分辨率" : "分辨率 · " + resolutionSize);
+                resolutionButton.setEnabled(!recovering);
+                resolutionButton.setVisibility(choice.isEmpty() ? View.GONE : View.VISIBLE);
+            });
+        }
+
+        @JavascriptInterface
         public void updateDisplays(int id, String active, String catalog) {
             if (active == null || catalog == null || catalog.length() > 600) return;
             String[] rows = catalog.split("/");
@@ -1110,13 +1149,17 @@ public class ControllerActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void switchingDisplay(int id, boolean captureRecovery) {
+        public void switchingDisplay(int id, String reason) {
             runOnUiThread(() -> {
                 if (id != generation || current == null) return;
                 displayWaiting = true;
                 displayButton.setEnabled(false);
                 if (desktopShown) updateInputTools();
-                connectionStatus(captureRecovery ? "正在恢复画面…" : "正在切换显示器…");
+                connectionStatus(switch (reason) {
+                    case "recover" -> "正在恢复画面…";
+                    case "resize" -> "正在调整分辨率…";
+                    default -> "正在切换显示器…";
+                });
             });
         }
 
@@ -1145,6 +1188,7 @@ public class ControllerActivity extends Activity {
                     }
                     qualityButton.setEnabled(true);
                     fpsButton.setEnabled(true);
+                    resolutionButton.setEnabled(true);
                     displayButton.setEnabled(!displayWaiting);
                     if ((independentSettings ? appliedFps : appliedQuality) == 3) setPreferredRefreshRate(highRefreshRate);
                     if (desktopShown) updateInputTools();
@@ -1153,6 +1197,7 @@ public class ControllerActivity extends Activity {
                     recovering = true;
                     qualityButton.setEnabled(false);
                     fpsButton.setEnabled(false);
+                    resolutionButton.setEnabled(false);
                     displayButton.setEnabled(false);
                     setPreferredRefreshRate(0);
                     setClipboardEpoch("");

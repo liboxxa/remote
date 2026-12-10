@@ -135,15 +135,10 @@ func (s *sessionRecovery) displayMessage(channel *webrtc.DataChannel, command st
 		if display.name != name || i == d.active {
 			continue
 		}
-		if !d.send("display/wait") || s.input.suspend() != nil {
-			s.stop()
+		if !s.pauseDisplay("display/wait", now) {
 			return
 		}
-		s.pendingSync = ""
-		if s.controls != nil {
-			s.send(s.controls, "paused")
-		}
-		d.ready, d.pending, d.started = false, i, now
+		d.pending = i
 		d.stopCapture()
 		return
 	}
@@ -172,12 +167,25 @@ func (s *sessionRecovery) playDisplays(ctx context.Context, makeSource func(stri
 			}
 		}
 		first := true
+		var lastFrame videoFrameInfo
 		err := makeSource(display.name)(capture, func(sample media.Sample) error {
+			frame, hasSize := sample.Metadata.(videoFrameInfo)
+			resized := hasSize && frame.width != 0 && lastFrame.width != 0 &&
+				(frame.width != lastFrame.width || frame.height != lastFrame.height)
+			lastFrame = frame
+			if resized {
+				s.mu.Lock()
+				needsAcknowledgement := d.client != nil || s.controls != nil
+				if d.pending >= 0 || (needsAcknowledgement && !s.pauseDisplay("display/resize", time.Now())) {
+					s.mu.Unlock()
+					return context.Canceled
+				}
+				s.mu.Unlock()
+			}
 			stamp, err := write(sample)
-			if err != nil || !first {
+			if err != nil || (!first && !resized) {
 				return err
 			}
-			first = false
 			s.mu.Lock()
 			if d.started.IsZero() {
 				d.ready = true
@@ -194,7 +202,10 @@ func (s *sessionRecovery) playDisplays(ctx context.Context, makeSource func(stri
 				}
 			}
 			s.mu.Unlock()
-			firstFrame()
+			if first {
+				first = false
+				firstFrame()
+			}
 			return nil
 		})
 		stop()
@@ -217,6 +228,23 @@ func (s *sessionRecovery) playDisplays(ctx context.Context, makeSource func(stri
 		}
 	}
 	return ctx.Err()
+}
+
+// The session lock serializes a new frame boundary with input synchronization.
+func (s *sessionRecovery) pauseDisplay(message string, now time.Time) bool {
+	d := s.display
+	if s.input.suspend() != nil || !d.send(message) {
+		s.stop()
+		return false
+	}
+	if s.controls != nil {
+		s.send(s.controls, "paused")
+	}
+	s.pendingSync, d.marker, d.ready = "", "", false
+	if d.started.IsZero() {
+		d.started = now
+	}
+	return true
 }
 
 func (s *sessionRecovery) reopenCapture() bool {

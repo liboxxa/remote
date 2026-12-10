@@ -25,6 +25,7 @@ const (
 	videoHighRefresh
 	videoIndependent
 	videoUltraHD
+	videoResize
 )
 
 func (m videoModes) supports(tier uint32) bool {
@@ -45,6 +46,7 @@ type videoQuality struct {
 	mode         string
 	rateChoice   byte
 	fpsChoice    byte
+	resolution   byte
 	target       int
 	revision     uint64
 	lastFeedback time.Time
@@ -54,13 +56,19 @@ type videoQuality struct {
 }
 
 func newVideoQuality() *videoQuality {
-	return &videoQuality{mode: qualityAuto, rateChoice: 'a', fpsChoice: 'a', target: qualityHigh}
+	return &videoQuality{mode: qualityAuto, rateChoice: 'a', fpsChoice: 'a', resolution: 'a', target: qualityHigh}
 }
 
 func (q *videoQuality) command(command string, now time.Time) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if !q.available {
+		return
+	}
+	if choice, ok := strings.CutPrefix(command, "resolution/"); ok {
+		if q.modes&videoResize != 0 && len(choice) == 1 && strings.Contains("a012", choice) {
+			q.resolution = choice[0]
+		}
 		return
 	}
 	if choices, ok := strings.CutPrefix(command, "settings/"); ok {
@@ -97,7 +105,9 @@ func (q *videoQuality) command(command string, now time.Time) {
 		q.revision++
 		return
 	}
-	if q.mode != qualityAuto || (q.rateChoice != 'a' && q.fpsChoice != 'a') || now.Sub(q.lastFeedback) < qualityCadence {
+	automaticResolution := q.modes&videoResize != 0 && q.resolution == 'a'
+	if q.mode != qualityAuto || (q.rateChoice != 'a' && q.fpsChoice != 'a' && !automaticResolution) ||
+		now.Sub(q.lastFeedback) < qualityCadence {
 		return
 	}
 	fields, ok := strings.CutPrefix(command, "net/")
@@ -211,6 +221,17 @@ func (q *videoQuality) settingsFrame(applied, appliedRate int, modes videoModes)
 		status += "4"
 	}
 	return status, rate, fps, q.revision, q.fpsChoice == 'a'
+}
+
+func (q *videoQuality) resolutionFrame(frame videoFrameInfo) (string, int) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	target := min(q.target, 2)
+	if q.resolution != 'a' {
+		target = int(q.resolution - '0')
+	}
+	return "quality/resolution/" + string(q.resolution) + "/" + strconv.Itoa(int(frame.resolution)) + "/" +
+		strconv.Itoa(int(frame.width)) + "/" + strconv.Itoa(int(frame.height)), target
 }
 
 func (q *videoQuality) requestKeyframe(now time.Time) {

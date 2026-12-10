@@ -380,6 +380,62 @@ def verify_quality(adb, find_node, tap, loss_host=None):
     print("Android returned to full quality in the same session after loss ended.", flush=True)
 
 
+def verify_resolution(adb, find_node, tap, base_size, loss_host):
+    def button(label):
+        return find_node(lambda node: node.get("text") == label and node.get("enabled") == "true")
+
+    def choose(menu, label):
+        tap(button(menu))
+        tap(button(label))
+
+    def wait_size(sizes, timeout=22):
+        def rendered(node):
+            status = VIDEO_STATS.search(node.get("text", ""))
+            return status and (int(status[1]), int(status[2])) in sizes and int(status[3]) > 0
+
+        status = VIDEO_STATS.search(find_node(rendered, timeout)["text"])
+        return int(status[1]), int(status[2]), int(status[3])
+
+    half = tuple(value // 2 & ~1 for value in base_size)
+    balanced = tuple(value * 2 // 3 & ~1 for value in base_size)
+    choose("画质", "清晰")
+    choose("帧率", "30 FPS")
+    choose("分辨率", "最高")
+    previous = wait_size({base_size})[2]
+    for label, expected in (("50%（省流）", half), ("67%（均衡）", balanced), ("最高", base_size)):
+        choose("分辨率", label)
+        width, height, frames = wait_size({expected})
+        if frames <= previous:
+            raise RuntimeError("the resolution switch did not preserve the decoded-frame sequence")
+        previous = frames
+        print(f"Android rendered {width}x{height} in the original WebRTC session.", flush=True)
+    if loss_host is not None:
+        choose("分辨率", "自动")
+        token = "romate-resolution-" + uuid.uuid4().hex
+        rule = ("INPUT", "-s", str(loss_host), "-p", "udp", "-m", "statistic", "--mode", "random",
+                "--probability", "0.08", "-m", "comment", "--comment", token, "-j", "DROP")
+        adb("shell", "su", "0", "iptables", "-I", *rule)
+        try:
+            width, height, frames = wait_size({half, balanced}, 28)
+            rules = adb("shell", "su", "0", "iptables", "-L", "INPUT", "-n", "-v", "-x")
+            dropped = next(int(line.split()[0]) for line in rules.splitlines() if token in line)
+            if dropped <= 0:
+                raise RuntimeError("no UDP packet matched the emulator loss rule")
+            print(f"Automatic resolution dropped to {width}x{height} under configured 8% loss "
+                  f"({dropped} UDP packets dropped).", flush=True)
+        finally:
+            adb("shell", "su", "0", "iptables", "-D", *rule)
+        if wait_size({base_size}, 40)[2] <= frames:
+            raise RuntimeError("recovery did not advance the original video stream")
+        print(f"Automatic resolution recovered to {base_size[0]}x{base_size[1]}.", flush=True)
+    tap(button("画质"))
+    button("当前画质 · 清晰")
+    tap(button("关闭"))
+    tap(button("帧率"))
+    button("当前帧率 · 30 FPS")
+    tap(button("关闭"))
+
+
 def verify_display_switch(find_node, tap):
     def picker():
         return find_node(lambda node: node.get("text") == "显示器" and node.get("enabled") == "true")
@@ -551,6 +607,8 @@ def main():
     parser.add_argument("--quality", action="store_true", help="verify live NVENC quality changes and Android decode pacing")
     parser.add_argument("--full-hd60", action="store_true", help="verify a full HD desktop stream at 60 then 30 FPS")
     parser.add_argument("--uhd", action="store_true", help="verify a 3840x2160 test pattern at the receiver")
+    parser.add_argument("--resolution", action="store_true", help="verify the receiver renders all live resolution tiers")
+    parser.add_argument("--resolution-loss", action="store_true", help="verify adaptive resolution under emulator UDP loss")
     parser.add_argument("--session-ui", action="store_true", help="verify input modes and rotation while full-screen")
     parser.add_argument("--displays", action="store_true", help="verify selecting and rendering two displays within one session")
     parser.add_argument("--quality-loss", action="store_true", help="also verify automatic quality under emulator UDP loss")
@@ -574,6 +632,8 @@ def main():
         parser.error("--desktop-events requires --desktop")
     if args.quality_loss and (not args.quality or not args.listen):
         parser.error("--quality-loss requires --quality with a LAN host")
+    if args.resolution_loss and (not args.resolution or not args.listen):
+        parser.error("--resolution-loss requires --resolution with a LAN host")
     if (args.deny_session or args.stop_on_host) and not args.desktop_events:
         parser.error("the window scenarios require --desktop-events")
     if (args.clipboard or args.withhold_clipboard) and (not args.desktop_events or args.control or args.restart_ports
@@ -590,7 +650,7 @@ def main():
         parser.error("device binding requires --signal and --device-dir")
     if args.loss_seconds is not None and (not args.listen or args.control):
         parser.error("--loss-seconds requires a LAN viewing session")
-    if args.loss_seconds is not None or args.quality_loss:
+    if args.loss_seconds is not None or args.quality_loss or args.resolution_loss:
         try:
             udp_host = ipaddress.IPv4Address(args.listen.rsplit(":", 1)[0])
         except ValueError:
@@ -810,12 +870,17 @@ def main():
                 raise RuntimeError("Android did not negotiate a 4K decode path")
             if args.expect_path:
                 print(f"Android confirmed the {args.expect_path} WebRTC path.", flush=True)
-            if args.quality or args.full_hd60 or args.displays or args.clipboard or args.files or args.audio_capture:
+            drawer_required = (args.resolution or args.quality or args.full_hd60 or args.displays or args.clipboard
+                               or args.files or args.audio_capture)
+            if drawer_required:
                 open_session_drawer(find_node, tap)
             if args.quality:
                 verify_quality(adb, find_node, tap, udp_host if args.quality_loss else None)
             if args.full_hd60:
                 verify_full_hd60(find_node, tap)
+            if args.resolution:
+                verify_resolution(adb, find_node, tap, (int(stats[1]), int(stats[2])),
+                                  udp_host if args.resolution_loss else None)
             if args.session_ui:
                 verify_session_ui(adb, find_node, tap)
             if args.displays:
@@ -842,7 +907,7 @@ def main():
                 if not args.legacy_audio and not args.restart_ports:
                     verify_audio(adb, find_node, tap, host, args.audio_capture, resumed=True)
             if args.control:
-                if args.quality or args.full_hd60 or args.displays or args.clipboard or args.files or args.audio_capture:
+                if drawer_required:
                     tap(find_node(lambda node: node.get("text") == "关闭设置"))
                 verify_control(adb, find_node, tap, host, (int(stats[1]), int(stats[2])))
                 return

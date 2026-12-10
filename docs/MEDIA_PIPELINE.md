@@ -1,11 +1,11 @@
 # 媒体链路
 
-计划从 DXGI 获取 D3D11 桌面纹理，经 GPU 颜色转换到 NV12，交由 Media Foundation H.264 编码，再通过 WebRTC 发送。Android MediaCodec 优先选硬件组件并输出到 Surface。通过时间戳和队列长度定位各阶段延迟。后续评估脏区、GPU 零拷贝、动态分辨率、HEVC 和 AV1。
+正式实时路径从 DXGI 获取 D3D11 桌面纹理，使用 NVENC 编码 H.264 后通过 WebRTC 发送。Android WebView 使用系统解码组件。通过时间戳和队列长度定位各阶段延迟。后续评估脏区、GPU 零拷贝、HEVC 和 AV1。
 
 锁屏、显示模式变化、设备丢失、旋转及 DPI 均进入真实设备测试。 [DXGI](https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/desktop-dup-api) · [MediaCodec](https://developer.android.com/reference/android/media/MediaCodec)
 
 
-Windows 探针已验证 DXGI 桌面纹理通过一次 D3D11 GPU 内复制进入 NVENC H.264。它复用一个输入和一个输出缓冲，用同步方式取回码流。后续产品路径按硬件性能和延迟测量选择颜色转换、缓冲深度和编码策略。 [实测](PERFORMANCE.md)
+Windows 探针已验证 DXGI 桌面纹理通过 D3D11 GPU 内复制进入 NVENC H.264。动态分辨率路径复用三个已注册的输入纹理与一个位流缓冲，用同步方式取回码流。后续产品路径按硬件性能和延迟测量选择颜色转换、缓冲深度和编码策略。 [实测](PERFORMANCE.md)
 
 ## 局域网实时路径
 
@@ -14,6 +14,8 @@ Windows 使用 DXGI 获得选中显示器的纹理。D3D11 在 GPU 上按原始�
 Android 的画质菜单提供自动、流畅、均衡和清晰。三个手动档的编码目标分别为 1.0 Mbps / 15 FPS、2.2 Mbps / 24 FPS 和 4.0 Mbps / 30 FPS。切换时 NVENC 在同一编码会话重设目标，并生成 IDR。主机根据实际生效档更新 RTP 时间戳节拍并回报给 Android。 [NVENC 编程指南](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.0/nvenc-video-encoder-api-prog-guide/) · [画质协议](PROTOCOL.md#会话内画质)
 
 新版两端提供独立的「画质」与「帧率」。画质控制码率，帧率控制编码节拍。手动选择一项时，另一项仍可自动调整。手动帧率支持 15、24、30 FPS，符合条件时可选择 60 或 120 FPS。Android 连接状态显示实际解码速度，设置对话框显示当前生效档位。 [独立设置协议](PROTOCOL.md#会话内画质)
+
+编码器支持动态调整时，侧栏提供独立的「分辨率」。手动档选择协商尺寸的 50%、约 67% 或最高档。自动档用丢包、RTT、抖动缓冲、NACK 和解码丢帧反馈判断压力，连续两次恶化降一档，连续八次良好升一档。Windows 用同一个 NVENC 会话重设尺寸，立即发送带 SPS 和 PPS 的 IDR。远程输入在新画面呈现后重新同步。 [NVENC 重配置](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.0/nvenc-video-encoder-api-prog-guide/index.html#reconfigure-api) · [分辨率协议](PROTOCOL.md#会话内画质)
 
 在具备原生 4K 尺寸的横向 Windows 显示器、GPU 和接收端均支持时，使用 H.264 Level 5.1 输出最高 3840×2160、30 FPS。保持源屏幕比例，尺寸较小的屏幕走原有分辨率路径。 [独立设置协议](PROTOCOL.md#会话内画质) · [Android 编解码能力](https://developer.android.com/reference/android/media/MediaCodecInfo.VideoCapabilities)
 

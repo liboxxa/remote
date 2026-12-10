@@ -81,6 +81,14 @@ window.setReceiverVideoSetting = function (id, setting, value) {
     sendQualityRequest(receiver);
 };
 
+window.setReceiverResolution = function (id, value) {
+    const receiver = session;
+    if (receiver?.id !== id || !receiver.resolutionMode || !/^[a012]$/.test(value) ||
+        (receiver.pendingResolution?.value ?? receiver.resolutionMode) === value) return;
+    receiver.pendingResolution = { value, sentAt: -Infinity };
+    sendQualityRequest(receiver);
+};
+
 window.selectReceiverDisplay = function (id, name) {
     const receiver = session;
     if (receiver?.id === id && receiver.displays.includes(name) &&
@@ -90,10 +98,10 @@ window.selectReceiverDisplay = function (id, name) {
 };
 
 function handleDisplayMessage(receiver, data) {
-    if (data === 'display/wait' || data === 'display/recover') {
+    if (['display/wait', 'display/recover', 'display/resize'].includes(data)) {
         receiver.displayWaiting = true;
         receiver.input.display(false);
-        RomateLink.switchingDisplay(receiver.id, data === 'display/recover');
+        RomateLink.switchingDisplay(receiver.id, data.slice('display/'.length));
         return;
     }
     if (data.startsWith('display/list/')) {
@@ -123,9 +131,15 @@ function handleDisplayMessage(receiver, data) {
 }
 
 function sendQualityRequest(receiver) {
-    const pending = receiver.pendingQuality;
-    if (!pending || receiver.recovering || receiver.peer.connectionState !== 'connected') return;
+    if (receiver.recovering || receiver.peer.connectionState !== 'connected') return;
     const now = performance.now();
+    const resolution = receiver.pendingResolution;
+    if (resolution && !receiver.displayWaiting && now - resolution.sentAt >= 1000 &&
+        sendSession(receiver.control, 'quality/resolution/' + resolution.value)) {
+        resolution.sentAt = now;
+    }
+    const pending = receiver.pendingQuality;
+    if (!pending) return;
     const command = receiver.videoSettings ? 'quality/settings/' + pending.rate + '/' + pending.fps : 'quality/set/' + pending.mode;
     if (now - pending.sentAt >= 1000 && sendSession(receiver.control, command)) {
         pending.sentAt = now;
@@ -311,8 +325,9 @@ async function reportStats(receiver) {
 
 function reportQuality(receiver, inbound, pair, rtt) {
     const automatic = receiver.videoSettings
-        ? receiver.videoSettings.rate === 'a' || receiver.videoSettings.fps === 'a' : receiver.qualityMode === 'a';
-    if (!automatic || receiver.pendingQuality) {
+        ? receiver.videoSettings.rate === 'a' || receiver.videoSettings.fps === 'a' || receiver.resolutionMode === 'a'
+        : receiver.qualityMode === 'a';
+    if (!automatic || receiver.pendingQuality || receiver.pendingResolution || receiver.displayWaiting) {
         receiver.qualitySample = null;
         return;
     }
@@ -336,7 +351,7 @@ function reportQuality(receiver, inbound, pair, rtt) {
     const dropped = inbound.framesDropped - previous.dropped;
     const droppedFrames = Number.isFinite(decoded + dropped) && decoded >= 0 && dropped >= 0 && decoded + dropped > 0
         ? Math.round(1000 * dropped / (decoded + dropped)) : -1;
-    const decoderFeedback = receiver.qualityTiers.includes('4') ? '/' + droppedFrames : '';
+    const decoderFeedback = receiver.qualityTiers.includes('4') || receiver.resolutionMode ? '/' + droppedFrames : '';
     sendSession(receiver.control, 'quality/net/' + Math.round(1000 * lost / (received + lost)) +
         '/' + milliseconds(rtt) + '/' + milliseconds(emitted > 0 ? delay / emitted : NaN) +
         '/' + (Number.isFinite(nacks) && nacks >= 0 ? Math.min(999, Math.round(nacks)) : -1) + decoderFeedback);
@@ -446,6 +461,7 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
             remoteMedia: new MediaStream(), audioReady: false, playAudio: false, audioLogged: false, audioEnergy: 0,
             audioOnDemand: false, audioSequence: 0, sentAudioSequence: 0,
             qualityMode: '', qualityTiers: '', qualitySample: null, pendingQuality: null, videoSettings: null, videoSample: null,
+            resolutionMode: '', pendingResolution: null,
             displays: [], displayActive: '', displayWaiting: false,
             highRefresh, fullHD, ultraHD
         };
@@ -478,6 +494,16 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
                 handleAudioMessage(receiver, data);
             } else if (data.startsWith('display/')) {
                 handleDisplayMessage(receiver, data);
+            } else if (data === 'quality/resolution/off') {
+                receiver.resolutionMode = '';
+                receiver.pendingResolution = null;
+                RomateLink.updateResolution(id, '', 0, 0);
+            } else if (/^quality\/resolution\/[a012]\/[012]\/[0-9]{1,4}\/[0-9]{1,4}$/.test(data)) {
+                const [, , selection, , width, height] = data.split('/');
+                if (receiver.resolutionMode !== selection) receiver.qualitySample = null;
+                receiver.resolutionMode = selection;
+                if (receiver.pendingResolution?.value === selection) receiver.pendingResolution = null;
+                RomateLink.updateResolution(id, selection, Number(width), Number(height));
             } else if (/^quality\/settings\/[a01234]\/[a01234]\/[01234]\/[01234]\/3?4?$/.test(data)) {
                 const [, , rate, fps, appliedRate, appliedFps, advertised] = data.split('/');
                 const tiers = advertised.replace('3', highRefresh ? '3' : '').replace('4', fullHD ? '4' : '');
@@ -556,6 +582,7 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
         if (session?.id === id) {
             const description = describeReceiver(offer.sdp, highRefresh, fullHD, ultraHD)
                 .replace(/^m=/m, 'a=x-romate-audio-control:1\r\na=x-romate-video-settings:1\r\na=x-romate-saved-access:1\r\n' +
+                    (typeof screenVideo.requestVideoFrameCallback === 'function' ? 'a=x-romate-resolution:1\r\n' : '') +
                     (ultraHD ? 'a=x-romate-uhd:1\r\n' : '') +
                     (highRefresh ? 'a=x-romate-high-refresh:1\r\n' : '') +
                     (fullHD ? 'a=x-romate-quality:4\r\n' : '') + 'm=');
