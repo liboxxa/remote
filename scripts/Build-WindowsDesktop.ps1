@@ -14,6 +14,7 @@ $compilerArguments += '/resource:' + (Join-Path $source 'MainWindow.xaml') + ',R
 $compilerArguments += Join-Path $source 'DesktopHost.cs'
 $compilerArguments += Join-Path $source 'FileTransfer.cs'
 $compilerArguments += Join-Path $source 'HostProfile.cs'
+$compilerArguments += Join-Path $source 'InstallChoices.cs'
 if ($Smoke) {
     $compilerArguments += '/main:Romate.Desktop.SmokeTest'
     $compilerArguments += Join-Path $PSScriptRoot 'fixtures/windows-desktop/SmokeTest.cs'

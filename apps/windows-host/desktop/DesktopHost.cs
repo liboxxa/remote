@@ -42,11 +42,12 @@ namespace Romate.Desktop
         private string remoteText;
 
         [STAThread]
-        private static void Main()
+        private static void Main(string[] arguments)
         {
-            var app = new Application();
             try
             {
+                if (!InstallChoices.Run(arguments, ProgramPath("Romate.exe"))) return;
+                var app = new Application();
                 var view = LoadWindow();
                 new DesktopHost(view);
                 app.Run(view);

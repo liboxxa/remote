@@ -1,11 +1,25 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="$(var.ProductName)" Manufacturer="Romate" Language="1033" Scope="perUser"
+  <Package Name="$(var.ProductName)" Manufacturer="Romate" Language="1033" Codepage="936" Scope="perUser"
            ProductCode="$(var.ProductCode)" UpgradeCode="$(var.UpgradeCode)" Version="$(var.ProductVersion)">
     <MajorUpgrade Schedule="afterInstallInitialize"
                   DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
     <Property Id="ARPPRODUCTICON" Value="RomateAppIcon" />
     <Icon Id="RomateAppIcon" SourceFile="Romate.exe" />
+    <Property Id="ROMATEFINISHDESKTOP" Value="1" />
+    <Property Id="ROMATEFINISHLAUNCH" Value="1" />
+    <Property Id="ROMATEEXISTINGSTARTUP">
+      <DirectorySearch Id="FindRomateStartupFolder" Path="[StartupFolder]" Depth="0">
+        <FileSearch Id="FindRomateStartupLink" Name="$(var.ProductName).lnk" />
+      </DirectorySearch>
+    </Property>
+    <SetProperty Id="ROMATEFINISHSTARTUP" Value="1" Before="ExecuteAction" Sequence="ui"
+                 Condition="ROMATEEXISTINGSTARTUP" />
+    <CustomAction Id="ApplyFinishChoices" FileRef="DesktopApp"
+                  ExeCommand="--finish-install &quot;$(var.ProductName)&quot; desktop=[ROMATEFINISHDESKTOP] startup=[ROMATEFINISHSTARTUP] launch=[ROMATEFINISHLAUNCH]"
+                  Return="asyncNoWait" />
+    <CustomAction Id="RemoveOptionalShortcuts" FileRef="DesktopApp" Return="ignore"
+                  ExeCommand="--remove-install-shortcuts &quot;$(var.ProductName)&quot;" />
 
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="LocalPrograms" Name="Programs">
@@ -37,5 +51,35 @@
       <ComponentRef Id="Payload" />
       <ComponentRef Id="StartMenu" />
     </Feature>
+
+    <UI>
+      <TextStyle Id="RomateNormal" FaceName="Microsoft YaHei UI" Size="9" />
+      <TextStyle Id="RomateHeading" FaceName="Microsoft YaHei UI" Size="14" Bold="yes" />
+      <Property Id="DefaultUIFont" Value="RomateNormal" />
+      <Dialog Id="RomateFinish" Width="345" Height="200" Title="[ProductName] 安装">
+        <Control Id="Heading" Type="Text" X="20" Y="20" Width="305" Height="24"
+                 Text="{\RomateHeading}安装完成" />
+        <Control Id="Details" Type="Text" X="20" Y="52" Width="305" Height="24"
+                 Text="你可以从开始菜单打开 Romate，也可以选择以下启动方式。" />
+        <Control Id="CreateDesktopShortcut" Type="CheckBox" X="20" Y="85" Width="305" Height="18"
+                 Property="ROMATEFINISHDESKTOP" CheckBoxValue="1" Text="创建桌面快捷方式" />
+        <Control Id="StartAtLogin" Type="CheckBox" X="20" Y="110" Width="305" Height="18"
+                 Property="ROMATEFINISHSTARTUP" CheckBoxValue="1" Text="登录 Windows 时启动 Romate" />
+        <Control Id="LaunchNow" Type="CheckBox" X="20" Y="135" Width="305" Height="18"
+                 Property="ROMATEFINISHLAUNCH" CheckBoxValue="1" Text="立即运行 Romate" />
+        <Control Id="Finish" Type="PushButton" X="265" Y="170" Width="60" Height="19"
+                 Default="yes" Cancel="yes" Text="完成">
+          <Publish Event="DoAction" Value="ApplyFinishChoices" Order="1" />
+          <Publish Event="EndDialog" Value="Return" Order="2" />
+        </Control>
+      </Dialog>
+    </UI>
+    <InstallUISequence>
+      <Show Dialog="RomateFinish" OnExit="success" Condition="NOT Installed AND NOT REMOVE" />
+    </InstallUISequence>
+    <InstallExecuteSequence>
+      <Custom Action="RemoveOptionalShortcuts" Before="RemoveFiles"
+              Condition="Installed AND REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
   </Package>
 </Wix>

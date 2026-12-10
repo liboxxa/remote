@@ -11,6 +11,8 @@ $payload = (New-Item -ItemType Directory -Path (Join-Path $root 'payload')).Full
 $local = [Environment]::GetFolderPath('LocalApplicationData')
 $installed = Join-Path $local "Programs/$testName"
 $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) "$testName.lnk"
+$desktopLink = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) "$testName.lnk"
+$startupLink = Join-Path ([Environment]::GetFolderPath('Startup')) "$testName.lnk"
 $profile = Join-Path $local 'Romate'
 $marker = Join-Path $profile "installer-test-$identity.txt"
 $uninstall = @(
@@ -61,6 +63,16 @@ function Confirm-Installation([string]$Version) {
     }
 }
 
+function Confirm-OptionalShortcuts {
+    $shell = New-Object -ComObject WScript.Shell
+    foreach ($link in @($desktopLink, $startupLink)) {
+        if (!(Test-Path -LiteralPath $link -PathType Leaf) -or
+            $shell.CreateShortcut($link).TargetPath -ne (Join-Path $installed 'Romate.exe')) {
+            throw 'The installer option did not create a shortcut to the installed app.'
+        }
+    }
+}
+
 $arguments = @{
     BinaryDirectory = $payload; OutputDirectory = $root; WixPackage = $WixPackage; TestIdentity = $identity
 }
@@ -74,12 +86,18 @@ try {
         throw "Initial installation failed. See $root\install.log."
     }
     Confirm-Installation '0.1.0'
+    $app = Join-Path $installed 'Romate.exe'
+    $choices = @('--finish-install', ('"' + $testName + '"'), 'desktop=1', 'startup=1', 'launch=')
+    $result = Start-Process -FilePath $app -ArgumentList $choices -WindowStyle Hidden -Wait -PassThru
+    if ($result.ExitCode -ne 0) { throw 'Applying the installer options failed.' }
+    Confirm-OptionalShortcuts
     Add-Content -LiteralPath (Join-Path $payload 'libopus-COPYING.txt') -Value "Installer test payload $identity"
     $second = & $build @arguments -Version '0.1.1'
     if ((Invoke-Msi '/i' $second 'upgrade') -ne 0) {
         throw "In-place upgrade failed. See $root\upgrade.log."
     }
     Confirm-Installation '0.1.1'
+    Confirm-OptionalShortcuts
     if ((Invoke-Msi '/i' $first 'downgrade') -notin 1603,1638) {
         throw 'Windows Installer did not reject the previous version.'
     }
@@ -99,10 +117,11 @@ try {
         throw "Uninstall failed. See $root\uninstall.log."
     }
     if ((Get-TestRegistration) -or (Test-Path -LiteralPath $shortcut) -or
+        (Test-Path -LiteralPath $desktopLink) -or (Test-Path -LiteralPath $startupLink) -or
         (Test-Path -LiteralPath $installed) -or (Get-Content -LiteralPath $marker -Raw).Trim() -ne $identity) {
         throw 'Uninstall kept application files or changed the application profile.'
     }
-    Write-Output 'Verified per-user MSI install, upgrade, downgrade rejection, installed host and uninstall.'
+    Write-Output 'Verified per-user MSI install, optional shortcuts, upgrade, downgrade rejection, installed host and uninstall.'
 } finally {
     foreach ($registration in @(Get-TestRegistration)) {
         if ($registration.PSChildName -match '^\{[0-9A-Fa-f-]{36}\}$') {
