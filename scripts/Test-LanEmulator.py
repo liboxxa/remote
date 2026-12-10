@@ -28,6 +28,24 @@ def open_session_drawer(find_node, tap):
         tap(entry)
 
 
+def disconnect_session(adb, find_node, tap):
+    open_session_drawer(find_node, tap)
+
+    def disconnect_button(node):
+        return node.get("text") == "断开" and node.get("enabled") == "true"
+
+    try:
+        button = find_node(disconnect_button, 5)
+    except RuntimeError:
+        pane = find_node(lambda node: node.get("class") == "android.widget.ScrollView", 5)
+        x1, y1, x2, y2 = map(int, re.findall(r"\d+", pane["bounds"]))
+        x = str((x1 + x2) // 2)
+        margin = (y2 - y1) // 5
+        adb("shell", "input", "swipe", x, str(y2 - margin), x, str(y1 + margin), "350")
+        button = find_node(disconnect_button, 8)
+    tap(button)
+
+
 def wait_for_ime(adb, visible):
     deadline = time.monotonic() + 8
     while time.monotonic() < deadline:
@@ -1244,8 +1262,7 @@ def main():
                 host_command("stop")
                 find_node(lambda n: n.get("text") == "主机会话已结束。", 18)
             else:
-                open_session_drawer(find_node, tap)
-                tap(find_node(lambda n: n.get("text") == "断开" and n.get("enabled") == "true"))
+                disconnect_session(adb, find_node, tap)
                 find_node(lambda n: n.get("text") == "已断开。", 12)
             if args.clipboard and any(node.attrib.get("text") == "剪贴板" for node in nodes()):
                 raise RuntimeError("Android kept the clipboard open after disconnect")
