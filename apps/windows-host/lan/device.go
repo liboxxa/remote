@@ -19,6 +19,7 @@ type hostDevice struct {
 	id       string
 	bindings string
 	mode     string
+	password *devicePassword
 }
 
 func loadHostDevice(directory string, pair bool) (*hostDevice, error) {

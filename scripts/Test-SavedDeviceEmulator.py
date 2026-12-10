@@ -1,0 +1,261 @@
+import argparse
+import contextlib
+import hashlib
+import json
+import os
+from pathlib import Path
+import queue
+import re
+import secrets
+import ssl
+import subprocess
+import tempfile
+import threading
+import time
+import urllib.request
+import xml.etree.ElementTree as ET
+
+
+PACKAGE = "org.romate.probe"
+ACTIVITY = PACKAGE + "/.ControllerActivity"
+WINDOW = "/sdcard/romate-saved-device-test.xml"
+
+
+class Emulator:
+    def __init__(self, adb, serial):
+        self.arguments = [adb, "-s", serial]
+        if self.run("emu", "avd", "name").splitlines()[0] != "RomateLanApi35":
+            raise RuntimeError("select the isolated RomateLanApi35 emulator")
+
+    def run(self, *args):
+        try:
+            result = subprocess.run(self.arguments + list(args), capture_output=True, text=True,
+                                    encoding="utf-8", check=True, timeout=20)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            raise RuntimeError("the emulator did not complete a test action") from None
+        return result.stdout
+
+    def restart_app(self):
+        self.run("shell", "am", "force-stop", PACKAGE)
+        self.run("shell", "am", "start", "-W", "-n", ACTIVITY)
+
+    def find(self, predicate, description, timeout=35):
+        until = time.monotonic() + timeout
+        while time.monotonic() < until:
+            try:
+                self.run("shell", "uiautomator", "dump", "--compressed", WINDOW)
+                for node in ET.fromstring(self.run("exec-out", "cat", WINDOW)).iter("node"):
+                    if predicate(node.attrib):
+                        return node.attrib
+            except (RuntimeError, ET.ParseError):
+                pass
+            time.sleep(0.3)
+        raise RuntimeError(f"Android did not show {description}")
+
+    def tap(self, node):
+        x1, y1, x2, y2 = map(int, re.findall(r"\d+", node["bounds"]))
+        self.run("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
+
+    def button(self, text):
+        self.tap(self.find(lambda node: node.get("text") == text and node.get("enabled") == "true", text))
+
+    def fill(self, hint, value):
+        target = self.find(lambda node: node.get("class") == "android.widget.EditText"
+                           and node.get("text") == hint, hint)
+        self.tap(target)
+        self.run("shell", "input", "text", value.replace(" ", "%s"))
+        self.run("shell", "input", "keyevent", "KEYCODE_BACK")
+
+    def visible_video(self, path="直连"):
+        self.find(lambda node: path in node.get("text", "") and
+                  re.search(r"已解码 [1-9][0-9]* 帧", node.get("text", "")), f"decoded video via {path}")
+
+    @contextlib.contextmanager
+    def relay_only(self, turn_port):
+        if turn_port is None:
+            yield "直连"
+            return
+        tag = "romate-saved-" + secrets.token_hex(4)
+        installed = []
+        try:
+            for chain, port_option in (("OUTPUT", "--dport"), ("INPUT", "--sport")):
+                rule = (chain, "-p", "udp", "!", port_option, str(turn_port), "-m", "comment", "--comment", tag, "-j", "DROP")
+                self.run("shell", "su", "0", "iptables", "-w", "2", "-I", *rule)
+                installed.append(rule)
+            yield "中继 UDP"
+        finally:
+            failure = None
+            for rule in reversed(installed):
+                try:
+                    self.run("shell", "su", "0", "iptables", "-w", "2", "-D", *rule)
+                except RuntimeError as error:
+                    failure = error
+            if failure is not None:
+                raise RuntimeError("the emulator's temporary relay test rule could not be removed") from failure
+
+
+@contextlib.contextmanager
+def desktop(host_path, environment, options):
+    with subprocess.Popen([host_path, "-desktop-ui"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, env=environment, text=True, encoding="utf-8") as host:
+        messages = queue.Queue()
+
+        def collect():
+            for line in host.stdout:
+                messages.put(json.loads(line))
+            messages.put(None)
+
+        threading.Thread(target=collect, daemon=True).start()
+
+        def command(value):
+            host.stdin.write(value + "\n")
+            host.stdin.flush()
+
+        def event(wanted, forbid=None, timeout=18):
+            until = time.monotonic() + timeout
+            while time.monotonic() < until:
+                try:
+                    message = messages.get(timeout=max(0.1, until - time.monotonic()))
+                except queue.Empty:
+                    break
+                if message is None:
+                    raise RuntimeError(f"Windows host exited before {wanted}")
+                if message["type"] == "error":
+                    raise RuntimeError("Windows host: " + message["text"])
+                if message["type"] == forbid:
+                    raise RuntimeError(f"Windows unexpectedly reported {forbid}")
+                if message["type"] == wanted:
+                    return message
+            raise RuntimeError(f"Windows did not report {wanted}")
+        try:
+            command(json.dumps(options, ensure_ascii=False))
+            yield command, event
+        finally:
+            if host.poll() is None:
+                try:
+                    command("stop")
+                    host.wait(timeout=10)
+                except (OSError, subprocess.TimeoutExpired):
+                    host.terminate()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Verify saved-device passwords on the isolated Android emulator")
+    parser.add_argument("--signal", required=True)
+    parser.add_argument("--signal-ca", required=True)
+    parser.add_argument("--host", default="out/windows/Release/romate-lan-host.exe")
+    parser.add_argument("--adb", default="adb")
+    parser.add_argument("--serial", default="emulator-5586")
+    parser.add_argument("--relay-udp-port", type=int, help="during password connection block emulator UDP except the test TURN port")
+    args = parser.parse_args()
+    if args.relay_udp_port is not None and not 1 <= args.relay_udp_port <= 65535:
+        parser.error("--relay-udp-port must be a valid UDP port")
+    signup = os.environ.get("ROMATE_SIGNUP_TOKEN")
+    if not signup:
+        parser.error("set ROMATE_SIGNUP_TOKEN for the dedicated test account service")
+    origin = args.signal.rstrip("/")
+    cert = Path(args.signal_ca).resolve()
+    cafile = ssl.create_default_context(cafile=str(cert))
+    pin = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text(encoding="ascii"))).hexdigest()
+
+    def post(path, bearer, payload):
+        request = urllib.request.Request(origin + path, data=json.dumps(payload).encode(), method="POST",
+                                         headers={"Content-Type": "application/json",
+                                                  "Authorization": "Bearer " + bearer})
+        with urllib.request.urlopen(request, context=cafile, timeout=10) as response:
+            return json.load(response)["token"]
+
+    test_id = secrets.token_hex(4)
+    username = "saved-" + test_id
+    account_password = "account-" + secrets.token_hex(10)
+    correct = "device-" + secrets.token_hex(10)
+    wrong = "incorrect-" + secrets.token_hex(10)
+    name = "Romate-" + test_id
+    operator = post("/v1/accounts/signup", signup, {"user": username, "password": account_password})
+    environment = os.environ.copy()
+    environment["ROMATE_DEVICE_TOKEN"] = post("/v1/devices", operator, {"name": name})
+    android = Emulator(args.adb, args.serial)
+    host_path = str(Path(args.host).resolve())
+    with tempfile.TemporaryDirectory(prefix="romate-password-", dir="out") as folder:
+        settings = dict(signal=origin, certificate=str(cert), deviceDir=str(Path(folder).resolve()))
+        android.restart_app()
+        with desktop(host_path, environment, dict(settings, pairDevice=True)) as (send, event):
+            invitation = event("invitation")["text"]
+            android.fill("粘贴邀请", invitation)
+            android.button("连接")
+            pending = event("request")
+            android.find(lambda node: pending["code"] in node.get("text", ""), "matching binding code")
+            send("allow " + pending["code"])
+            event("sharing")
+            android.visible_video()
+            android.button("断开")
+            event("closed")
+        print("First-time pairing still required local Windows approval.", flush=True)
+
+        with desktop(host_path, environment, dict(settings, directory=True, control=True, passwordAccess=True,
+                                                  newDevicePassword=correct)) as (send, event):
+            if not event("online").get("password"):
+                raise RuntimeError("Windows did not enable password connections")
+            android.button("已保存设备")
+            account = android.find(lambda node: node.get("text") in ("信令服务器 HTTPS 地址", "退出登录"),
+                                   "account sign-in or a saved account")
+            if account["text"] == "退出登录":
+                android.tap(account)
+            android.fill("信令服务器 HTTPS 地址", origin)
+            android.fill("证书指纹（可选）", pin)
+            android.fill("账号", username)
+            android.fill("密码", account_password)
+            android.button("登录")
+            android.find(lambda node: node.get("text") == name + " · 在线", "online saved device")
+            android.restart_app()
+            android.button("已保存设备")
+            android.button(name + " · 在线")
+            android.fill("设备连接密码", wrong)
+            android.button("连接")
+            android.find(lambda node: "Windows 拒绝了密码连接" in node.get("text", ""), "device password rejection")
+            event("online", forbid="request")
+            print("The saved account reopened without re-entry. An incorrect device password was refused.", flush=True)
+
+            ports = [None] if args.relay_udp_port is None else [None, args.relay_udp_port]
+            for turn_port in ports:
+                android.button(name + " · 在线")
+                android.fill("设备连接密码", correct)
+                with android.relay_only(turn_port) as path:
+                    android.button("连接")
+                    if not event("connecting", forbid="request").get("password"):
+                        raise RuntimeError("Windows did not authenticate the device password")
+                    if not event("sharing", forbid="request").get("control"):
+                        raise RuntimeError("the pre-approved keyboard and mouse permission was not granted")
+                    android.visible_video(path)
+                    android.button("断开")
+                event("online", forbid="request")
+                selected = "TURN UDP" if turn_port is not None else "a direct path"
+                print(f"The bound device connected with the correct password and selected {selected}.", flush=True)
+
+            android.button(name + " · 在线")
+            android.button("申请连接")
+            pending = event("request", forbid="connecting")
+            android.find(lambda node: pending["code"] in node.get("text", ""), "attended confirmation")
+            send("control " + pending["code"])
+            if not event("sharing").get("control"):
+                raise RuntimeError("the attended request did not grant locally approved control")
+            android.visible_video()
+            android.button("断开")
+            event("online")
+            print("While passwords were enabled, a request without a password still connected after local approval.", flush=True)
+
+        with desktop(host_path, environment, dict(settings, directory=True)) as (send, event):
+            if event("online").get("password", False):
+                raise RuntimeError("Windows accepted passwords after the setting was disabled")
+            android.restart_app()
+            android.button("已保存设备")
+            android.button(name + " · 在线")
+            pending = event("request", forbid="connecting")
+            android.find(lambda node: pending["code"] in node.get("text", ""), "attended confirmation")
+            send("deny")
+            android.find(lambda node: "连接失败" in node.get("text", ""), "local denial")
+            print("After Windows disabled passwords, the same device needed local approval again.", flush=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"github.com/liboxxa/romate/internal/rendezvous"
 )
 
 const maxDesktopSettings = 16 * 1024
@@ -25,6 +27,7 @@ type hostEvent struct {
 	Files     bool   `json:"files,omitempty"`
 	Size      int64  `json:"size,omitempty"`
 	Offset    int64  `json:"offset,omitempty"`
+	Password  bool   `json:"password,omitempty"`
 }
 
 type hostEvents func(hostEvent)
@@ -36,16 +39,18 @@ func (report hostEvents) send(event hostEvent) {
 }
 
 type desktopOptions struct {
-	Address     string `json:"address"`
-	Signal      string `json:"signal"`
-	Certificate string `json:"certificate"`
-	DeviceDir   string `json:"deviceDir"`
-	Directory   bool   `json:"directory"`
-	PairDevice  bool   `json:"pairDevice"`
-	Control     bool   `json:"control"`
-	Audio       bool   `json:"audio"`
-	Clipboard   bool   `json:"clipboard"`
-	Files       bool   `json:"files"`
+	Address           string `json:"address"`
+	Signal            string `json:"signal"`
+	Certificate       string `json:"certificate"`
+	DeviceDir         string `json:"deviceDir"`
+	Directory         bool   `json:"directory"`
+	PairDevice        bool   `json:"pairDevice"`
+	Control           bool   `json:"control"`
+	Audio             bool   `json:"audio"`
+	Clipboard         bool   `json:"clipboard"`
+	Files             bool   `json:"files"`
+	PasswordAccess    bool   `json:"passwordAccess"`
+	NewDevicePassword string `json:"newDevicePassword"`
 }
 
 func runDesktop(ctx context.Context, input io.Reader, output io.Writer) error {
@@ -77,9 +82,29 @@ func startDesktopSession(ctx context.Context, input *bufio.Reader, report hostEv
 	if options.PairDevice && options.DeviceDir == "" || options.DeviceDir != "" && options.Signal == "" {
 		return errors.New("device binding requires an identity directory and signaling server")
 	}
+	if options.PasswordAccess && (!options.Directory || options.DeviceDir == "" || options.PairDevice) ||
+		!options.PasswordAccess && options.NewDevicePassword != "" {
+		return errors.New("device password connections require the bound device directory mode")
+	}
 	var device *hostDevice
 	if options.DeviceDir != "" {
 		device, err = loadHostDevice(options.DeviceDir, options.PairDevice)
+		if err != nil {
+			return err
+		}
+	}
+	if options.PasswordAccess {
+		token := os.Getenv("ROMATE_DEVICE_TOKEN")
+		if _, _, ok := rendezvous.SplitDeviceToken(token); !ok {
+			return errors.New("device password connections require a registered host credential")
+		}
+		if _, err := rendezvous.Origin(options.Signal); err != nil {
+			return err
+		}
+		password := []byte(options.NewDevicePassword)
+		options.NewDevicePassword = ""
+		device.password, err = configureDevicePassword(options.DeviceDir, password)
+		clear(password)
 		if err != nil {
 			return err
 		}
@@ -102,6 +127,7 @@ func readDesktopOptions(input *bufio.Reader) (desktopOptions, error) {
 	if err != nil {
 		return desktopOptions{}, fmt.Errorf("read desktop session settings: %w", err)
 	}
+	defer clear(line)
 	// .NET Framework can write a UTF-8 preamble when opening redirected stdin.
 	line = bytes.TrimPrefix(line, []byte("\xef\xbb\xbf"))
 	var options desktopOptions

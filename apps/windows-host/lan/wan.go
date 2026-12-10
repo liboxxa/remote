@@ -64,12 +64,13 @@ func runWAN(parent context.Context, endpoint, ca string, sources sessionSources,
 	if err != nil {
 		return err
 	}
-	return runWANRoom(parent, client, enrollment, pin, invitation, "", device, sources, pattern, enableControl, commands, nil, report)
+	return runWANRoom(parent, client, enrollment, pin, invitation, "", device, sources, pattern, enableControl, commands, nil, nil, report)
 }
 
 func runWANRoom(parent context.Context, client rendezvous.Client, enrollment, pin string,
 	invitation rendezvous.Invitation, expectedController string, device *hostDevice, sources sessionSources,
-	pattern, enableControl bool, commands <-chan string, ready func(context.Context) error, report hostEvents) error {
+	pattern, enableControl bool, commands <-chan string, preapproved *sessionApproval,
+	ready func(context.Context) error, report hostEvents) error {
 	lifetime, stop := context.WithCancel(parent)
 	defer stop()
 	host, err := rendezvous.RandomToken(32)
@@ -151,12 +152,22 @@ func runWANRoom(parent context.Context, client rendezvous.Client, enrollment, pi
 		digest = rendezvous.DeviceTranscript(rendezvous.Offer, device.mode, invitation.ID,
 			controllerID, device.id, description)
 	}
-	approval, approved := approveSession(exchange, peerLabel, hex.EncodeToString(digest[:4]), enableControl, sources, commands, report)
-	if !approved {
-		if exchange.Err() != nil {
-			return exchange.Err()
+	var approval sessionApproval
+	if preapproved == nil {
+		var approved bool
+		approval, approved = approveSession(exchange, peerLabel, hex.EncodeToString(digest[:4]), enableControl, sources, commands, report)
+		if !approved {
+			if exchange.Err() != nil {
+				return exchange.Err()
+			}
+			return publishDecline(exchange, client, invitation, host)
 		}
-		return publishDecline(exchange, client, invitation, host)
+	} else {
+		if device == nil || expectedController == "" || controllerID != expectedController {
+			return publishDecline(exchange, client, invitation, host)
+		}
+		approval = *preapproved
+		report.send(hostEvent{Type: "connecting", Password: true})
 	}
 	sources = approval.sources(sources)
 

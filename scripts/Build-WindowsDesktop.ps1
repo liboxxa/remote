@@ -5,7 +5,7 @@ $framework = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319'
 $source = Join-Path $PSScriptRoot '../apps/windows-host/desktop'
 $destination = New-Item -ItemType Directory -Path $OutputDirectory -Force
 $binary = Join-Path $destination.FullName $(if ($Smoke) { 'Romate.DesktopSmoke.exe' } else { 'Romate.exe' })
-$references = @('System.Web.Extensions.dll', 'System.Windows.Forms.dll', 'System.Drawing.dll', 'System.Xaml.dll',
+$references = @('System.Web.Extensions.dll', 'System.Windows.Forms.dll', 'System.Drawing.dll', 'System.Xaml.dll', 'System.Security.dll',
     'WPF/WindowsBase.dll', 'WPF/PresentationCore.dll', 'WPF/PresentationFramework.dll')
 $target = if ($Smoke) { '/target:exe' } else { '/target:winexe' }
 $compilerArguments = @('/nologo', $target, '/platform:x64', '/optimize+', '/codepage:65001', "/out:$binary")
@@ -13,6 +13,7 @@ $compilerArguments += $references | ForEach-Object { '/reference:' + (Join-Path 
 $compilerArguments += '/resource:' + (Join-Path $source 'MainWindow.xaml') + ',Romate.MainWindow.xaml'
 $compilerArguments += Join-Path $source 'DesktopHost.cs'
 $compilerArguments += Join-Path $source 'FileTransfer.cs'
+$compilerArguments += Join-Path $source 'HostProfile.cs'
 if ($Smoke) {
     $compilerArguments += '/main:Romate.Desktop.SmokeTest'
     $compilerArguments += Join-Path $PSScriptRoot 'fixtures/windows-desktop/SmokeTest.cs'

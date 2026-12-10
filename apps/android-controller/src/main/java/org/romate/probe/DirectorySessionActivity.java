@@ -10,4 +10,10 @@ public final class DirectorySessionActivity extends ControllerActivity {
         launch.removeExtra(INVITATION);
         return invitation;
     }
+
+    @Override
+    protected void disconnectByUser() {
+        super.disconnectByUser();
+        finish();
+    }
 }

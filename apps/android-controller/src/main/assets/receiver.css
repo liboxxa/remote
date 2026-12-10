@@ -1,12 +1,11 @@
 html, body {
     margin: 0;
     height: 100%;
-    background: #15191d;
+    background: #171a20;
 }
 body {
     display: flex;
     flex-direction: column;
-    background: radial-gradient(ellipse at bottom left, #1c3d52 0, transparent 48%), #090f1b;
 }
 video {
     flex: 1 1 0;
@@ -20,28 +19,28 @@ video {
     gap: 8px;
     padding: 4px;
     margin: 4px 6px 6px;
-    border: 1px solid #466275;
-    border-radius: 13px;
-    background: rgba(23, 42, 59, .84);
-    backdrop-filter: blur(18px);
+    border: 1px solid #d9e0e8;
+    border-radius: 8px;
+    background: #f6f8fb;
 }
 [hidden], #control-tools[hidden] {
     display: none;
 }
 #control-tools button, #remote-text {
-    color: #f5f8fb;
-    background: rgba(69, 101, 126, .44);
-    border: 1px solid #596978;
-    border-radius: 4px;
+    color: #182233;
+    background: #fff;
+    border: 1px solid #bbc8d6;
+    border-radius: 7px;
     min-height: 44px;
     padding: 7px 12px;
     font: inherit;
 }
 #control-tools button:focus-visible, #remote-text:focus-visible {
-    outline: 2px solid #8fe5f3;
+    outline: 2px solid #2357be;
 }
 #control-tools button[aria-pressed="true"] {
-    background: #14587c;
+    background: #e8effb;
+    color: #2357be;
 }
 #remote-text {
     resize: none;

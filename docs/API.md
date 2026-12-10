@@ -34,6 +34,8 @@
 | `/v1/accounts/signup` | POST | 部署方签发的注册令牌 | `{"user":"…","password":"…"}`，成功返回 `200` 和 `{"token":"…"}` |
 | `/v1/accounts/login` | POST | 请求体含账号和密码 | 同注册请求体和返回格式 |
 | `/v1/accounts/session` | DELETE | 操作员令牌 | 退出登录，返回 `204` |
+| `/v1/accounts/refresh/challenge` | POST | 记住设备的续期凭证 | 返回 `{"challenge":"…"}` |
+| `/v1/accounts/refresh` | POST | 记住设备的续期凭证 | `{"proof":"…"}`，成功返回新操作员 `token` |
 | `/v1/devices` | GET | 操作员令牌 | 返回本账号设备的 `id`、`name`、`online` |
 | `/v1/devices` | POST | 操作员令牌 | `{"name":"…"}`，返回 `201` 和新设备，附一次性显示的 `token` 字段 |
 | `/v1/devices/{id}` | DELETE | 操作员令牌 | 移除本账号设备，凭证失效，返回 `204` |
@@ -41,9 +43,11 @@
 
 设备凭证由 16 字节设备 ID、点、32 字节随机密钥组成，两段均使用无填充 Base64url。租约使用独立的 16 字节随机值，Windows 每 15 秒更新。信令以最近一次续期后 45 秒为有效期，旧租约的结束请求无法清除新租约。移除设备会关闭它在信令上的未过期会合，后续心跳和会合注册随即失效。已建立的媒体连接可使用 Windows 主机的断开控制结束。
 
+登录或注册时可在 `X-Romate-Remember-Device` 发送 Android 持久身份 ID。成功时额外返回 `remembered`，该值与签名私钥配合使用。客户端以 `account-refresh`、`remembered`、一次性挑战、签名者身份和续期凭证 SHA-256 十六进制摘要签名，签名正文为 `login`。挑战一分钟内有效，成功后只能使用一次。续期凭证在 30 天未续期后失效，退出登录立即撤销。
+
 ## 从目录发起连接
 
-Windows 的目录模式在租约 `PUT` 时附带 `{"proof":"…"}`。该签名证明使用 `directory-key`、`bound`、租约 ID、Windows 身份 ID 和登记设备 ID，签名正文是 Base64url 的临时 P-256 SPKI DER。可接收连接的目录项包含 `lease` 与 `proof`。
+Windows 的目录模式在租约 `PUT` 时附带 `{"proof":"…"}`。该签名证明使用 `directory-key`、`bound`、租约 ID、Windows 身份 ID 和登记设备 ID，签名正文是 Base64url 的临时 P-256 SPKI DER。启用设备密码时，签名正文还附带 LF 和 `password/1`。可接收连接的目录项包含 `lease` 与 `proof`。
 
 | 路径 | 方法 | 凭证 | 请求与结果 |
 | --- | --- | --- | --- |
@@ -54,4 +58,4 @@ Windows 的目录模式在租约 `PUT` 时附带 `{"proof":"…"}`。该签名�
 
 目录请求 ID 是独立的 16 字节随机 Base64url 值，同时作为会合 ID。Android 以 `directory-request` 和 `bound` 签名，接收方为 Windows 持久身份。签名正文包含 Android 临时 P-256 SPKI DER 和密文，两部分均为无填充 Base64url，以 LF 分隔。ECDH 共享秘密以 HKDF-SHA256 派生 32 字节 AES 密钥，info 为 `romate-directory-seed/1`。salt 与 AES-GCM 的附加数据均为 UTF-8 串 `romate-directory-seed/1\n<租约>\n<会合ID>\n<Windows身份ID>\n<Android身份ID>` 的 SHA-256。密文结构为 12 字节 nonce、32 字节加密种子和 16 字节认证标签。
 
-服务器保留目录请求 90 秒，每个 Windows 租约只处理一次请求。Windows 返回 `ready` 时表示会合已准备好，Android 随后使用原有 `romate3` 签名会合。Windows 对该会合单独进行桌面共享审批。
+密码模式使用固定长度的加密正文，包含 32 字节种子、1 字节密码长度及 128 字节密码区域，未使用部分补零。加密和签名绑定同一个租约、会合和双方身份。主机核验绑定关系和密码后才开始会合，并使用本机启用时选择的权限。已绑定 Android 在同一个支持密码的租约上也可发送只有种子的信封，进入逐次本机审批。服务器保留目录请求 90 秒，每个租约只处理一项请求。Windows 返回 `ready` 后，Android 使用原有 `romate3` 签名会合。

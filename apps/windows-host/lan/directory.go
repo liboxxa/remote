@@ -58,6 +58,10 @@ func directoryRound(parent context.Context, client rendezvous.Client, token stri
 	if err != nil {
 		return err
 	}
+	passwordMode := device.password != nil
+	if passwordMode {
+		public += "\n" + rendezvous.DirectoryPasswordMode
+	}
 	proof, err := rendezvous.SignDevice(device.key, rendezvous.DirectoryKeyKind, rendezvous.DirectoryMode, lease, id, public)
 	if err != nil {
 		return err
@@ -67,7 +71,7 @@ func directoryRound(parent context.Context, client rendezvous.Client, token stri
 		return err
 	}
 	defer release()
-	report.send(hostEvent{Type: "online"})
+	report.send(hostEvent{Type: "online", Password: passwordMode})
 	idle, stop := context.WithTimeout(parent, 2*time.Minute)
 	defer stop()
 	var request rendezvous.DirectoryRequest
@@ -90,14 +94,27 @@ func directoryRound(parent context.Context, client rendezvous.Client, token stri
 	if !known {
 		return client.DirectoryDecide(parent, token, lease, request.ID, false)
 	}
-	seed, err := rendezvous.OpenDirectorySeed(key, envelope, rendezvous.DirectorySeedContext(lease, request.ID, device.id, guest))
+	seed, password, err := rendezvous.OpenDirectoryEnvelope(key, envelope,
+		rendezvous.DirectorySeedContext(lease, request.ID, device.id, guest), passwordMode)
 	if err != nil {
 		return client.DirectoryDecide(parent, token, lease, request.ID, false)
 	}
+	defer clear(seed[:])
+	var preapproved *sessionApproval
+	if len(password) != 0 {
+		ok := device.password.matches(password)
+		clear(password)
+		if !ok {
+			return client.DirectoryDecide(parent, token, lease, request.ID, false)
+		}
+		preapproved = &sessionApproval{audio: sources.audio != nil, clipboard: sources.clipboard != nil, files: sources.files != nil}
+		if enableControl {
+			preapproved.input = openDesktopInput
+		}
+	}
 	err = runWANRoom(parent, client, token, "", rendezvous.Invitation{ID: request.ID, Seed: seed}, guest,
-		device, sources, pattern, enableControl, commands, func(ctx context.Context) error {
+		device, sources, pattern, enableControl, commands, preapproved, func(ctx context.Context) error {
 			return client.DirectoryDecide(ctx, token, lease, request.ID, true)
 		}, report)
-	clear(seed[:])
 	return err
 }

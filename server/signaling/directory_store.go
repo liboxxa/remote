@@ -50,7 +50,7 @@ func openDirectoryDB(path string) (*bolt.DB, error) {
 		return nil, err
 	}
 	if err := db.Update(func(tx *bolt.Tx) error {
-		for _, name := range [][]byte{accountsBucket, devicesBucket, ownersBucket} {
+		for _, name := range [][]byte{accountsBucket, devicesBucket, ownersBucket, rememberedBucket, rememberedIndex} {
 			if _, err := tx.CreateBucketIfNotExists(name); err != nil {
 				return err
 			}

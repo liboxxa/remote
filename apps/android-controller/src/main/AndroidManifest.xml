@@ -15,11 +15,11 @@
         android:usesCleartextTraffic="false">
         <activity android:name=".ProbeActivity" android:exported="false" />
         <activity android:name=".AccountActivity" android:exported="false"
-            android:theme="@android:style/Theme.Material.NoActionBar" />
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
         <activity android:name=".DirectorySessionActivity" android:exported="false"
-            android:theme="@android:style/Theme.Material.NoActionBar" />
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
         <activity android:name=".ControllerActivity" android:exported="true"
-            android:theme="@android:style/Theme.Material.NoActionBar">
+            android:theme="@android:style/Theme.Material.Light.NoActionBar">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

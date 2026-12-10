@@ -63,15 +63,21 @@ namespace Romate.Desktop
                 return (Window)XamlReader.Load(stream);
         }
 
-        internal DesktopHost(Window view)
+        internal DesktopHost(Window view, bool remember = true)
         {
             window = view;
+            rememberSettings = remember;
+            Ui<TextBlock>("HostName").Text = Environment.MachineName;
             var mode = Ui<ComboBox>("ConnectionMode");
             mode.SelectionChanged += delegate { SelectMode(); };
             var addresses = Ui<ComboBox>("LanAddress");
             addresses.ItemsSource = LocalAddresses();
             if (addresses.Items.Count != 0) addresses.SelectedIndex = 0;
             Ui<CheckBox>("EnableAudio").IsEnabled = File.Exists(ProgramPath("romate-audio-capture.exe"));
+            Ui<CheckBox>("PasswordAccess").Checked += delegate { SelectMode(); };
+            Ui<CheckBox>("PasswordAccess").Unchecked += delegate { SelectMode(); };
+            if (rememberSettings) RestoreProfile();
+            SelectMode();
             Ui<Button>("StartShare").Click += StartShare;
             Ui<Button>("StopShare").Click += delegate { StopShare(); };
             Ui<Button>("CopyInvitation").Click += delegate { CopyInvitation(); };
@@ -95,6 +101,7 @@ namespace Romate.Desktop
             tray.DoubleClick += delegate { window.Dispatcher.BeginInvoke(new Action(Activate)); };
             tray.Visible = true;
             window.Closed += delegate { tray.Dispose(); trayMenu.Dispose(); };
+            ResetSession();
         }
 
         private T Ui<T>(string name) where T : FrameworkElement { return (T)window.FindName(name); }
@@ -124,9 +131,16 @@ namespace Romate.Desktop
         private void SelectMode()
         {
             var mode = Ui<ComboBox>("ConnectionMode").SelectedIndex;
+            Ui<TextBlock>("ConnectionSummary").Text = mode == 2 ? "自动连接 · 已绑定设备" : mode == 1 ? "跨网邀请" : "局域网邀请";
             Ui<StackPanel>("LanSettings").Visibility = mode == 0 ? Visibility.Visible : Visibility.Collapsed;
             Ui<StackPanel>("WanSettings").Visibility = mode == 0 ? Visibility.Collapsed : Visibility.Visible;
             Ui<CheckBox>("PairDevice").Visibility = mode == 2 ? Visibility.Collapsed : Visibility.Visible;
+            Ui<StackPanel>("DirectorySettings").Visibility = mode == 2 ? Visibility.Visible : Visibility.Collapsed;
+            bool passwordAccess = mode == 2 && Ui<CheckBox>("PasswordAccess").IsChecked == true;
+            Ui<StackPanel>("NewPasswordSettings").Visibility = passwordAccess ? Visibility.Visible : Visibility.Collapsed;
+            Ui<TextBlock>("CapabilitiesLabel").Text = passwordAccess ? "密码会话的权限" : "可在确认时授权";
+            if (!passwordAccess) Ui<PasswordBox>("NewDevicePassword").Clear();
+            if (!running && tray != null) ResetSession();
         }
 
         private string Settings()
@@ -157,15 +171,23 @@ namespace Romate.Desktop
                 certificate = Ui<TextBox>("CertificatePath").Text.Trim();
                 identity = Ui<TextBox>("DeviceDirectory").Text.Trim();
                 pair = !directoryMode && Ui<CheckBox>("PairDevice").IsChecked == true;
-                if ((directoryMode || pair) && identity.Length == 0)
-                    throw new InvalidOperationException("请在证书与设备绑定中填写设备身份目录。");
+                if (identity.Length == 0 && (directoryMode || pair || Ui<PasswordBox>("DeviceToken").Password.Length != 0 ||
+                                             !String.IsNullOrEmpty(Environment.GetEnvironmentVariable("ROMATE_DEVICE_TOKEN"))))
+                    identity = Path.Combine(ProfileDirectory, "identity");
             }
+            bool passwordAccess = directoryMode && Ui<CheckBox>("PasswordAccess").IsChecked == true;
+            string newPassword = passwordAccess ? Ui<PasswordBox>("NewDevicePassword").Password : "";
+            if (newPassword.Length != 0 && (new StringInfo(newPassword).LengthInTextElements < 12 ||
+                Encoding.UTF8.GetByteCount(newPassword) > 128 || Regex.IsMatch(newPassword, @"\p{Cc}")))
+                throw new InvalidOperationException("设备密码至少需要 12 个字符，最多 128 个 UTF-8 字节。");
             return json.Serialize(new {
                 address = address, signal = signal, certificate = certificate, deviceDir = identity,
                 directory = directoryMode, pairDevice = pair, control = Ui<CheckBox>("EnableControl").IsChecked == true,
                 audio = Ui<CheckBox>("EnableAudio").IsChecked == true,
                 clipboard = Ui<CheckBox>("EnableClipboard").IsChecked == true,
                 files = Ui<CheckBox>("EnableFiles").IsChecked == true,
+                passwordAccess = passwordAccess,
+                newDevicePassword = newPassword,
             });
         }
 
@@ -175,6 +197,7 @@ namespace Romate.Desktop
             string settings;
             try { settings = Settings(); }
             catch (InvalidOperationException error) { Detail(error.Message); return; }
+            pendingProfile = rememberSettings ? CurrentProfile() : null;
 
             running = true;
             stopping = false;
@@ -192,11 +215,17 @@ namespace Romate.Desktop
                         RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
                         StandardOutputEncoding = Encoding.UTF8
                     };
+                    string registration = Ui<ComboBox>("ConnectionMode").SelectedIndex == 0
+                        ? "" : Ui<PasswordBox>("DeviceToken").Password.Trim();
+                    if (registration.Length != 0)
+                        host.StartInfo.EnvironmentVariables["ROMATE_DEVICE_TOKEN"] = registration;
                     started = host.Start();
                     if (!started) throw new InvalidOperationException("未能启动共享程序。");
                     host.BeginErrorReadLine();
                     commands = new StreamWriter(host.StandardInput.BaseStream, new UTF8Encoding(false)) { AutoFlush = true };
                     commands.WriteLine(settings);
+                    settings = null;
+                    Ui<PasswordBox>("NewDevicePassword").Clear();
                     string line;
                     while ((line = await host.StandardOutput.ReadLineAsync()) != null)
                     {
@@ -213,6 +242,7 @@ namespace Romate.Desktop
                         Detail("共享程序意外退出。请检查网络配置和程序文件。");
                 }
                 running = false;
+                pendingProfile = null;
                 ResetSession();
                 ShowRunning(false);
                 if (closeAfterStop) window.Close();
@@ -243,6 +273,7 @@ namespace Romate.Desktop
             switch (type)
             {
                 case "invitation":
+                    SavePendingProfile();
                     Status("等待连接", "一次性邀请", "复制完整邀请，在 Android 的连接页面粘贴。");
                     invitation = Text(data, "text");
                     Ui<TextBlock>("InviteText").Text = invitation;
@@ -250,8 +281,10 @@ namespace Romate.Desktop
                     Ui<Button>("CopyInvitation").Visibility = Visibility.Visible;
                     break;
                 case "online":
-                    Status("在线", "等待连接请求", "请从 Android 的在线设备列表选择这台电脑。");
                     Detail("");
+                    Status("在线", "等待连接请求", Flag(data, "password") ?
+                        "已绑定设备可使用密码连接，也可以发起连接申请。" : "请从 Android 的已保存设备列表选择这台电脑。");
+                    SavePendingProfile();
                     break;
                 case "request":
                     var code = Text(data, "code");
@@ -276,7 +309,8 @@ namespace Romate.Desktop
                     Ui<StackPanel>("Approval").Visibility = Visibility.Visible;
                     break;
                 case "connecting":
-                    Status("连接中", "正在建立连接", "已在 Windows 确认本次共享。");
+                    Status("连接中", "正在建立连接", Flag(data, "password") ?
+                        "已核验绑定设备和连接密码。" : "已在 Windows 确认本次共享。");
                     break;
                 case "sharing":
                     sharingScope = Flag(data, "control") ? "桌面和键鼠控制" : "桌面观看";
@@ -448,7 +482,10 @@ namespace Romate.Desktop
 
         private void ResetSession()
         {
-            Status("未共享", "开始连接", "开始共享后，将一次性邀请交给 Android。每次连接都需要在这台电脑确认。");
+            var mode = Ui<ComboBox>("ConnectionMode").SelectedIndex;
+            Status("未共享", "开始连接", mode == 2
+                ? "开始共享后，Android 可从已保存设备列表选择这台电脑。"
+                : "开始共享后，将一次性邀请交给 Android，并在这台电脑确认连接。");
         }
 
         private void Status(string state, string title, string description)
@@ -475,7 +512,7 @@ namespace Romate.Desktop
         {
             if (SystemParameters.HighContrast) return;
             var hwnd = new WindowInteropHelper(window).Handle;
-            var dark = 1;
+            var dark = 0;
             DwmSetWindowAttribute(hwnd, 20, ref dark, sizeof(int));
             var acrylic = 3;
             if (DwmSetWindowAttribute(hwnd, 38, ref acrylic, sizeof(int)) < 0) return;
@@ -485,7 +522,7 @@ namespace Romate.Desktop
             source.CompositionTarget.BackgroundColor = Colors.Transparent;
             window.Background = Brushes.Transparent;
             var canvas = Ui<Grid>("Canvas");
-            canvas.Background = new LinearGradientBrush(Color.FromArgb(204, 14, 33, 49), Color.FromArgb(230, 9, 20, 35), 55);
+            canvas.Background = new SolidColorBrush(Color.FromArgb(240, 242, 244, 247));
         }
 
         [StructLayout(LayoutKind.Sequential)]

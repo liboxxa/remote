@@ -14,6 +14,7 @@ import (
 )
 
 func (d *Directory) serve(w http.ResponseWriter, r *http.Request, removeRooms func(string)) {
+	w.Header().Set("Cache-Control", "no-store")
 	token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !bearer {
 		token = ""
@@ -21,6 +22,9 @@ func (d *Directory) serve(w http.ResponseWriter, r *http.Request, removeRooms fu
 	switch r.URL.Path {
 	case "/v1/accounts/signup", "/v1/accounts/login":
 		d.authenticate(w, r, token, r.URL.Path == "/v1/accounts/signup")
+		return
+	case "/v1/accounts/refresh/challenge", "/v1/accounts/refresh":
+		d.refreshAccount(w, r, token, r.URL.Path == "/v1/accounts/refresh/challenge")
 		return
 	}
 	if lease, ok := strings.CutPrefix(r.URL.Path, rendezvous.PresencePath); ok {
@@ -41,9 +45,13 @@ func (d *Directory) serve(w http.ResponseWriter, r *http.Request, removeRooms fu
 		if !method(w, r, http.MethodDelete) {
 			return
 		}
-		d.mu.Lock()
-		delete(d.logins, sha256.Sum256([]byte(token)))
-		d.mu.Unlock()
+		if err := d.endLogin(sha256.Sum256([]byte(token))); errors.Is(err, errMissing) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		} else if err != nil {
+			http.Error(w, "sign-out unavailable", http.StatusServiceUnavailable)
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	case "/v1/devices":
 		d.devices(w, r, user)
@@ -89,7 +97,9 @@ func (d *Directory) authenticate(w http.ResponseWriter, r *http.Request, token s
 	if !decodeJSON(w, r, &request, 2048) {
 		return
 	}
-	if !usernamePattern.MatchString(request.User) || len(request.Password) < 12 || len(request.Password) > 128 {
+	remember := r.Header.Get("X-Romate-Remember-Device")
+	if !usernamePattern.MatchString(request.User) || len(request.Password) < 12 || len(request.Password) > 128 ||
+		remember != "" && !rendezvous.ValidDeviceID(remember) {
 		http.Error(w, "invalid account format", http.StatusBadRequest)
 		return
 	}
@@ -125,12 +135,12 @@ func (d *Directory) authenticate(w http.ResponseWriter, r *http.Request, token s
 			return
 		}
 	}
-	session, err := d.startLogin(request.User)
+	tokens, err := d.startAccountLogin(request.User, remember)
 	if err != nil {
 		http.Error(w, "login unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	replyJSON(w, http.StatusOK, map[string]string{"token": session})
+	replyJSON(w, http.StatusOK, tokens)
 }
 
 func (d *Directory) devices(w http.ResponseWriter, r *http.Request, user string) {

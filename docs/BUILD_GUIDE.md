@@ -40,7 +40,7 @@ go build -trimpath -o out/windows/Release/romate-lan-host.exe ./apps/windows-hos
 
 选择「局域网邀请」时，核对本机 IPv4 地址和端口。点击「开始共享」后把一次性邀请复制给 Android。收到请求后核对两端显示的代码，选择本次允许的键鼠或系统声音权限，再点击「允许连接」。窗口和托盘菜单都能停止共享，关闭主窗口也会结束会话。
 
-使用「跨网邀请」或「在线设备目录」时，从已注入 `ROMATE_ENROLLMENT_TOKEN` 或 `ROMATE_DEVICE_TOKEN` 的终端打开 `Romate.exe`。在窗口填写 HTTPS 信令地址，按需在「证书与设备绑定」填写私有证书和设备身份目录。在线设备目录需要已登记的主机凭证及已绑定的端点。 [账号准备](#使用账号查看在线设备) · [图形版验收](TEST_PLAN.md#windows-图形被控端)
+使用「跨网邀请」或「自动连接（已绑定设备）」时，在「连接设置」填写 HTTPS 地址和从 Android 复制的 Windows 注册凭证。实验室证书及自定义身份目录位于「证书与设备绑定」。也可继续从已注入 `ROMATE_ENROLLMENT_TOKEN` 或 `ROMATE_DEVICE_TOKEN` 的终端打开图形版。成功开始共享后，Windows 按当前用户加密保存配置。 [首次设置](#已保存设备密码连接) · [图形版验收](TEST_PLAN.md#windows-图形被控端)
 
 ## Android 验证 APK
 
@@ -153,7 +153,7 @@ go build -trimpath -o out/windows/Release/romate-test-turn.exe ./scripts/fixture
 
 ## 使用账号查看在线设备
 
-先按 [账号部署步骤](DEPLOYMENT.md#账号和设备目录) 启动信令服务。打开 Android 的「账号与在线设备」，输入 HTTPS 地址、账号和密码。使用实验室证书时填写 SHA-256 证书指纹。首次注册点击「注册」展开注册令牌字段，填写部署方分发的令牌，再点击「注册」。已有账号直接登录。
+先按 [账号部署步骤](DEPLOYMENT.md#账号和设备目录) 启动信令服务。打开 Android 的「已保存设备」，首次填写 HTTPS 地址、账号和密码。使用实验室证书时填写 SHA-256 证书指纹。注册时点击「注册」展开注册令牌字段，填写部署方分发的令牌，再点击「注册」。已有账号直接登录。
 
 在账号下点击「添加 Windows」，命名并生成注册凭证。安全保存凭证，然后在 Windows PowerShell 中输入它并按原流程启动主机。
 
@@ -165,6 +165,10 @@ Remove-Item Env:ROMATE_DEVICE_TOKEN
 
 测试自签证书时追加 `-signal-ca`。运行中的 Windows 主机会在列表显示「在线」，退出后标为「离线」。首次访问时，从 Android 连接页输入 Windows 终端给出的短期邀请，核对并批准以保存两端的端点身份。
 
-### 从在线设备列表连接
+### 已保存设备密码连接
 
-首次绑定完成后，在 Windows 启动命令中以 `-directory` 取代 `-pair-device`，保留同一个 `-device-dir` 和此前登记的 `ROMATE_DEVICE_TOKEN`。登录 Android 账号页后，点击在线 Windows 设备下的「连接」。在 Windows 核对并输入 `allow <核对码>`，使用已启用的键鼠控制时按既有流程输入 `control <核对码>`。Android 断开后，Windows 继续等待请求。使用 Android 返回键回到账号页，或在 Windows 输入 `stop` 停止监听。
+1. 首次在 Android 点击「添加 Windows」，将生成的凭证粘贴到 Windows Romate 的「Windows 注册凭证」。使用「跨网邀请」，勾选「允许首次绑定」，用一次性邀请连接并在 Windows 核对、批准。
+2. 停止共享，将 Windows 切换到「自动连接（已绑定设备）」，勾选「允许已绑定设备用密码连接」并设置设备密码。至少使用 12 个字符。按需勾选键鼠、声音、文本剪贴板和文件权限，然后开始共享。Windows 保留同一个设备身份目录，以识别已绑定的 Android。
+3. 以后保持 Windows 共享运行。从 Android 的「已保存设备」点击这台电脑，输入设备连接密码即可连接。账号凭已保存的 Android 身份自动续期，应用通过 ICE 优先直连，必要时使用已部署的 TURN。
+
+没有设备密码时可点击「申请连接」，等 Windows 确认并授予本次权限。这个选项在设备密码已启用时也可使用。Windows 可随时停止共享。关闭密码连接时停止共享，取消勾选后重新开始，已有设备只通过本机逐次确认连接。更换密码同样先停止共享，再输入新密码并开始。凭据过期或清除应用数据后需要重新登录，设备重装后按需要重新绑定。 [验收用例](TEST_PLAN.md#已保存设备密码连接)

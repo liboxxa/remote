@@ -11,14 +11,18 @@ import (
 	"encoding/base64"
 	"errors"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
-	DirectoryMode        = "bound"
-	DirectoryKeyKind     = "directory-key"
-	DirectoryRequestKind = "directory-request"
-	HostConnectionPath   = "/v1/host/connections/"
-	MaxDirectoryProof    = 768
+	DirectoryMode         = "bound"
+	DirectoryKeyKind      = "directory-key"
+	DirectoryRequestKind  = "directory-request"
+	HostConnectionPath    = "/v1/host/connections/"
+	MaxDirectoryProof     = 768
+	DirectoryPasswordMode = "password/1"
+	DirectoryPasswordMax  = 128
 )
 
 type DirectoryPublication struct {
@@ -83,24 +87,66 @@ func directoryCipher(key *ecdh.PrivateKey, public string, digest [32]byte) (ciph
 	return cipher.NewGCM(block)
 }
 
-func OpenDirectorySeed(key *ecdh.PrivateKey, envelope string, digest [32]byte) ([32]byte, error) {
+// ValidDirectoryPassword applies the same policy to enrollment and received passwords.
+func ValidDirectoryPassword(password []byte) bool {
+	if len(password) > DirectoryPasswordMax || !utf8.Valid(password) || utf8.RuneCount(password) < 12 {
+		return false
+	}
+	for len(password) != 0 {
+		character, size := utf8.DecodeRune(password)
+		if unicode.IsControl(character) {
+			return false
+		}
+		password = password[size:]
+	}
+	return true
+}
+
+func OpenDirectoryEnvelope(key *ecdh.PrivateKey, envelope string, digest [32]byte, allowPassword bool) ([32]byte, []byte, error) {
 	var seed [32]byte
 	public, box, ok := strings.Cut(envelope, "\n")
-	if !ok || len(box) != 80 {
-		return seed, errors.New("invalid directory seed length")
+	const nonceAndTagSize = 12 + 16
+	passwordMode := len(box) != base64.RawURLEncoding.EncodedLen(len(seed)+nonceAndTagSize)
+	if !ok || passwordMode && !allowPassword {
+		return seed, nil, errors.New("invalid directory envelope mode")
+	}
+	size := len(seed)
+	if passwordMode {
+		size += 1 + DirectoryPasswordMax
+	}
+	if len(box) != base64.RawURLEncoding.EncodedLen(size+nonceAndTagSize) {
+		return seed, nil, errors.New("invalid directory envelope length")
 	}
 	encrypted, err := base64.RawURLEncoding.Strict().DecodeString(box)
 	if err != nil {
-		return seed, err
+		return seed, nil, err
+	}
+	if len(encrypted) != size+nonceAndTagSize {
+		return seed, nil, errors.New("invalid directory ciphertext length")
 	}
 	aead, err := directoryCipher(key, public, digest)
 	if err != nil {
-		return seed, err
+		return seed, nil, err
 	}
-	size := aead.NonceSize()
-	raw, err := aead.Open(seed[:0], encrypted[:size], encrypted[size:], digest[:])
-	if err != nil || len(raw) != len(seed) {
-		return [32]byte{}, errors.New("could not authenticate directory seed")
+	nonceSize := aead.NonceSize()
+	raw, err := aead.Open(nil, encrypted[:nonceSize], encrypted[nonceSize:], digest[:])
+	if err != nil || len(raw) != size {
+		clear(raw)
+		return seed, nil, errors.New("could not authenticate directory envelope")
 	}
-	return seed, nil
+	defer clear(raw)
+	var password []byte
+	if passwordMode {
+		count := int(raw[len(seed)])
+		if count < 12 || count > DirectoryPasswordMax {
+			return seed, nil, errors.New("invalid device connection password")
+		}
+		field := raw[len(seed)+1 : len(seed)+1+count]
+		if !ValidDirectoryPassword(field) {
+			return seed, nil, errors.New("invalid device connection password")
+		}
+		password = append(password, field...)
+	}
+	copy(seed[:], raw)
+	return seed, password, nil
 }

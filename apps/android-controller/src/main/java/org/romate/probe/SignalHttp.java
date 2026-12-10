@@ -71,6 +71,11 @@ final class SignalHttp {
 
     Reply send(URI url, String method, String bearer, String contentType, byte[] body,
             int timeout, int limit) throws IOException {
+        return send(url, method, bearer, contentType, body, timeout, limit, null);
+    }
+
+    Reply send(URI url, String method, String bearer, String contentType, byte[] body,
+            int timeout, int limit, String rememberDevice) throws IOException {
         if (cancelled) throw new IOException("连接已取消");
         HttpsURLConnection https = (HttpsURLConnection) url.toURL().openConnection(Proxy.NO_PROXY);
         if (!connection.compareAndSet(null, https)) {
@@ -87,6 +92,7 @@ final class SignalHttp {
             if (bearer != null && !bearer.isEmpty()) {
                 https.setRequestProperty("Authorization", "Bearer " + bearer);
             }
+            if (rememberDevice != null) https.setRequestProperty("X-Romate-Remember-Device", rememberDevice);
             if (body != null) {
                 https.setRequestProperty("Content-Type", contentType);
                 https.setDoOutput(true);

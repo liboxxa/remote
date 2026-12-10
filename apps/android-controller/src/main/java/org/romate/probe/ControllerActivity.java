@@ -18,7 +18,6 @@ import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
-import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceRequest;
@@ -112,10 +111,10 @@ public class ControllerActivity extends Activity {
         var name = appearance.label("Romate", 25, SessionAppearance.INK, true);
         name.setAccessibilityHeading(true);
         header.addView(name, new LinearLayout.LayoutParams(0, appearance.dp(44), 1));
-        mode = appearance.label("远程桌面", 12, SessionAppearance.CYAN, true);
+        mode = appearance.label("远程桌面", 12, SessionAppearance.ACCENT, true);
         mode.setGravity(Gravity.CENTER);
         mode.setPadding(appearance.dp(12), appearance.dp(5), appearance.dp(12), appearance.dp(5));
-        mode.setBackground(appearance.shape(0x66204860, 0x7769b8ce, 14));
+        mode.setBackground(appearance.shape(SessionAppearance.ACCENT_SURFACE, 0, 8));
         header.addView(mode);
         layout.addView(header, new LinearLayout.LayoutParams(-1, -2));
 
@@ -131,9 +130,9 @@ public class ControllerActivity extends Activity {
         var heading = appearance.label("连接 Windows", 22, SessionAppearance.INK, true);
         heading.setAccessibilityHeading(true);
         card.addView(heading);
-        var hint = appearance.label("粘贴主机上的一次性邀请，并在 Windows 确认连接。", 14,
-                SessionAppearance.MUTED, false);
-        addSpaced(card, hint, appearance.dp(8), -2);
+        var account = appearance.button("已保存设备", true, false);
+        account.setOnClickListener(view -> startActivity(new Intent(this, AccountActivity.class)));
+        addSpaced(card, account, appearance.dp(12), appearance.dp(48));
         var invitationLabel = appearance.label("一次性邀请", 12, SessionAppearance.INK, true);
         invitation = new EditText(this);
         invitation.setId(View.generateViewId());
@@ -142,32 +141,24 @@ public class ControllerActivity extends Activity {
         invitation.setHint("粘贴邀请");
         invitation.setSingleLine();
         invitation.setTextSize(15);
-        invitation.setTextColor(SessionAppearance.INK);
-        invitation.setHintTextColor(SessionAppearance.MUTED);
-        invitation.setPadding(appearance.dp(12), 0, appearance.dp(12), 0);
-        invitation.setBackground(appearance.shape(0xc00a1827, 0x886487a5, 12));
-        invitation.setOnFocusChangeListener((view, focused) -> view.setBackground(
-                appearance.shape(0xc00a1827, focused ? SessionAppearance.CYAN : 0x886487a5, 12)));
+        appearance.field(invitation);
         invitation.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         invitation.setFilters(new InputFilter[] { new InputFilter.LengthFilter(512) });
         invitation.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         invitation.setSaveEnabled(false);
         addSpaced(card, invitation, appearance.dp(6), appearance.dp(48));
 
-        connect = appearance.button("连接", true, false);
+        connect = appearance.button("连接", false, false);
         connect.setEnabled(false);
         connect.setOnClickListener(view -> connect());
         addSpaced(card, connect, appearance.dp(10), appearance.dp(48));
         bindings = getSharedPreferences("bound-windows-v1", MODE_PRIVATE);
-        devices = appearance.button("已绑定设备", false, false);
+        devices = appearance.button("设备绑定管理", false, false);
         devices.setOnClickListener(view -> showDevices());
         addSpaced(card, devices, appearance.dp(8), appearance.dp(48));
         var probe = appearance.button("本地解码测试", false, false);
         probe.setOnClickListener(view -> startActivity(new Intent(this, ProbeActivity.class)));
         addSpaced(card, probe, appearance.dp(8), appearance.dp(48));
-        var account = appearance.button("账号与在线设备", false, false);
-        account.setOnClickListener(view -> startActivity(new Intent(this, AccountActivity.class)));
-        addSpaced(card, account, appearance.dp(8), appearance.dp(48));
 
         var center = new LinearLayout(this);
         center.setOrientation(LinearLayout.VERTICAL);
@@ -183,10 +174,10 @@ public class ControllerActivity extends Activity {
         stage.addView(landing, new FrameLayout.LayoutParams(-1, -1));
 
         receiver = new WebView(this);
-        receiver.setBackgroundColor(0xff090f1b);
+        receiver.setBackgroundColor(0xff171a20);
         receiver.setVisibility(View.INVISIBLE);
         receiver.setClipToOutline(true);
-        receiver.setBackground(appearance.shape(0xff090f1b, 0x556B93AC, 16));
+        receiver.setBackground(appearance.shape(0xff171a20, SessionAppearance.BORDER, 10));
         receiver.getSettings().setJavaScriptEnabled(true);
         receiver.getSettings().setAllowFileAccess(false);
         receiver.getSettings().setAllowContentAccess(false);
@@ -202,7 +193,7 @@ public class ControllerActivity extends Activity {
         statusBar.setVisibility(View.GONE);
         statusBar.setOrientation(LinearLayout.VERTICAL);
         statusBar.setPadding(appearance.dp(12), appearance.dp(4), appearance.dp(6), appearance.dp(4));
-        statusBar.setBackground(appearance.shape(0xe7192b3d, 0x556b93ac, 16));
+        statusBar.setBackground(appearance.glass());
         status = appearance.label("先在 Windows 启动 Romate 主机。", 13, SessionAppearance.MUTED, false);
         statusBar.addView(status, new LinearLayout.LayoutParams(-1, -2));
         var actions = new LinearLayout(this);
@@ -223,17 +214,13 @@ public class ControllerActivity extends Activity {
         addSessionAction(actions, files.button(), appearance);
         disconnect = appearance.button("断开", false, true);
         disconnect.setVisibility(View.GONE);
-        disconnect.setOnClickListener(view -> stop("已断开。"));
+        disconnect.setOnClickListener(view -> disconnectByUser());
         addSessionAction(actions, disconnect, appearance);
         addSpaced(layout, footer, appearance.dp(12), -2);
 
         layout.setFocusableInTouchMode(true);
         setContentView(root);
-        var bars = getWindow().getInsetsController();
-        if (bars != null) {
-            bars.setSystemBarsAppearance(0, WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                    | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
-        }
+        appearance.lightBars(getWindow());
         layout.requestFocus();
         receiver.loadUrl(PAGE);
     }
@@ -262,6 +249,10 @@ public class ControllerActivity extends Activity {
 
     protected String takeStartupInvitation() {
         return null;
+    }
+
+    protected void disconnectByUser() {
+        stop("已断开。");
     }
 
     private void connect() {
@@ -373,10 +364,7 @@ public class ControllerActivity extends Activity {
         outgoing.setHint("发给 Windows 的文字");
         outgoing.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         outgoing.setSaveEnabled(false);
-        outgoing.setTextColor(SessionAppearance.INK);
-        outgoing.setHintTextColor(SessionAppearance.MUTED);
-        outgoing.setPadding(appearance.dp(12), appearance.dp(8), appearance.dp(12), appearance.dp(8));
-        outgoing.setBackground(appearance.shape(0xc00a1827, 0x886487a5, 12));
+        appearance.field(outgoing);
         addSpaced(panel, outgoing, appearance.dp(12), -2);
         var read = appearance.button("读取本机剪贴板", false, false);
         read.setOnClickListener(view -> {

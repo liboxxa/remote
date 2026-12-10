@@ -24,20 +24,22 @@ const (
 var usernamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{2,31}$`)
 
 type Directory struct {
-	db       *bolt.DB
-	now      func() time.Time
-	signup   [32]byte
-	workers  chan struct{}
-	mu       sync.Mutex
-	logins   map[[32]byte]login
-	limits   map[string]attempts
-	online   map[string]presence
-	requests map[string]directoryRequest
+	db         *bolt.DB
+	now        func() time.Time
+	signup     [32]byte
+	workers    chan struct{}
+	mu         sync.Mutex
+	logins     map[[32]byte]login
+	challenges map[[32]byte]loginChallenge
+	limits     map[string]attempts
+	online     map[string]presence
+	requests   map[string]directoryRequest
 }
 
 type login struct {
-	user    string
-	expires time.Time
+	user       string
+	expires    time.Time
+	remembered [32]byte
 }
 
 type attempts struct {
@@ -81,6 +83,11 @@ func (d *Directory) sweep() {
 	for key, value := range d.logins {
 		if !now.Before(value.expires) {
 			delete(d.logins, key)
+		}
+	}
+	for key, value := range d.challenges {
+		if !now.Before(value.expires) {
+			delete(d.challenges, key)
 		}
 	}
 	for key, value := range d.limits {
@@ -147,20 +154,6 @@ func (d *Directory) allowAttempt(remote, user string) bool {
 		return value.limit.AllowN(now, 1)
 	}
 	return allow("ip:"+addressGroup(remote), 4*time.Second, 16) && allow("user:"+user, 15*time.Second, 8)
-}
-
-func (d *Directory) startLogin(user string) (string, error) {
-	token, err := rendezvous.RandomToken(32)
-	if err != nil {
-		return "", err
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if len(d.logins) >= 2048 {
-		return "", errLimit
-	}
-	d.logins[sha256.Sum256([]byte(token))] = login{user, d.now().Add(loginTTL)}
-	return token, nil
 }
 
 func (d *Directory) operator(token string) string {

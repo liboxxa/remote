@@ -26,9 +26,11 @@ Windows 通过可信渠道把高熵邀请交给预期的访客，Android 同时�
 
 ## 操作员账号和在线状态
 
-账号密码通过 Argon2id 和各自的随机盐保存。登录按账号与来源网络限速，密码哈希计算最多四个并行。注册还要求独立的部署注册令牌。操作员会话与 Windows 注册使用不同的凭证，服务在发放后只保存其哈希。每个账号的云端设备目录仅对本账号可见，登记凭证只能用于该设备的信令注册和在线租约。账号登记与持久端点配对同时生效时，Windows 仍要求本机逐次批准。 [账号 API](API.md#操作员账号和注册设备) · [OWASP 密码存储](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)
+账号密码通过 Argon2id 和各自的随机盐保存。登录按账号与来源网络限速，密码哈希计算最多四个并行。注册另需部署注册令牌。操作员登录、续期与 Windows 注册使用独立凭证，服务只保存随机凭证的哈希。续期还需绑定的 Android Keystore 私钥签发一次性挑战。客户端用 Keystore 保护本机凭证，退出登录会让服务撤销续期授权。 [账号 API](API.md#操作员账号和注册设备) · [Android Keystore](https://developer.android.com/privacy-and-security/keystore)
 
 从目录连接要求已完成端点绑定。Android 验证 Windows 持久身份为当前租约签发的临时公钥，Windows 验证请求来自指定且仍在信任列表中的 Android 持久身份。ECDH、HKDF-SHA256 与 AES-GCM 将会合种子绑定至租约、会合和两端身份。服务只转发签名信封，SDP 继续使用现有会合加密。协商待许可时 Windows 不启动屏幕编码或键鼠输入。 [目录 API](API.md#从目录发起连接) · [HKDF 标准](https://www.rfc-editor.org/rfc/rfc5869.html)
+
+设备密码连接默认关闭。Windows 本机启用时同时选定该类会话的权限，可用停止共享立即结束会话。密码随绑定身份和同一租约在端到端加密信封内交给 Windows。主机验证绑定及密码后才开始会合，并按速率限制猜测。点击「申请连接」时使用独立的无密码请求，由 Windows 本机核验和批准。错误密码的请求直接被拒绝。密码验证器以独立随机盐和 Argon2id 派生，保存时再由本机 Windows 当前用户的 DPAPI 保护。Windows 的设备注册凭证和连接配置同样用 DPAPI 保存。 [OWASP 密码存储](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html) · [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata)
 
 短时恢复仅作用于原来已批准的连接。发现网络中断后，Windows 释放远程按下的键和按钮，暂停注入。恢复时，同一有序输入通道上的新同步确认会先排空早于它的旧消息。鼠标移动使用新的轮次，旧移动包在恢复后继续丢弃。用户手动断开或恢复窗口用尽时结束当前会话。 [恢复协议](PROTOCOL.md#原会话恢复)
 

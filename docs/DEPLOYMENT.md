@@ -13,7 +13,7 @@ CGO_ENABLED=0 go build -trimpath -o out/romate-signaling ./cmd/romate-signaling
 
 ### 账号和设备目录
 
-向服务追加 `-accounts-db /var/lib/romate/accounts.db`，用服务账户独占本地数据库目录并限制文件读取权限。账号和设备登记保存在 bbolt，登录会话和在线状态随服务进程重建。服务只允许一个实例打开该数据库文件。需要账号注册时，由服务管理器注入 `ROMATE_SIGNUP_TOKEN`。该令牌使用独立的 32 字节随机数，以无填充 Base64url 编码。登记完毕后可移除注册令牌并重启，已注册账号仍可登录。
+向服务追加 `-accounts-db /var/lib/romate/accounts.db`，用服务账户独占本地数据库目录并限制文件读取权限。账号、设备登记和已记住设备的续期凭证哈希保存在 bbolt。登录令牌和在线状态在服务重启后更新。已记住的 Android 可以用设备签名重新取得登录令牌。服务只允许一个实例打开该数据库文件。需要账号注册时，由服务管理器注入 `ROMATE_SIGNUP_TOKEN`。该令牌使用独立的 32 字节随机数，以无填充 Base64url 编码。登记完毕后可移除注册令牌并重启，已注册账号仍可登录。
 
 仅使用逐设备注册时，服务无需配置全局 `ROMATE_ENROLLMENT_TOKEN`。Windows 主机改用操作员创建的 `ROMATE_DEVICE_TOKEN`，并启用本地 `-device-dir`。每个凭证独立撤销。 [账号和设备操作](BUILD_GUIDE.md#使用账号查看在线设备) · [接口](API.md#操作员账号和注册设备)
 

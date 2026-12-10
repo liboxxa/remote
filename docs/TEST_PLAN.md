@@ -66,6 +66,16 @@
 - 使用 `python scripts/Test-LanEmulator.py --listen <Windows地址和端口> --desktop --desktop-events --stop-on-host`。脚本使用相同的本地管道连接隔离 Android 模拟器，核对实际 H.264 解码和 Windows 主动断开。另以 `--deny-session` 验证拒绝。`--signal <HTTPS地址> --signal-ca <测试证书>` 可代替 `--listen` 验证跨网邀请协议。
 - Windows 10 兼容和不同 DPI 下的窗口布局、系统 Acrylic 视觉效果以及托盘交互需要分别检查。 [图形版构建](BUILD_GUIDE.md#windows-图形被控端)
 
+## 已保存设备密码连接
+
+在独立的本机 HTTPS 信令实例启用 `-accounts-db`，设置临时 `ROMATE_SIGNUP_TOKEN`，并安装新版 Android APK。用已构建的图形主机内核运行：
+
+```powershell
+python scripts/Test-SavedDeviceEmulator.py --signal https://192.168.1.30:4852 --signal-ca out/signaling-test/server.pem
+```
+
+脚本用合成账号和设备凭证完成首次审批，重开模拟器应用而无需再次输入账号密码。验证错误设备密码被拒绝、正确密码直接取得预设键鼠权限，以及密码启用期间，无密码申请也能在 Windows 明确批准后取得控制。关闭密码权限后，确认设备恢复全量逐次审批。使用已部署的本机 TURN UDP 测试中继时可追加 `--relay-udp-port 8478`。脚本先测直连，然后仅在专用模拟器对非中继端口临时屏蔽 UDP，验证同一入口自动选择 TURN。Go 测试覆盖信令重启续期、错误签名、重放、退出撤销、密码限速、持久化和更换密码。 [构建与设置](BUILD_GUIDE.md#已保存设备密码连接)
+
 ## 文本剪贴板
 
 使用新构建的图形主机和专用 Android 模拟器。用以下命令验证批准和未批准两种会话。将地址替换为本机私有 IPv4 与端口。

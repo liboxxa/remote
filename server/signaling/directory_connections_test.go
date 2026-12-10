@@ -34,11 +34,11 @@ func TestDirectoryRoutesSingleConnectionToAuthorizedLease(t *testing.T) {
 	server := httptest.NewTLSServer(handler)
 	defer server.Close()
 	start := func(user string) string {
-		login, err := d.startLogin(user)
+		login, err := d.startAccountLogin(user, "")
 		if err != nil {
 			t.Fatal(err)
 		}
-		return login
+		return login.Token
 	}
 	owner, second, outsider := start("owner"), start("owner"), start("outsider")
 	device, host, err := d.addDevice("owner", "Test Windows")

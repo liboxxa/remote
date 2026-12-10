@@ -83,8 +83,8 @@ func openDesktopInput(ctx context.Context, stop context.CancelFunc) (inputDevice
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		// This window owns an OS message queue. Retire the thread with the window.
 		runtime.LockOSThread()
-		defer runtime.UnlockOSThread()
 		if !defaultInputDesktop() {
 			ready <- opened{err: errors.New("the normal interactive Windows desktop is unavailable")}
 			return
@@ -257,7 +257,7 @@ func showInputStatus() (uintptr, error) {
 		instance: instance, name: uintptr(unsafe.Pointer(name)), background: 6,
 	}
 	atom, _, err := registerClass.Call(uintptr(unsafe.Pointer(&class)))
-	if atom == 0 {
+	if atom == 0 && !errors.Is(err, windows.ERROR_CLASS_ALREADY_EXISTS) {
 		return 0, fmt.Errorf("register control status window: %w", err)
 	}
 	const width = 390
@@ -277,7 +277,7 @@ func showInputStatus() (uintptr, error) {
 		for _, attribute := range []struct {
 			id    uintptr
 			value int32
-		}{{20, 1}, {33, 2}, {38, 3}} {
+		}{{20, 0}, {33, 2}, {38, 3}} {
 			backdrop.Call(hwnd, attribute.id, uintptr(unsafe.Pointer(&attribute.value)), 4)
 		}
 	}

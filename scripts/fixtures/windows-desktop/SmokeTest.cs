@@ -21,7 +21,8 @@ namespace Romate.Desktop
             var window = DesktopHost.LoadWindow();
             try
             {
-                var controller = new DesktopHost(window);
+                var controller = new DesktopHost(window, false);
+                ((TextBlock)window.FindName("HostName")).Text = "测试电脑";
                 var address = (ComboBox)window.FindName("LanAddress");
                 address.ItemsSource = new[] { "192.168.1.20" };
                 address.SelectedIndex = 0;
@@ -93,6 +94,27 @@ namespace Romate.Desktop
                 controller.Receive(new Dictionary<string, object> { { "type", "file-unavailable" } });
                 if (filePanel.Visibility != Visibility.Collapsed)
                     throw new InvalidOperationException("File reception stayed visible after channel shutdown.");
+
+                controller.ShowRunning(false);
+                var mode = (ComboBox)window.FindName("ConnectionMode");
+                mode.SelectedIndex = 2;
+                var allowPassword = (CheckBox)window.FindName("PasswordAccess");
+                var passwordSettings = (StackPanel)window.FindName("NewPasswordSettings");
+                if (allowPassword.IsChecked != false || passwordSettings.Visibility != Visibility.Collapsed)
+                    throw new InvalidOperationException("Password access must be off at first setup.");
+                allowPassword.IsChecked = true;
+                if (passwordSettings.Visibility != Visibility.Visible)
+                    throw new InvalidOperationException("Enabling password access did not show its settings.");
+                controller.Receive(new Dictionary<string, object> { { "type", "online" }, { "password", true } });
+                Capture(target, Path.Combine(arguments[0], "password-setup.png"));
+                ((Expander)window.FindName("ConnectionSetup")).IsExpanded = false;
+                controller.ShowRunning(true);
+                Capture(target, Path.Combine(arguments[0], "password.png"));
+                controller.Receive(new Dictionary<string, object> { { "type", "connecting" }, { "password", true } });
+                if (!((TextBlock)window.FindName("SessionText")).Text.Contains("连接密码"))
+                    throw new InvalidOperationException("Password authentication was not indicated at the host.");
+                mode.SelectedIndex = 0;
+                ((Expander)window.FindName("ConnectionSetup")).IsExpanded = true;
 
                 TestHostProcess(window, controller);
                 Console.WriteLine("Windows desktop XAML and approval state verified.");
