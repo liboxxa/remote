@@ -27,6 +27,11 @@ namespace Romate.Desktop
                 TestReleaseFeed(arguments[0], arguments[2]);
                 return 0;
             }
+            if (arguments.Length == 2 && arguments[1] == "--version-appearance")
+            {
+                TestVersionAppearance(arguments[0]);
+                return 0;
+            }
             bool liveClipboard = arguments.Length == 2 && arguments[1] == "--clipboard-sync";
             if (arguments.Length != 1 && arguments.Length != 3 && !liveClipboard) return 2;
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
@@ -261,6 +266,64 @@ namespace Romate.Desktop
             }
             if (!verified) throw new InvalidOperationException("Windows did not display the running version and signed update.");
             Console.WriteLine("Windows displayed both versions and the verified update action.");
+        }
+
+        private static void TestVersionAppearance(string output)
+        {
+            var application = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            var window = DesktopHost.LoadWindow();
+            var controller = new DesktopHost(window, false);
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+            string current = ReleaseUpdates.CurrentVersion.ToString(3);
+            bool readable = false;
+            timer.Tick += delegate {
+                foreach (Window candidate in application.Windows)
+                {
+                    if (candidate.Title != "版本与更新") continue;
+                    var panel = (StackPanel)candidate.Content;
+                    var versions = (TextBlock)panel.Children[0];
+                    var surface = candidate.Background as SolidColorBrush;
+                    var ink = versions.Foreground as SolidColorBrush;
+                    var bitmap = new RenderTargetBitmap((int)Math.Ceiling(panel.ActualWidth + panel.Margin.Left + panel.Margin.Right),
+                        (int)Math.Ceiling(panel.ActualHeight + panel.Margin.Top + panel.Margin.Bottom), 96, 96, PixelFormats.Pbgra32);
+                    bitmap.Render(candidate);
+                    var pixel = new byte[4];
+                    bitmap.CopyPixels(new Int32Rect(12, 12, 1, 1), pixel, 4, 0);
+                    readable = surface != null && surface.Color.A == 255 && pixel[3] == 255 &&
+                        pixel[2] > 200 && pixel[1] > 200 && pixel[0] > 200 &&
+                        ink != null && ink.Color.R < 75 && ink.Color.G < 75 && ink.Color.B < 75 &&
+                        versions.Text.Contains("当前版本  " + current);
+                    var png = new PngBitmapEncoder();
+                    png.Frames.Add(BitmapFrame.Create(bitmap));
+                    using (var file = File.Create(Path.Combine(output, "version-dialog.png"))) png.Save(file);
+                    candidate.Close();
+                    break;
+                }
+            };
+            try
+            {
+                Directory.CreateDirectory(output);
+                window.Show();
+                window.Background = Brushes.Transparent;
+                timer.Start();
+                ((Button)window.FindName("OpenUpdates")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                if (!readable) throw new InvalidOperationException("The acrylic owner's update dialog must render opaque, light and readable.");
+                var footer = (TextBlock)window.FindName("HomeVersion");
+                if (footer == null || footer.Text != "v" + current || !footer.IsVisible)
+                    throw new InvalidOperationException("The Windows home footer must display the running version on the right.");
+                var home = (FrameworkElement)window.Content;
+                var corner = footer.TranslatePoint(new Point(footer.ActualWidth, footer.ActualHeight), home);
+                if (corner.X < home.ActualWidth * 0.85 || corner.Y < home.ActualHeight * 0.85)
+                    throw new InvalidOperationException("The Windows home version is not in the lower-right corner.");
+                Capture(home, Path.Combine(output, "version-home.png"), (int)home.ActualWidth, (int)home.ActualHeight);
+            }
+            finally
+            {
+                timer.Stop();
+                controller.Exit();
+                application.Shutdown();
+            }
+            Console.WriteLine("Windows rendered a readable update dialog and the current version on the home footer.");
         }
 
         private static void TestLocalDeviceCard(string output)

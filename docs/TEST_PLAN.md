@@ -77,6 +77,10 @@
 
 在隔离 Android 模拟器安装旧 APK，运行 `python scripts/Test-ReleaseUpdateEmulator.py --current <旧版> --latest <新版>`。脚本验证后台更新提示、双版本显示、系统安装确认、覆盖后实际版本与重新检查状态。只有模拟器运行在环回 HTTPS 测试环境时，使用 adb reverse 连接主机测试端口。正式发布另验公网证书信任、旧版接入及覆盖安装保留的真实配置。 [发布步骤](BUILD_GUIDE.md#签名更新包)
 
+### 版本界面
+
+运行 `Romate.DesktopSmoke.exe <测试目录> --version-appearance`。自检令主窗口启用透明背景，再打开实际的「版本与更新」弹窗，核对浅色背景的渲染像素、正文颜色和当前版本。自检核对首页版本号的内容与右下角位置，并输出两张界面图。Android 在模拟器打开首页，用 `uiautomator dump` 检查右下角文字，并与 `dumpsys package org.romate.probe` 的 `versionName` 比对。
+
 ### Windows 闲时自动安装
 
 在独立信令与更新服务上使用测试产品。用相同的八位十六进制 `-TestIdentity` 给 `Build-WindowsDesktop.ps1` 和 `Build-WindowsInstaller.ps1` 构建两个版本，Windows 桌面同时预置测试信令和更新配置。旧 MSI 安装后启动，供测试源发布同一产品族的新版。测试产品的 MSI 复制为更新服务使用的 `Romate-<新版>-x64.msi` 后重新签发清单。该产品使用独立的安装路径、单实例锁和用户配置。

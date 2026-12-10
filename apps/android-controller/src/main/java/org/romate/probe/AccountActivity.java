@@ -6,6 +6,7 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -76,10 +77,12 @@ public final class AccountActivity extends Activity {
         appearance = new SessionAppearance(this);
         var root = new FrameLayout(this);
         root.addView(appearance.backdrop(), new FrameLayout.LayoutParams(-1, -1));
+        var homeLayout = new LinearLayout(this);
+        homeLayout.setOrientation(LinearLayout.VERTICAL);
+        home = homeLayout;
         var scroll = new ScrollView(this);
-        home = scroll;
         scroll.setFillViewport(true);
-        scroll.setOnApplyWindowInsetsListener((view, insets) -> {
+        homeLayout.setOnApplyWindowInsetsListener((view, insets) -> {
             var space = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
             view.setPadding(space.left + appearance.dp(18), space.top + appearance.dp(10),
                     space.right + appearance.dp(18), space.bottom + appearance.dp(10));
@@ -111,7 +114,20 @@ public final class AccountActivity extends Activity {
         status = appearance.label("", 13, SessionAppearance.MUTED, false);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         content.addView(status, new LinearLayout.LayoutParams(width, -2));
-        root.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
+        homeLayout.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        try {
+            String version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            if (!TextUtils.isEmpty(version)) {
+                var footer = appearance.label("v" + version, 12, SessionAppearance.MUTED, false);
+                var footerLayout = new LinearLayout.LayoutParams(-2, -2);
+                footerLayout.gravity = Gravity.RIGHT;
+                footerLayout.topMargin = appearance.dp(6);
+                homeLayout.addView(footer, footerLayout);
+            }
+        } catch (PackageManager.NameNotFoundException ignored) {
+            // The footer is optional if package metadata is unavailable.
+        }
+        root.addView(homeLayout, new FrameLayout.LayoutParams(-1, -1));
         progress = new ConnectionProgress(this, appearance, this::cancelConnection);
         root.addView(progress, new FrameLayout.LayoutParams(-1, -1));
         setContentView(root);

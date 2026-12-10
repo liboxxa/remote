@@ -4,6 +4,7 @@ using System.IO;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using System.Windows.Threading;
 
 namespace Romate.Desktop
@@ -126,13 +127,15 @@ namespace Romate.Desktop
             var dialog = new Window {
                 Owner = window, Title = "版本与更新", Width = 438, SizeToContent = SizeToContent.Height,
                 ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner,
-                Background = window.Background, FontFamily = window.FontFamily, FontSize = 14, ShowInTaskbar = false
+                Background = (Brush)window.FindResource("Surface"), Foreground = window.Foreground,
+                FontFamily = window.FontFamily, FontSize = 14, ShowInTaskbar = false
             };
             var panel = new StackPanel { Margin = new Thickness(22) };
             var versions = new TextBlock { LineHeight = 23 };
             var status = new TextBlock { Margin = new Thickness(0, 8, 0, 0), TextWrapping = TextWrapping.Wrap };
             var notes = new TextBlock { TextWrapping = TextWrapping.Wrap };
-            var scroll = new ScrollViewer { Content = notes, Margin = new Thickness(0, 10, 0, 0), MaxHeight = 168 };
+            var scroll = new ScrollViewer { Content = notes, Margin = new Thickness(0, 10, 0, 0), MaxHeight = 168,
+                Style = (Style)window.FindResource("CardScroll") };
             var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
                 Margin = new Thickness(0, 15, 0, 0) };
             Style style = (Style)window.FindResource(typeof(Button));
@@ -140,6 +143,7 @@ namespace Romate.Desktop
             var install = new Button { Content = "下载并安装", Style = style, Margin = new Thickness(8, 0, 0, 0) };
             var close = new Button { Content = "关闭", Style = style, IsCancel = true, Margin = new Thickness(8, 0, 0, 0) };
             var automatic = new CheckBox { Content = "空闲时自动安装更新", IsChecked = automaticUpdates,
+                Foreground = dialog.Foreground,
                 Visibility = SupportsAutomaticUpdates ? Visibility.Visible : Visibility.Collapsed, Margin = new Thickness(0, 10, 0, 0),
                 ToolTip = "等待正在进行的远程连接结束。更新后自动启动 Romate。" };
             panel.Children.Add(versions);

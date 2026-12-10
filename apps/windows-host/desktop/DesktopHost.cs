@@ -150,6 +150,7 @@ namespace Romate.Desktop
             ProfileDirectory = profileDirectory ?? DefaultProfileDirectory;
             Ui<TextBlock>("HostName").Text = Environment.MachineName;
             Ui<TextBlock>("LocalDeviceName").Text = Environment.MachineName;
+            Ui<TextBlock>("HomeVersion").Text = "v" + ReleaseUpdates.CurrentVersion.ToString(3);
             var mode = Ui<ComboBox>("ConnectionMode");
             if (rememberSettings)
             {

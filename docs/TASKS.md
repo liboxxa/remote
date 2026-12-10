@@ -20,6 +20,7 @@
 | P0 | 已保存设备输入密码并自动连接 | VERIFIED | Windows 与 Android API 35 隔离模拟器通过新入口验证直连、TURN UDP、错误密码拒绝和关闭密码授权 |
 | P1 | 设备列表重命名 | VERIFIED | WPF 验证刷新、重启及恢复，API 35 模拟器验证改名后重启、连接原设备并恢复默认 |
 | P1 | 临时密码和设备邀请链接复制 | VERIFIED | WPF 实测两种数据写入剪贴板与密码轮换，API 35 模拟器验证调用、粘贴和密码连接 |
+| P1 | 首页版本号与 Windows 更新窗口 | VERIFIED | WPF 复现透明主窗口引起的黑底并通过渲染回归，两端检查实际安装版本在首页右下角 |
 | P0 | 简化首页与数字设备 ID | VERIFIED | WPF 使用公网信令两次自动上线，模拟器验证数字 ID、首次绑定、临时密码轮换及错误密码拒绝 |
 | P0 | 浏览器内 WebRTC 媒体与数据通道 | VERIFIED | Edge H.264 与 VP8 回环 |
 | P0 | Windows 到 Android 局域网桌面观看 | VERIFIED | DXGI、NVENC、Pion 与 API 35 模拟器，实际 H.264 解码 |
