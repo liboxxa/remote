@@ -1,0 +1,376 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Threading;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.Wpf;
+
+namespace Romate.Desktop
+{
+    internal sealed partial class DesktopHost
+    {
+        private ControllerWindow controllerWindow;
+
+        private void OpenController(string code)
+        {
+            if (controllerWindow != null) { controllerWindow.Activate(); return; }
+            string origin = Ui<TextBox>("SignalAddress").Text.Trim();
+            if (origin.Length == 0) { Detail("信令服务尚未配置。"); return; }
+            controllerWindow = new ControllerWindow(window, ProgramPath("romate-lan-host.exe"), origin,
+                Ui<TextBox>("CertificatePath").Text.Trim(), ProfileDirectory, code, deviceCode);
+            controllerWindow.ConnectedDevice += delegate(string connected) { RememberControllerDevice(origin, connected); };
+            controllerWindow.Closed += delegate { controllerWindow = null; TryAutomaticUpdate(); };
+            controllerWindow.Show();
+        }
+    }
+
+    internal sealed class ControllerWindow : Window
+    {
+        private const string PageOrigin = "https://receiver.romate.invalid";
+        private const string Page = PageOrigin + "/receiver.html";
+        private static readonly Regex DeviceCode = new Regex(@"\A[1-9][0-9]{8}\z");
+        private static readonly Regex ClipboardEpoch = new Regex(@"\A[0-9a-f]{16}\z");
+        private static readonly Dictionary<string, string> Assets = new Dictionary<string, string> {
+            { "/receiver.html", "text/html" }, { "/receiver.css", "text/css" },
+            { "/receiver.js", "text/javascript" }, { "/receiver-stats.js", "text/javascript" },
+            { "/desktop-input.js", "text/javascript" }, { "/file-transfer.js", "text/javascript" }
+        };
+        private readonly string program, signal, certificate, profile, localCode;
+        private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 128 * 1024 };
+        private readonly WebView2 browser = new WebView2 { Visibility = Visibility.Hidden };
+        private readonly TextBox codeInput = new TextBox { MaxLength = 63, MinHeight = 34, Margin = new Thickness(0, 6, 0, 13) };
+        private readonly PasswordBox password = new PasswordBox { MaxLength = 128, MinHeight = 34, Margin = new Thickness(0, 6, 0, 13) };
+        private readonly TextBlock status = new TextBlock { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+        private readonly StackPanel form = new StackPanel { MaxWidth = 376, Width = 340,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        private readonly Button disconnect = new Button { Content = "断开", IsEnabled = false, Padding = new Thickness(12, 5, 12, 5) };
+        private readonly CheckBox sync = new CheckBox { Content = "剪贴板同步", IsChecked = true, IsEnabled = false, VerticalAlignment = VerticalAlignment.Center };
+        private readonly CheckBox sound = new CheckBox { Content = "声音", IsEnabled = false, VerticalAlignment = VerticalAlignment.Center };
+        private readonly TaskCompletionSource<bool> pageReady = new TaskCompletionSource<bool>();
+        private readonly DispatcherTimer clipboard = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
+        private Process worker;
+        private StreamWriter commands;
+        private Task browserSetup;
+        private int generation;
+        private bool ended, starting, sharing, peerSync, closingBrowser, closeReady;
+        private string epoch = "", receivedText;
+        private string targetCode;
+        private uint clipboardSequence;
+        internal event Action<string> ConnectedDevice;
+
+        internal ControllerWindow(Window owner, string program, string signal, string certificate, string profile,
+                                  string code, string localCode)
+        {
+            this.program = program; this.signal = signal; this.certificate = certificate;
+            this.profile = profile; this.localCode = localCode;
+            Owner = owner;
+            Title = "Romate · 远程控制";
+            Width = 1000; Height = 660; MinWidth = 510; MinHeight = 405;
+            WindowStartupLocation = WindowStartupLocation.CenterOwner;
+            FontFamily = owner.FontFamily; FontSize = 14;
+            Background = new SolidColorBrush(Color.FromRgb(243, 246, 249));
+            codeInput.Text = code ?? "";
+            System.Windows.Automation.AutomationProperties.SetName(codeInput, "设备 ID 或邀请链接");
+            System.Windows.Automation.AutomationProperties.SetName(password, "设备连接密码");
+            var root = new DockPanel();
+            var bar = new DockPanel { Margin = new Thickness(14, 8, 14, 8), LastChildFill = true };
+            DockPanel.SetDock(bar, Dock.Top);
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+            DockPanel.SetDock(actions, Dock.Right);
+            foreach (var item in new FrameworkElement[] { sync, sound, disconnect }) {
+                item.Margin = new Thickness(12, 0, 0, 0); actions.Children.Add(item);
+            }
+            bar.Children.Add(actions); bar.Children.Add(status); root.Children.Add(bar);
+            var content = new Grid();
+            content.Children.Add(browser);
+            form.Children.Add(new TextBlock { Text = "设备 ID 或邀请链接" });
+            form.Children.Add(codeInput);
+            form.Children.Add(new TextBlock { Text = "设备连接密码" });
+            form.Children.Add(password);
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+            var request = new Button { Content = "申请连接", Padding = new Thickness(13, 6, 13, 6) };
+            var connect = new Button { Content = "连接", IsDefault = true, Padding = request.Padding, Margin = new Thickness(8, 0, 0, 0) };
+            buttons.Children.Add(request); buttons.Children.Add(connect); form.Children.Add(buttons);
+            content.Children.Add(form); root.Children.Add(content); Content = root;
+            connect.Click += delegate { Start(false, false); };
+            request.Click += delegate { Start(false, true); };
+            disconnect.Click += delegate { Finish("已断开。", true); };
+            sync.Checked += delegate { ClipboardPreference(); };
+            sync.Unchecked += delegate { ClipboardPreference(); };
+            sound.Checked += delegate { Post("audio", true); };
+            sound.Unchecked += delegate { Post("audio", false); };
+            clipboard.Tick += delegate { PollClipboard(); };
+            Loaded += delegate { if (codeInput.Text.Length != 0) Start(true, false); else codeInput.Focus(); };
+            Closing += async delegate(object sender, System.ComponentModel.CancelEventArgs args) {
+                if (closeReady || browser.CoreWebView2 == null || !sharing) return;
+                args.Cancel = true;
+                if (closingBrowser) return;
+                closingBrowser = true;
+                try {
+                    await Task.WhenAny(browser.ExecuteScriptAsync("window.stopReceiver()"), Task.Delay(800));
+                    await Task.Delay(160);
+                } catch (InvalidOperationException) { }
+                closeReady = true;
+                Close();
+            };
+            Closed += delegate { ended = true; pageReady.TrySetCanceled(); Finish("", true); browser.Dispose(); };
+        }
+
+        private async void Start(bool automatic, bool approval)
+        {
+            if (worker != null || starting || ended) return;
+            string code = codeInput.Text.Trim();
+            const string invite = "romate://connect/";
+            if (code.StartsWith(invite, StringComparison.OrdinalIgnoreCase)) code = code.Substring(invite.Length);
+            if (!DeviceCode.IsMatch(code) || code == localCode) {
+                status.Text = code == localCode ? "请选择另一台 Windows 设备。" : "请输入九位设备 ID。";
+                return;
+            }
+            if (!automatic && !approval && password.Password.Length == 0) automatic = true;
+            string secret = approval || automatic ? "" : password.Password;
+            int attempt = ++generation;
+            targetCode = code;
+            starting = true;
+            form.Visibility = Visibility.Collapsed;
+            disconnect.IsEnabled = true;
+            status.Text = "正在连接…";
+            try {
+                await (browserSetup ?? (browserSetup = SetupBrowser()));
+                if (ended || !starting || generation != attempt) return;
+                var process = new Process { StartInfo = new ProcessStartInfo(program, "-controller-ui") {
+                    UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true,
+                    StandardOutputEncoding = Encoding.UTF8, WorkingDirectory = Path.GetDirectoryName(program)
+                }, EnableRaisingEvents = true };
+                process.OutputDataReceived += delegate(object sender, DataReceivedEventArgs args) {
+                    if (args.Data != null) Dispatcher.BeginInvoke(new Action(() => Receive(process, args.Data)));
+                };
+                process.Exited += delegate { Dispatcher.BeginInvoke(new Action(() => {
+                    if (worker == process) Finish("连接已结束。", false);
+                }), DispatcherPriority.Background); };
+                worker = process;
+                if (!process.Start()) throw new InvalidOperationException();
+                commands = new StreamWriter(process.StandardInput.BaseStream, new UTF8Encoding(false)) { AutoFlush = true };
+                process.BeginOutputReadLine();
+                Write(new { Signal = signal, Certificate = certificate, Profile = profile, Code = code,
+                    Password = secret, Automatic = automatic });
+                password.Clear();
+            } catch (Exception error) {
+                if (!ended && generation == attempt) Finish(error is WebView2RuntimeNotFoundException ?
+                    "此电脑需要安装 Microsoft Edge WebView2 运行时。" : "无法启动远程控制窗口。", false);
+            } finally { if (generation == attempt) starting = false; }
+        }
+
+        private async Task SetupBrowser()
+        {
+            if (browser.CoreWebView2 != null) { await pageReady.Task; return; }
+            var environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(profile, "controller-web"));
+            if (ended) return;
+            await browser.EnsureCoreWebView2Async(environment);
+            if (ended) return;
+            var core = browser.CoreWebView2;
+            core.Settings.AreDevToolsEnabled = false;
+            core.Settings.AreDefaultContextMenusEnabled = false;
+            core.Settings.AreDefaultScriptDialogsEnabled = false;
+            core.Settings.AreBrowserAcceleratorKeysEnabled = false;
+            core.NavigationStarting += delegate(object sender, CoreWebView2NavigationStartingEventArgs args) { args.Cancel = args.Uri != Page; };
+            core.NewWindowRequested += delegate(object sender, CoreWebView2NewWindowRequestedEventArgs args) { args.Handled = true; };
+            core.PermissionRequested += delegate(object sender, CoreWebView2PermissionRequestedEventArgs args) { args.State = CoreWebView2PermissionState.Deny; };
+            core.DownloadStarting += delegate(object sender, CoreWebView2DownloadStartingEventArgs args) { args.Cancel = true; };
+            core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
+            core.WebResourceRequested += delegate(object sender, CoreWebView2WebResourceRequestedEventArgs args) {
+                Uri uri;
+                string mime;
+                if (!Uri.TryCreate(args.Request.Uri, UriKind.Absolute, out uri) || uri.GetLeftPart(UriPartial.Authority) != PageOrigin ||
+                    uri.Query.Length != 0 || args.Request.Method != "GET" || !Assets.TryGetValue(uri.AbsolutePath, out mime)) {
+                    args.Response = environment.CreateWebResourceResponse(Stream.Null, 403, "Forbidden", "");
+                    return;
+                }
+                var stream = typeof(ControllerWindow).Assembly.GetManifestResourceStream("Romate.Receiver." + uri.AbsolutePath.Substring(1));
+                args.Response = environment.CreateWebResourceResponse(stream, 200, "OK", "Content-Type: " + mime + "; charset=utf-8\r\n" +
+                    "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; media-src blob:; base-uri 'none'\r\n" +
+                    "X-Content-Type-Options: nosniff\r\nCache-Control: no-store");
+            };
+            core.WebMessageReceived += ReceiveBrowser;
+            core.NavigationCompleted += delegate(object sender, CoreWebView2NavigationCompletedEventArgs args) {
+                if (args.IsSuccess) pageReady.TrySetResult(true);
+                else pageReady.TrySetException(new InvalidOperationException("receiver navigation failed"));
+            };
+            using (var script = new StreamReader(typeof(ControllerWindow).Assembly.GetManifestResourceStream("Romate.WindowsReceiver")))
+                await core.AddScriptToExecuteOnDocumentCreatedAsync(script.ReadToEnd());
+            core.Navigate(Page);
+            await pageReady.Task;
+        }
+
+        private void Receive(Process source, string data)
+        {
+            if (source != worker || ended) return;
+            var message = Parse(data);
+            if (message == null) return;
+            object value;
+            if (!message.TryGetValue("data", out value)) return;
+            switch (Text(message, "type")) {
+                case "error":
+                    string error = value as string;
+                    Finish(error == "password-required" ? "请输入设备密码，或申请被控端确认。" : error, false);
+                    break;
+                case "status": status.Text = value as string; break;
+                case "candidates": browser.Visibility = Visibility.Visible; Post("candidates", value); break;
+                case "answer":
+                case "restart-ready":
+                case "restart-candidates":
+                case "restart-defer":
+                case "restart-answer": Post(Text(message, "type"), value); break;
+            }
+        }
+
+        private void ReceiveBrowser(object sender, CoreWebView2WebMessageReceivedEventArgs args)
+        {
+            if (args.Source != Page || worker == null || ended) return;
+            var message = Parse(args.WebMessageAsJson);
+            if (message == null) return;
+            string kind = Text(message, "type");
+            string value = Text(message, "value");
+            switch (kind) {
+                case "offer": case "restart-key": case "restart-candidates": case "restart":
+                    object round;
+                    message.TryGetValue("round", out round);
+                    Write(new { Type = kind, Value = value, Round = round is int ? (int)round : 0 });
+                    break;
+                case "video":
+                    if (!sharing) {
+                        sharing = true; browser.Visibility = Visibility.Visible; browser.Focus();
+                        if (ConnectedDevice != null) ConnectedDevice(targetCode);
+                    }
+                    status.Text = value;
+                    break;
+                case "status": status.Text = value; break;
+                case "recovering":
+                    status.Text = "网络暂时中断，正在恢复…";
+                    SetClipboardEpoch("");
+                    break;
+                case "ended": Finish(value.Length == 0 ? "连接已结束。" : value, true); break;
+                case "audio-ready": sound.IsEnabled = true; break;
+                case "clipboard": SetClipboardEpoch(ClipboardEpoch.IsMatch(value) ? value : ""); break;
+                case "clipboard-peer":
+                    if (Text(message, "epoch") == epoch) { peerSync = value == "1"; UpdateClipboard(); }
+                    break;
+                case "clipboard-text":
+                    if (clipboard.IsEnabled && Text(message, "epoch") == epoch && ValidClipboard(value)) {
+                        receivedText = value; PollClipboard();
+                    }
+                    break;
+            }
+        }
+
+        private void SetClipboardEpoch(string value)
+        {
+            if (value == epoch) return;
+            epoch = value; peerSync = false; receivedText = null;
+            sync.IsEnabled = value.Length != 0;
+            ClipboardPreference();
+        }
+
+        private void ClipboardPreference()
+        {
+            if (epoch.Length != 0) Post("clipboard-preference", sync.IsChecked == true);
+            UpdateClipboard();
+        }
+
+        private void UpdateClipboard()
+        {
+            bool enabled = epoch.Length != 0 && peerSync && sync.IsChecked == true;
+            if (enabled && !clipboard.IsEnabled) { clipboardSequence = GetClipboardSequenceNumber(); clipboard.Start(); }
+            else if (!enabled) { clipboard.Stop(); receivedText = null; }
+        }
+
+        private void PollClipboard()
+        {
+            try {
+                if (receivedText != null) {
+                    var data = new DataObject(DataFormats.UnicodeText, receivedText);
+                    data.SetData("ExcludeClipboardContentFromMonitorProcessing", new MemoryStream(new byte[4]), false);
+                    Clipboard.SetDataObject(data, true);
+                    receivedText = null;
+                    clipboardSequence = GetClipboardSequenceNumber();
+                    return;
+                }
+                uint sequence = GetClipboardSequenceNumber();
+                if (sequence == 0 || sequence == clipboardSequence) return;
+                var current = Clipboard.GetDataObject();
+                if (GetClipboardSequenceNumber() != sequence) return;
+                clipboardSequence = sequence;
+                if (current == null || current.GetDataPresent("ExcludeClipboardContentFromMonitorProcessing", false)) return;
+                var text = current.GetData(DataFormats.UnicodeText, false) as string;
+                if (ValidClipboard(text)) Post("clipboard-send", new { epoch, text });
+            } catch (ExternalException) { }
+        }
+
+        private static bool ValidClipboard(string text)
+        {
+            return !String.IsNullOrEmpty(text) && text.Length <= 1000 && text.IndexOf('\0') < 0 && Encoding.UTF8.GetByteCount(text) <= 1000;
+        }
+
+        [DllImport("user32.dll")] private static extern uint GetClipboardSequenceNumber();
+
+        private void Write(object value)
+        {
+            try { if (commands != null) commands.WriteLine(json.Serialize(value)); }
+            catch (InvalidOperationException) { }
+            catch (IOException) { }
+        }
+
+        private void Post(string type, object data)
+        {
+            if (!ended && browser.CoreWebView2 != null && pageReady.Task.Status == TaskStatus.RanToCompletion)
+                browser.CoreWebView2.PostWebMessageAsJson(json.Serialize(new { type, data }));
+        }
+
+        private void Finish(string reason, bool release)
+        {
+            starting = false;
+            generation++;
+            if (release || worker != null) Post("stop", null);
+            var current = worker;
+            if (current != null) {
+                Write(new { Type = "stop" });
+                worker = null;
+                var pipe = commands;
+                commands = null;
+                try { if (pipe != null) pipe.Dispose(); } catch (IOException) { }
+                Task.Run(() => { try { if (!current.WaitForExit(3500)) current.Kill(); }
+                    catch (SystemException) { } finally { current.Dispose(); } });
+            }
+            sharing = false;
+            SetClipboardEpoch("");
+            sound.IsChecked = false; sound.IsEnabled = false;
+            browser.Visibility = Visibility.Hidden;
+            form.Visibility = Visibility.Visible;
+            disconnect.IsEnabled = false;
+            status.Text = reason ?? "无法连接。";
+            if (!ended) password.Focus();
+        }
+
+        private Dictionary<string, object> Parse(string value)
+        {
+            if (value.Length > json.MaxJsonLength) return null;
+            try { return json.Deserialize<Dictionary<string, object>>(value); }
+            catch (ArgumentException) { return null; }
+            catch (InvalidOperationException) { return null; }
+        }
+
+        private static string Text(Dictionary<string, object> values, string key)
+        {
+            object result;
+            return values.TryGetValue(key, out result) ? result as string ?? "" : "";
+        }
+    }
+}

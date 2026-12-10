@@ -327,6 +327,7 @@ func (s *sessionRecovery) inputMessage(message string) {
 }
 
 func (s *sessionRecovery) announceInput() {
+	s.send(s.controls, "motion-end/1")
 	if probe, _ := s.input.focusProbe(); probe != nil {
 		s.send(s.controls, "focus/1")
 	}

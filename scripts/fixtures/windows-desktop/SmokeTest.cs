@@ -22,6 +22,8 @@ namespace Romate.Desktop
         [STAThread]
         private static int Main(string[] arguments)
         {
+            if (arguments.Length == 2 && arguments[1] == "--controller-session")
+                return WindowsControllerSmoke.Run(arguments[0]);
             if (arguments.Length == 3 && arguments[1] == "--release-feed")
             {
                 TestReleaseFeed(arguments[0], arguments[2]);
@@ -429,9 +431,9 @@ namespace Romate.Desktop
         {
             var rows = (StackPanel)view.FindName("DeviceRows");
             var first = (DockPanel)((Border)rows.Children[0]).Child;
-            var content = (StackPanel)first.Children[1];
+            var content = (StackPanel)first.Children[first.Children.Count - 1];
             var second = (DockPanel)((Border)rows.Children[1]).Child;
-            var other = (StackPanel)second.Children[1];
+            var other = (StackPanel)second.Children[second.Children.Count - 1];
             if (((Button)first.Children[0]).Content.ToString() != "重命名" ||
                 ((TextBlock)content.Children[0]).Text != expected ||
                 !((TextBlock)content.Children[1]).Text.StartsWith("879123456", StringComparison.Ordinal) ||
@@ -520,12 +522,21 @@ namespace Romate.Desktop
                 commands.SetValue(controller, feed);
                 try
                 {
-                    option.IsChecked = true;
+                    if (option.IsChecked != true)
+                        throw new InvalidOperationException("Clipboard synchronization is not enabled by default.");
+                    const string epoch = "abcdef0123456789";
+                    var ready = new Dictionary<string, object> { { "type", "clipboard-ready" }, { "code", epoch } };
+                    controller.Receive(ready);
+                    controller.Receive(ready);
+                    string preference = "clipboard-sync " + epoch + "/1";
+                    if (Encoding.UTF8.GetString(log.ToArray()).Trim() != preference)
+                        throw new InvalidOperationException("A new clipboard epoch did not advertise automatic synchronization once.");
                     controller.Receive(new Dictionary<string, object> { { "type", "clipboard-sync" },
-                        { "code", "0123456789abcdef" }, { "clipboard", true } });
+                        { "code", epoch }, { "clipboard", true } });
                     SetTestClipboardText(local);
                     RunDispatcherFor(700);
-                    string wanted = "clipboard-send 0123456789abcdef " + Convert.ToBase64String(Encoding.UTF8.GetBytes(local));
+                    string wanted = preference + Environment.NewLine + "clipboard-send " + epoch + " " +
+                        Convert.ToBase64String(Encoding.UTF8.GetBytes(local));
                     if (Encoding.UTF8.GetString(log.ToArray()).Trim() != wanted)
                         throw new InvalidOperationException("Copying Windows text did not issue the approved clipboard command.");
                     controller.Receive(new Dictionary<string, object> { { "type", "clipboard-text" }, { "text", remote } });
@@ -534,7 +545,7 @@ namespace Romate.Desktop
                     if (Encoding.UTF8.GetString(log.ToArray()).Trim() != wanted)
                         throw new InvalidOperationException("The incoming clipboard text echoed back to the controller.");
                     controller.Receive(new Dictionary<string, object> { { "type", "clipboard-sync" },
-                        { "code", "0123456789abcdef" }, { "clipboard", false } });
+                        { "code", epoch }, { "clipboard", false } });
                     SetTestClipboardText(local);
                     RunDispatcherFor(700);
                     if (Encoding.UTF8.GetString(log.ToArray()).Trim() != wanted)

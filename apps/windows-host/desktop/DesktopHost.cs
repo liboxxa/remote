@@ -151,6 +151,7 @@ namespace Romate.Desktop
             Ui<TextBlock>("HostName").Text = Environment.MachineName;
             Ui<TextBlock>("LocalDeviceName").Text = Environment.MachineName;
             Ui<TextBlock>("HomeVersion").Text = "v" + ReleaseUpdates.CurrentVersion.ToString(3);
+            Ui<Button>("ConnectWindows").Click += delegate { OpenController(null); };
             var mode = Ui<ComboBox>("ConnectionMode");
             if (rememberSettings)
             {
@@ -170,6 +171,8 @@ namespace Romate.Desktop
                 ApplyTrialSignal();
                 RestoreProfile();
                 RestoreDeviceAliases();
+                RestoreControllerDevices();
+                RenderDeviceRows();
             }
             SelectMode();
             Ui<Button>("OpenSettings").Click += delegate { OpenSettings(); };
@@ -604,11 +607,13 @@ namespace Romate.Desktop
                 case "clipboard-ready":
                     var epoch = Text(data, "code");
                     if (sharingScope == null || !Regex.IsMatch(epoch, @"\A[0-9a-f]{16}\z")) return;
+                    if (clipboardEpoch == epoch) return;
                     ClearClipboard();
+                    var sync = Ui<CheckBox>("SyncClipboard");
+                    sync.IsChecked = clipboardSyncPreferred;
                     clipboardEpoch = epoch;
                     Ui<StackPanel>("ClipboardPanel").Visibility = Visibility.Visible;
-                    Ui<CheckBox>("SyncClipboard").IsChecked = clipboardSyncPreferred;
-                    if (!clipboardSyncPreferred) PublishClipboardSync();
+                    PublishClipboardSync();
                     break;
                 case "clipboard-sync":
                     if (clipboardEpoch == null || clipboardEpoch != Text(data, "code")) return;
@@ -718,15 +723,14 @@ namespace Romate.Desktop
         {
             var rows = Ui<StackPanel>("DeviceRows");
             rows.Children.Clear();
-            if (dashboardDevices != null)
-                foreach (var entry in dashboardDevices.OfType<Dictionary<string, object>>())
+                foreach (var entry in ControllerRows())
                 {
                     string code = Text(entry, "code");
                     string original = Text(entry, "name");
                     if (original.Length == 0) original = "Windows";
                     var name = new TextBlock { Text = DisplayDeviceName(code, original), FontWeight = FontWeights.SemiBold,
                         TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap };
-                    var summary = new TextBlock { Text = code + (Flag(entry, "online") ? "  ·  在线" : "  ·  离线"),
+                    var summary = new TextBlock { Text = code + (Flag(entry, "online") ? "  ·  在线" : Flag(entry, "saved") ? "  ·  已保存" : "  ·  离线"),
                         Foreground = (Brush)window.FindResource("Muted"), FontSize = 12, Margin = new Thickness(0, 3, 0, 0) };
                     var item = new StackPanel();
                     item.Children.Add(name);
@@ -740,6 +744,12 @@ namespace Romate.Desktop
                         DockPanel.SetDock(rename, Dock.Right);
                         rename.Click += delegate { EditDeviceAlias(code, original); };
                         row.Children.Add(rename);
+                        var connect = new Button { Content = "连接", MinHeight = 30, Padding = new Thickness(8, 4, 8, 4),
+                            Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center,
+                            IsEnabled = Flag(entry, "online") || Flag(entry, "saved") };
+                        DockPanel.SetDock(connect, Dock.Right);
+                        connect.Click += delegate { OpenController(code); };
+                        row.Children.Add(connect);
                     }
                     row.Children.Add(item);
                     rows.Children.Add(new Border {

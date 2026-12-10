@@ -352,7 +352,10 @@
                         <Grid.RowDefinitions><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
                         <ScrollViewer x:Name="SavedDevices" Style="{StaticResource CardScroll}">
                             <StackPanel>
-                                <TextBlock Text="设备列表" Style="{StaticResource SectionTitle}" />
+                                <DockPanel>
+                                    <Button x:Name="ConnectWindows" Content="连接设备" DockPanel.Dock="Right" Padding="10,4" MinHeight="30" />
+                                    <TextBlock Text="设备列表" Style="{StaticResource SectionTitle}" />
+                                </DockPanel>
                                 <TextBlock x:Name="EmptyDevices" Text="暂无其他设备" Foreground="{StaticResource Muted}" Margin="0,14,0,0" />
                                 <StackPanel x:Name="DeviceRows" Margin="0,11,0,0" />
                             </StackPanel>

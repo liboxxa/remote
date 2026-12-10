@@ -18,6 +18,7 @@ const (
 	inputWheel   = 3
 	inputText    = 4
 	inputRelease = 5
+	inputMoveEnd = 6
 )
 
 var errInputPacket = errors.New("invalid remote input packet")
@@ -142,6 +143,11 @@ func (r *remoteInput) reliable(data []byte) error {
 			return errInputPacket
 		}
 		return r.release()
+	case inputMoveEnd:
+		if len(data) != 9 || !r.nextEpoch(binary.LittleEndian.Uint32(data[1:5])) {
+			return errInputPacket
+		}
+		return r.device.move(binary.LittleEndian.Uint16(data[5:7]), binary.LittleEndian.Uint16(data[7:9]))
 	default:
 		return errInputPacket
 	}

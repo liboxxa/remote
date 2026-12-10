@@ -70,10 +70,9 @@ def verify_clipboard(adb, find_node, tap, host_event, host_command, previous_epo
     tap(find_node(lambda node: node.get("text") == "剪贴板"))
     find_node(lambda node: node.get("text") == "复制收到的文字" and node.get("enabled") == "false")
     if sync:
-        option = find_node(lambda node: node.get("text") == "同步本次会话中新复制的文本")
-        if option.get("checked") != "true":
-            tap(option)
-        host_event("clipboard-sync")
+        find_node(lambda node: node.get("text") == "同步本次会话中新复制的文本" and node.get("checked") == "true")
+        if not host_event("clipboard-sync").get("clipboard", False):
+            raise RuntimeError("Android did not advertise automatic synchronization on connection")
         host_command(f"clipboard-sync {epoch}/1")
     outgoing = find_node(lambda node: node.get("class") == "android.widget.EditText")
     from_android = "Romate-Android-synthetic"
@@ -365,10 +364,31 @@ def verify_control(adb, find_node, tap, host, dimensions, virtual_input=False):
                 center = video_point(desktop_point)
                 if win.GetAncestor(win.WindowFromPoint(desktop_point), 2) != handle:
                     raise RuntimeError("the Windows test target is obscured")
-                adb("shell", "input", "tap", *center)
+                # A real mouse press positions the cursor. Touch gestures use relative movement.
+                adb("shell", "input", "mouse", "tap", *center)
                 await_event(lambda entries: "left-up" in entries)
                 if win.GetForegroundWindow() != handle:
                     raise RuntimeError("refusing to type outside the Windows test window")
+
+                def cursor_position():
+                    point = Point()
+                    if not win.GetPhysicalCursorPos(byref(point)):
+                        raise RuntimeError("could not read the Windows cursor position")
+                    return point.x, point.y
+
+                anchored = cursor_position()
+                before = read_events().count("left-down")
+                end_x = str(int(center[0]) + 44)
+                adb("shell", "input", "swipe", *center, end_x, center[1], "130")
+                time.sleep(.3)
+                settled = cursor_position()
+                if settled[0] <= anchored[0] or abs(settled[1] - anchored[1]) > 2:
+                    raise RuntimeError(f"touch movement did not start from the Windows cursor position: {anchored} to {settled}")
+                time.sleep(.8)
+                if cursor_position() != settled or read_events().count("left-down") != before:
+                    raise RuntimeError("the Windows cursor jumped or pressed a button after the swipe")
+                print("The relative touch swipe ended at a stable Windows cursor position without dragging.", flush=True)
+                adb("shell", "input", "mouse", "tap", *center)
 
                 if virtual_input:
                     probe = Path(host.args[0]).resolve().with_name("Romate.exe")
@@ -853,6 +873,7 @@ def main():
         for item in items:
             description = item.get("content-desc", "")
             if VIDEO_STATS.search(description):
+                item.set("visible-text", item.get("text", ""))
                 item.set("text", description)
         return items
 
@@ -1032,6 +1053,11 @@ def main():
             if not stats:
                 raise RuntimeError("Android reported malformed decoded video statistics")
             print(f"Android decoded H.264 {stats[1]}x{stats[2]}, frames={stats[3]}.", flush=True)
+            if args.desktop or args.desktop_events:
+                find_node(lambda n: re.search(r"[0-9]+×[0-9]+ · (流畅|均衡|清晰|超清|高清)",
+                                              n.get("visible-text", ""))
+                          and any(path in n.get("visible-text", "") for path in ("直连", "中继"))
+                          and expected_path in n.get("visible-text", ""), 15)
             if args.uhd and (int(stats[1]), int(stats[2])) != (3840, 2160):
                 raise RuntimeError("Android did not negotiate a 4K decode path")
             if args.expect_path:
@@ -1144,9 +1170,9 @@ def main():
                         host_addresses = {(address, None) for address, _ in endpoints()}
                         block(host_addresses, except_port=args.turn_udp_port)
                         label = "中继 " + args.restart_relay.upper()
-                        result = find_node(lambda n: fresh(n) and label in n["text"], 20)
+                        result = find_node(lambda n: fresh(n) and label in n.get("visible-text", ""), 20)
                         stats = VIDEO_STATS.search(result["text"])
-                        result = find_node(lambda n: fresh(n) and label in n["text"], 12)
+                        result = find_node(lambda n: fresh(n) and label in n.get("visible-text", ""), 12)
                         if not result["text"].startswith("已连接"):
                             raise RuntimeError("TURN fallback changed the viewing scope")
                         print(f"Approved session resumed through TURN {args.restart_relay.upper()}. "

@@ -15,7 +15,8 @@ if ($parsedVersion.Major -gt 255 -or $parsedVersion.Minor -gt 255 -or $parsedVer
     throw 'Version must fit the Windows Installer major, minor and build fields.'
 }
 $payload = (Resolve-Path -LiteralPath $BinaryDirectory).Path
-$files = @('Romate.exe', 'romate-lan-host.exe', 'romate-nvenc-probe.exe', 'romate-audio-capture.exe', 'libopus-COPYING.txt')
+$files = @('Romate.exe', 'romate-lan-host.exe', 'romate-nvenc-probe.exe', 'romate-audio-capture.exe', 'libopus-COPYING.txt',
+    'Microsoft.Web.WebView2.Core.dll', 'Microsoft.Web.WebView2.Wpf.dll', 'WebView2Loader.dll', 'WebView2-LICENSE.txt')
 foreach ($name in $files) {
     if (!(Test-Path -LiteralPath (Join-Path $payload $name) -PathType Leaf)) {
         throw "Missing Windows package file $name."

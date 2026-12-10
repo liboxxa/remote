@@ -19,6 +19,62 @@ namespace Romate.Desktop
         private readonly JavaScriptSerializer aliasJson = new JavaScriptSerializer { MaxJsonLength = 131072 };
         private Dictionary<string, string> deviceAliases = new Dictionary<string, string>();
         private string AliasPath { get { return Path.Combine(ProfileDirectory, "device-aliases.dpapi"); } }
+        private string ControllerDevicesPath { get { return Path.Combine(ProfileDirectory, "controller-devices.dpapi"); } }
+        private List<string> controllerDevices = new List<string>();
+
+        private static string ControllerOrigin(string value)
+        {
+            Uri origin;
+            return Uri.TryCreate(value, UriKind.Absolute, out origin) ? origin.GetLeftPart(UriPartial.Authority) : value;
+        }
+
+        private void RestoreControllerDevices()
+        {
+            try {
+                if (!File.Exists(ControllerDevicesPath) || new FileInfo(ControllerDevicesPath).Length > 65536) return;
+                var clear = ProtectedData.Unprotect(File.ReadAllBytes(ControllerDevicesPath), null, DataProtectionScope.CurrentUser);
+                try {
+                    var entries = aliasJson.Deserialize<List<string>>(Encoding.UTF8.GetString(clear));
+                    if (entries != null) controllerDevices = entries.Where(entry => entry != null && entry.Length <= 522 &&
+                        AliasDeviceCode.IsMatch(entry.Split('\n').Last())).Distinct().Take(64).ToList();
+                } finally { Array.Clear(clear, 0, clear.Length); }
+            } catch (Exception error) { if (!ProfileError(error)) throw; }
+        }
+
+        private void RememberControllerDevice(string origin, string code)
+        {
+            if (!AliasDeviceCode.IsMatch(code)) return;
+            string key = ControllerOrigin(origin) + "\n" + code;
+            if (controllerDevices.Count != 0 && controllerDevices[0] == key) return;
+            var updated = (new[] { key }).Concat(controllerDevices.Where(entry => entry != key)).Take(64).ToList();
+            string candidate = ControllerDevicesPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try {
+                Directory.CreateDirectory(ProfileDirectory);
+                var clear = Encoding.UTF8.GetBytes(aliasJson.Serialize(updated));
+                byte[] sealedList;
+                try { sealedList = ProtectedData.Protect(clear, null, DataProtectionScope.CurrentUser); }
+                finally { Array.Clear(clear, 0, clear.Length); }
+                File.WriteAllBytes(candidate, sealedList);
+                if (File.Exists(ControllerDevicesPath)) File.Replace(candidate, ControllerDevicesPath, null);
+                else File.Move(candidate, ControllerDevicesPath);
+                controllerDevices = updated;
+                RenderDeviceRows();
+            } catch (Exception error) { if (!ProfileError(error)) throw; }
+            finally { try { File.Delete(candidate); } catch (Exception error) { if (!ProfileError(error)) throw; } }
+        }
+
+        private IEnumerable<Dictionary<string, object>> ControllerRows()
+        {
+            string prefix = ControllerOrigin(Ui<TextBox>("SignalAddress").Text.Trim()) + "\n";
+            var available = dashboardDevices == null ? new List<Dictionary<string, object>>() :
+                dashboardDevices.OfType<Dictionary<string, object>>().ToList();
+            var codes = new HashSet<string>(available.Select(entry => Text(entry, "code")));
+            foreach (string item in controllerDevices.Where(entry => entry.StartsWith(prefix, StringComparison.Ordinal))) {
+                string code = item.Substring(prefix.Length);
+                if (codes.Add(code)) available.Add(new Dictionary<string, object> { { "code", code }, { "name", "Windows" }, { "saved", true } });
+            }
+            return available;
+        }
 
         private string DeviceAliasKey(string code)
         {

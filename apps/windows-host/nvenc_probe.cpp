@@ -83,7 +83,9 @@ struct FrameSize {
     bool operator==(const FrameSize&) const = default;
 };
 
-enum class Mode { patternProbe, desktopProbe, patternStream, desktopStream, idlePatternStream, textPatternStream };
+enum class Mode {
+    patternProbe, desktopProbe, patternStream, desktopStream, idlePatternStream, textPatternStream, motionTextStream
+};
 
 struct Quality {
     unsigned bitrate;
@@ -390,7 +392,7 @@ void applyRate(NV_ENC_CONFIG& config, Quality quality) {
     auto& rate = config.rcParams;
     rate.averageBitRate = quality.bitrate;
     rate.maxBitRate = quality.bitrate;
-    rate.vbvBufferSize = quality.bitrate * 2 / quality.fps;
+    rate.vbvBufferSize = quality.bitrate * 3 / quality.fps;
     rate.vbvInitialDelay = rate.vbvBufferSize;
 }
 
@@ -593,7 +595,7 @@ PacketResult encode(NvSession& session, unsigned frame, FrameSize size, unsigned
     return {bitstream.bitstreamSizeInBytes, bitstream.pictureType == NV_ENC_PIC_TYPE_IDR};
 }
 
-void drawTextPattern(ID3D11DeviceContext* context, const EncodeSurface& surface) {
+void drawTextPattern(ID3D11DeviceContext* context, const EncodeSurface& surface, unsigned phase) {
     constexpr std::array<std::array<unsigned, 7>, 6> glyphs{{
         {30, 17, 17, 30, 20, 18, 17}, {14, 17, 17, 17, 17, 17, 14}, {17, 27, 21, 21, 17, 17, 17},
         {14, 17, 17, 31, 17, 17, 17}, {31, 4, 4, 4, 4, 4, 4}, {31, 16, 16, 30, 16, 16, 31}
@@ -605,7 +607,7 @@ void drawTextPattern(ID3D11DeviceContext* context, const EncodeSurface& surface)
         const unsigned row = y / (10 * scale), glyphY = y / scale % 10;
         for (unsigned x = 0; x < width; ++x) {
             const unsigned column = x / (7 * scale), glyphX = x / scale % 7;
-            const auto& glyph = glyphs[(column * 13 + row * 7 + column * row) % glyphs.size()];
+            const auto& glyph = glyphs[(column * 13 + row * 7 + column * row + phase) % glyphs.size()];
             const bool ink = glyphX < 5 && glyphY < 7 && (glyph[glyphY] & (16 >> glyphX));
             const unsigned level = ink ? 15 + (column * 19 + row * 23) % 68 : 228 + row % 21;
             pixels[static_cast<std::size_t>(y) * width + x] = 0xff000000 | (level * 0x010101);
@@ -617,7 +619,8 @@ void drawTextPattern(ID3D11DeviceContext* context, const EncodeSurface& surface)
 void runProbe(Mode mode, std::string_view displayName, bool software, bool& wroteHeader) {
     const bool desktop = mode == Mode::desktopProbe || mode == Mode::desktopStream;
     const bool idlePattern = mode == Mode::idlePatternStream;
-    const bool textPattern = mode == Mode::textPatternStream;
+    const bool motionText = mode == Mode::motionTextStream;
+    const bool textPattern = mode == Mode::textPatternStream || motionText;
     const bool streaming = mode == Mode::patternStream || mode == Mode::desktopStream || idlePattern || textPattern;
     const auto commands = streaming ? qualityPipe() : nullptr;
     const auto display = desktop ? std::optional{selectDisplay(displayName)} : std::nullopt;
@@ -798,8 +801,8 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
                 continue;
             }
         } else if (textPattern) {
-            updated = frames == 0 || resized;
-            if (updated) drawTextPattern(context.Get(), surface);
+            updated = frames == 0 || resized || (motionText && frames % 10 == 0);
+            if (updated) drawTextPattern(context.Get(), surface, motionText ? (frames / 10 % 2) * 3 : 0);
         } else {
             // D3D11 直接生成有变化的测试纹理。
             const auto elapsed = Clock::now() - start;
@@ -887,6 +890,8 @@ int main(int argc, char* argv[]) {
             mode = Mode::idlePatternStream;
         } else if (argc == 2 && argument == "--stream-test-text") {
             mode = Mode::textPatternStream;
+        } else if (argc == 2 && argument == "--stream-test-motion-text") {
+            mode = Mode::motionTextStream;
         } else if (argc == 2 && argument == "--list-displays") {
             list = true;
         } else {
@@ -894,7 +899,8 @@ int main(int argc, char* argv[]) {
         }
     }
     if (!valid) {
-        std::cerr << "Usage: romate-nvenc-probe [--desktop|--stream [DISPLAYn]|--stream-test-pattern|--stream-test-idle|--stream-test-text|--list-displays]\n";
+        std::cerr << "Usage: romate-nvenc-probe [--desktop|--stream [DISPLAYn]|--stream-test-pattern|--stream-test-idle"
+                     "|--stream-test-text|--stream-test-motion-text|--list-displays]\n";
         return 2;
     }
     try {

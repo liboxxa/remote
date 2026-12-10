@@ -184,3 +184,40 @@ func TestVideoSettingsKeepQualityAndFPSIndependent(t *testing.T) {
 		t.Fatalf("display capability fallback did not reset only unavailable choices: %q %d %v", status, fps, idle)
 	}
 }
+
+func TestAutoResolutionSurvivesBriefPressure(t *testing.T) {
+	quality := newVideoQuality()
+	now := time.Unix(100, 0)
+	quality.settingsFrame(qualityHigh, qualityHigh, videoIndependent|videoResize|videoFullHD)
+	quality.command("settings/2/2", now)
+	check := func(want int) {
+		t.Helper()
+		if _, target := quality.resolutionFrame(videoFrameInfo{}); target != want {
+			t.Fatalf("resolution tier %d, wanted %d", target, want)
+		}
+	}
+	for i := range 5 {
+		quality.command("net/80/50/80/3/0", now.Add(time.Duration(i)*time.Second))
+		if i < 4 {
+			check(2)
+		}
+	}
+	check(1)
+	for i := 5; i < 15; i++ {
+		// Retransmissions and the receive buffer take time to settle after loss stops.
+		quality.command("net/0/50/155/3/0", now.Add(time.Duration(i)*time.Second))
+	}
+	check(2)
+}
+
+func TestDecoderPressurePreservesBitrate(t *testing.T) {
+	quality := newVideoQuality()
+	quality.settingsFrame(qualityHigh, qualityHigh, videoIndependent|videoResize)
+	now := time.Unix(100, 0)
+	quality.command("net/0/50/80/0/90", now)
+	quality.command("net/0/50/80/0/90", now.Add(time.Second))
+	_, rate, fps, _, _ := quality.settingsFrame(qualityHigh, qualityHigh, videoIndependent|videoResize)
+	if rate != qualityHigh || fps != 1 {
+		t.Fatalf("decoder pressure yielded bitrate tier %d and FPS tier %d", rate, fps)
+	}
+}

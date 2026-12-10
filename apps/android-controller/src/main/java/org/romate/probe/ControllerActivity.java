@@ -104,6 +104,7 @@ public class ControllerActivity extends Activity {
     private int stageMargin;
     private boolean fullscreen;
     private boolean mouseMode;
+    private boolean physicalMouseActive;
     private boolean localViewOnly;
     private boolean swapMouseButtons;
     private String[] displayNames = {};
@@ -136,6 +137,7 @@ public class ControllerActivity extends Activity {
     private final Runnable pendingClipboard = this::sendClipboardChange;
     private final ClipboardManager.OnPrimaryClipChangedListener clipboardListener = this::queueClipboardChange;
     private boolean clipboardSync;
+    private String pendingRemoteClipboard;
     private boolean clipboardPreferred = true;
     private boolean peerClipboardSync;
     private long clipboardTimestamp;
@@ -529,7 +531,6 @@ public class ControllerActivity extends Activity {
                             .putBoolean("local-view-only", localViewOnly).apply();
                     mode.setText(localViewOnly ? "仅观看" : "键鼠控制");
                     updateInputTools();
-                    receiver.evaluateJavascript("window.setReceiverMouseMode(" + generation + "," + mouseMode + ")", null);
                     receiver.evaluateJavascript("window.setReceiverLocalControl(" + generation + "," + !localViewOnly + ")", null);
                     if (localViewOnly) getSystemService(InputMethodManager.class).hideSoftInputFromWindow(receiver.getWindowToken(), 0);
                 }).setNegativeButton("关闭", null).show();
@@ -540,11 +541,19 @@ public class ControllerActivity extends Activity {
     }
 
     private boolean detectPhysicalMouse(MotionEvent event) {
-        if (desktopShown && !mouseMode && controlAvailable() &&
-                (event.isFromSource(InputDevice.SOURCE_MOUSE) || event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE))) {
-            mouseMode = true;
-            updateInputTools();
-            receiver.evaluateJavascript("window.setReceiverMouseMode(" + generation + ",true)", null);
+        if (!desktopShown) return false;
+        if (event.isFromSource(InputDevice.SOURCE_MOUSE) || event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)) {
+            if (!physicalMouseActive) {
+                physicalMouseActive = true;
+                receiver.evaluateJavascript("window.receiverPhysicalMouse(" + generation + ")", null);
+            }
+            if (!mouseMode && controlAvailable()) {
+                mouseMode = true;
+                updateInputTools();
+            }
+        } else if (event.getActionMasked() == MotionEvent.ACTION_DOWN &&
+                event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)) {
+            physicalMouseActive = false;
         }
         return false;
     }
@@ -672,6 +681,7 @@ public class ControllerActivity extends Activity {
         virtualMouseButton.setVisibility(View.GONE);
         mouseMappingButton.setVisibility(View.GONE);
         mouseMode = false;
+        physicalMouseActive = false;
         controlModeButton.setText("触屏");
         controlModeButton.setContentDescription("控制模式 · 触屏");
         ++generation;
@@ -949,6 +959,7 @@ public class ControllerActivity extends Activity {
 
     private void setClipboardSync(boolean enabled) {
         enabled = enabled && clipboardPreferred && peerClipboardSync && !clipboardEpoch.isEmpty() && !recovering;
+        if (!enabled) pendingRemoteClipboard = null;
         if (clipboardSync == enabled) return;
         clipboardSync = enabled;
         clipboardHandler.removeCallbacks(pendingClipboard);
@@ -970,6 +981,21 @@ public class ControllerActivity extends Activity {
     private boolean clipboardWindowFocused() {
         return hasWindowFocus() || (clipboardDialog != null && clipboardDialog.getWindow() != null &&
                 clipboardDialog.getWindow().getDecorView().hasWindowFocus());
+    }
+
+    private void applyPendingClipboard() {
+        if (!clipboardSync || pendingRemoteClipboard == null || !clipboardWindowFocused()) return;
+        writePrivateClipboard(pendingRemoteClipboard);
+        pendingRemoteClipboard = null;
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused && clipboardSync) {
+            applyPendingClipboard();
+            queueClipboardChange();
+        }
     }
 
     private void queueClipboardChange() {
@@ -1158,7 +1184,10 @@ public class ControllerActivity extends Activity {
                         && !clipboardEpoch.isEmpty() && clipboardEpoch.equals(epoch)) {
                     receivedClipboard = text;
                     updateClipboardPreview();
-                    if (clipboardSync && clipboardWindowFocused()) writePrivateClipboard(text);
+                    if (clipboardSync) {
+                        pendingRemoteClipboard = text;
+                        applyPendingClipboard();
+                    }
                 }
             });
         }
@@ -1265,9 +1294,11 @@ public class ControllerActivity extends Activity {
                         if (diagnostics != null) diagnostics.sample(width, height, sample);
                         String description = (controlAvailable() ? "键鼠已授权" : "已连接") + " · H.264 "
                                 + width + "×" + height + " · 已解码 " + frames + " 帧" + pacing + network;
-                        String fps = decodedFps >= 0 ? decodedFps + " FPS" : "";
-                        String latency = rttMillis >= 0 ? rttMillis + " ms" : "";
-                        metrics.setText(fps.isEmpty() ? latency : latency.isEmpty() ? fps : fps + " · " + latency);
+                        String quality = appliedQuality < 0 ? "" : " · " +
+                                (independentSettings ? RATE_LABELS[appliedQuality + 1] : QUALITY_LABELS[appliedQuality + 1]);
+                        String connection = route.isEmpty() ? "连接方式检测中" : route + transport;
+                        String latency = rttMillis >= 0 ? " · " + rttMillis + " ms" : "";
+                        metrics.setText(width + "×" + height + quality + pacing + "\n" + connection + latency);
                         metrics.setContentDescription(description);
                         metrics.setVisibility(showMetrics ? View.VISIBLE : View.GONE);
                     }

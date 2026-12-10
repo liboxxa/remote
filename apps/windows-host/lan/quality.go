@@ -53,12 +53,47 @@ type videoQuality struct {
 	revision     uint64
 	lastFeedback time.Time
 	poor, good   int
+	fpsTarget    autoVideoTier
+	spatial      autoVideoTier
 	lastKeyframe time.Time
 	keyframe     bool
 }
 
+type autoVideoTier struct {
+	tier       int
+	poor, good int
+}
+
+func (a *autoVideoTier) observe(pressure, healthy bool, down, up, high int) {
+	switch {
+	case pressure:
+		a.poor, a.good = a.poor+1, 0
+		if a.poor == down {
+			if a.tier == quality60 {
+				a.tier = qualityHigh
+			} else {
+				a.tier = max(qualityLow, a.tier-1)
+			}
+			a.poor = 0
+		}
+	case healthy:
+		a.poor, a.good = 0, a.good+1
+		if a.good == up {
+			if a.tier == qualityHigh && high == quality60 {
+				a.tier = quality60
+			} else if a.tier < qualityHigh {
+				a.tier++
+			}
+			a.good = 0
+		}
+	default:
+		a.poor, a.good = 0, 0
+	}
+}
+
 func newVideoQuality() *videoQuality {
-	return &videoQuality{mode: qualityAuto, rateChoice: 'a', fpsChoice: 'a', resolution: 'a', target: qualityHigh}
+	return &videoQuality{mode: qualityAuto, rateChoice: 'a', fpsChoice: 'a', resolution: 'a', target: qualityHigh,
+		fpsTarget: autoVideoTier{tier: qualityHigh}, spatial: autoVideoTier{tier: qualityHigh}}
 }
 
 func (q *videoQuality) command(command string, now time.Time) {
@@ -70,6 +105,7 @@ func (q *videoQuality) command(command string, now time.Time) {
 	if choice, ok := strings.CutPrefix(command, "resolution/"); ok {
 		if q.modes&videoResize != 0 && len(choice) == 1 && strings.Contains("a012", choice) {
 			q.resolution = choice[0]
+			q.spatial.poor, q.spatial.good = 0, 0
 		}
 		return
 	}
@@ -80,6 +116,7 @@ func (q *videoQuality) command(command string, now time.Time) {
 		}
 		q.rateChoice, q.fpsChoice = choices[0], choices[2]
 		q.poor, q.good = 0, 0
+		q.fpsTarget.poor, q.fpsTarget.good = 0, 0
 		q.revision++
 		return
 	}
@@ -138,8 +175,14 @@ func (q *videoQuality) command(command string, now time.Time) {
 	}
 	if now.Sub(q.lastFeedback) > 3*time.Second {
 		q.poor, q.good = 0, 0
+		q.fpsTarget.poor, q.fpsTarget.good = 0, 0
+		q.spatial.poor, q.spatial.good = 0, 0
 	}
 	q.lastFeedback = now
+	if q.modes&videoIndependent != 0 {
+		q.adjustIndependent(loss, rtt, buffer, nacks, dropped, automaticResolution)
+		return
+	}
 	switch {
 	case loss >= 35 || nacks >= 6 || buffer >= 180 || dropped >= 40 || (rtt >= 350 && buffer >= 75):
 		q.poor++
@@ -165,6 +208,45 @@ func (q *videoQuality) command(command string, now time.Time) {
 		}
 	default:
 		q.poor, q.good = 0, 0
+	}
+}
+
+func (q *videoQuality) adjustIndependent(loss, rtt, buffer, nacks, dropped int, automaticResolution bool) {
+	network := loss >= 35 || (nacks >= 6 && loss >= 12) || buffer >= 180 || (rtt >= 350 && buffer >= 75)
+	healthy := loss <= 8 && nacks <= 1 && rtt >= 0 && rtt < 200 && buffer >= 0 && buffer <= 100
+	high := qualityHigh
+	if q.modes.supports(quality60) {
+		high = quality60
+	}
+	rate := autoVideoTier{tier: q.target, poor: q.poor, good: q.good}
+	rate.observe(network, healthy, 2, 8, high)
+	q.target, q.poor, q.good = rate.tier, rate.poor, rate.good
+	q.fpsTarget.observe(network || dropped >= 40, healthy && dropped <= 10, 2, 8, high)
+	if automaticResolution {
+		severe := loss >= 55 || buffer >= 220 || (loss >= 25 && nacks >= 12)
+		decoderLimited := dropped >= 65 && (q.fpsChoice != 'a' || q.fpsTarget.tier == qualityLow)
+		recovered := loss <= 8 && rtt >= 0 && rtt < 250 && buffer >= 0 && buffer < 190 && dropped < 40
+		q.adjustResolution(severe || decoderLimited, recovered)
+	}
+}
+
+func (q *videoQuality) adjustResolution(pressure, recovered bool) {
+	switch {
+	case pressure:
+		q.spatial.good, q.spatial.poor = 0, q.spatial.poor+1
+		if q.spatial.poor == 5 {
+			q.spatial.tier = max(qualityLow, q.spatial.tier-1)
+			q.spatial.poor = 0
+		}
+	case recovered:
+		q.spatial.poor, q.spatial.good = max(0, q.spatial.poor-2), q.spatial.good+1
+		if q.spatial.good == 10 {
+			q.spatial.tier = min(qualityHigh, q.spatial.tier+1)
+			q.spatial.good = 0
+		}
+	default:
+		q.spatial.poor = max(0, q.spatial.poor-1)
+		q.spatial.good = max(0, q.spatial.good-1)
 	}
 }
 
@@ -207,7 +289,10 @@ func (q *videoQuality) settingsFrame(applied, appliedRate int, modes videoModes)
 	if !modes.supports(uint32(q.target)) {
 		q.target, q.poor, q.good = qualityHigh, 0, 0
 	}
-	rate, fps := q.target, q.target
+	if !modes.supports(uint32(q.fpsTarget.tier)) {
+		q.fpsTarget = autoVideoTier{tier: qualityHigh}
+	}
+	rate, fps := q.target, q.fpsTarget.tier
 	if q.rateChoice != 'a' {
 		rate = int(q.rateChoice - '0')
 	}
@@ -229,6 +314,9 @@ func (q *videoQuality) resolutionFrame(frame videoFrameInfo) (string, int) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	target := min(q.target, 2)
+	if q.modes&videoIndependent != 0 {
+		target = q.spatial.tier
+	}
 	if q.resolution != 'a' {
 		target = int(q.resolution - '0')
 	}

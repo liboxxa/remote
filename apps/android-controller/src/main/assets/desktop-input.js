@@ -4,12 +4,12 @@ const keyboardButton = document.querySelector('#keyboard');
 const rightButton = document.querySelector('#right-click');
 const textEntry = document.querySelector('#remote-text');
 const remoteCursor = document.querySelector('#remote-cursor');
-const touchpadCursor = document.querySelector('#touchpad-cursor');
 const virtualMouse = document.querySelector('#virtual-mouse');
 const characters = new TextEncoder();
 const longPressMs = 500;
 const twoFingerTapMs = 450;
 const dragThreshold = 8;
+const scrollStep = 32;
 const maxZoom = 4;
 
 const virtualKeys = new Map(Object.entries({
@@ -42,16 +42,18 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     let drag;
     let right = false;
     let composing = false;
-    let mouseMode = false;
+    let physicalMouse = false;
     let virtualEnabled = true;
     let swapButtons = false;
     let focusSupport = false;
+    let motionEndSupport = false;
     let lastTap;
     let focusRequest;
     let focusSerial = 0;
-    let cursor = [32768, 32768];
+    let cursor;
     let cursorPosition;
     let cursorSequence;
+    let localCursorUntil = 0;
     let zoom = { scale: 1, x: 0, y: 0 };
 
     function send(packet) {
@@ -87,17 +89,30 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     }
 
     function paintRemoteCursor() {
-        const picture = cursorPosition && displayReady && transportReady ? pictureBounds() : null;
+        const position = cursorPosition;
+        const picture = !physicalMouse && position && displayReady && transportReady ? pictureBounds() : null;
         if (!picture) {
             remoteCursor.hidden = true;
             return;
         }
-        const x = picture.left + picture.width * cursorPosition[0] / 65535;
-        const y = picture.top + picture.height * cursorPosition[1] / 65535;
+        const x = picture.left + picture.width * position[0] / 65535;
+        const y = picture.top + picture.height * position[1] / 65535;
         remoteCursor.hidden = x < 0 || y < 0 || x > window.innerWidth || y > window.innerHeight;
         remoteCursor.style.left = x + 'px';
         remoteCursor.style.top = y + 'px';
-        if (!remoteCursor.hidden) touchpadCursor.hidden = true;
+    }
+
+    function moveCursor(position) {
+        cursor = cursorPosition = position;
+        localCursorUntil = performance.now() + 500;
+        paintRemoteCursor();
+    }
+
+    function setPhysicalMouse(enabled) {
+        if (physicalMouse === enabled) return;
+        if (enabled && drag?.touches) release();
+        physicalMouse = enabled;
+        paintRemoteCursor();
     }
 
     function zoomAnchor(center) {
@@ -150,13 +165,20 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         return [x, y].map(value => Math.round(Math.max(0, Math.min(1, value)) * 65535));
     }
 
-    function pointerAction(kind, position, value, down) {
+    function positionPacket(kind, length, position) {
         clearMotion();
-        const packet = new DataView(new ArrayBuffer(kind === 2 ? 11 : 10));
+        const packet = new DataView(new ArrayBuffer(length));
         packet.setUint8(0, kind);
         packet.setUint32(1, ++epoch, true);
         packet.setUint16(5, position[0], true);
         packet.setUint16(7, position[1], true);
+        return packet;
+    }
+
+    function pointerAction(kind, position, value, down) {
+        if (!position) return;
+        moveCursor(position);
+        const packet = positionPacket(kind, kind === 2 ? 11 : 10, position);
         packet.setInt8(9, value);
         if (kind === 2) packet.setUint8(10, down ? 1 : 0);
         send(packet.buffer);
@@ -164,10 +186,9 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
 
     function clearLocalInput() {
         clearMotion();
-        clearTimeout(drag?.timer);
+        clearTimeout(drag?.pinchTimer);
         drag = undefined;
         pressed.clear();
-        touchpadCursor.hidden = true;
         lastTap = focusRequest = undefined;
     }
 
@@ -183,6 +204,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
 
     function close() {
         release();
+        cursor = undefined;
         cursorPosition = undefined;
         setZoom(1);
         active = false;
@@ -221,6 +243,8 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         if (events.signal.aborted || typeof event.data !== 'string') return;
         if (event.data === 'focus/1') {
             focusSupport = true;
+        } else if (event.data === 'motion-end/1') {
+            motionEndSupport = true;
         } else if (focusRequest && active && event.data === 'focus/' + focusRequest.id) {
             if (performance.now() - focusRequest.at < 1500) keyboardRequested();
             focusRequest = undefined;
@@ -257,9 +281,11 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         const delta = (sequence - cursorSequence) & 65535;
         if (cursorSequence !== undefined && (!delta || delta > 32767)) return;
         cursorSequence = sequence;
-        cursorPosition = packet.getUint8(2) === 1 ? [packet.getUint16(3, true), packet.getUint16(5, true)] : undefined;
-        if (!active && cursorPosition) cursor = cursorPosition;
-        paintRemoteCursor();
+        if (!active || !cursor || (!drag && performance.now() >= localCursorUntil)) {
+            cursorPosition = packet.getUint8(2) === 1 ? [packet.getUint16(3, true), packet.getUint16(5, true)] : undefined;
+            if (cursorPosition) cursor = cursorPosition;
+            paintRemoteCursor();
+        }
     });
     on(hostCursor, 'close', () => {
         cursorPosition = undefined;
@@ -284,7 +310,6 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     }
 
     function touchRightClick(gesture) {
-        gesture.handled = true;
         lastTap = focusRequest = undefined;
         clearRight();
         clickAt(gesture.position, 2);
@@ -334,11 +359,12 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     });
     on(desktop, 'pointerdown', event => {
         const touch = event.pointerType === 'touch';
+        if (touch || event.pointerType === 'mouse') setPhysicalMouse(!touch);
         if ((!active && !touch) || ![0, 1, 2].includes(event.button)) return;
         if (drag) {
-            if (!touch || !drag.touches || drag.moved || drag.handled || drag.touches.has(event.pointerId)) return;
+            if (!touch || !drag.touches || drag.moved || drag.touches.has(event.pointerId)) return;
             event.preventDefault();
-            clearTimeout(drag.timer);
+            clearTimeout(drag.pinchTimer);
             if (drag.paired) drag.cancelled = true;
             drag.paired = true;
             lastTap = undefined;
@@ -349,13 +375,17 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
                 drag.anchor = zoomAnchor(pair.center);
                 drag.startSpan = pair.span;
                 drag.startScale = zoom.scale;
+                drag.startCenter = pair.center;
+                drag.scrollY = pair.center.y;
+                for (const finger of drag.touches.values()) {
+                    finger.startX = finger.x;
+                    finger.startY = finger.y;
+                }
             }
-            touchpadCursor.hidden = true;
             desktop.setPointerCapture(event.pointerId);
             return;
         }
-        const touchpad = mouseMode && touch;
-        const position = touchpad ? cursor : coordinates(event, false);
+        const position = (touch ? cursor : undefined) ?? coordinates(event, false);
         if (!position) return;
         focusRequest = undefined;
         event.preventDefault();
@@ -363,18 +393,12 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         desktop.focus({ preventScroll: true });
         desktop.setPointerCapture(event.pointerId);
         const point = { x: event.clientX, y: event.clientY, startX: event.clientX, startY: event.clientY };
-        const gesture = { id: event.pointerId, button: touchpad || !active ? null : takeButton(event.button),
-            position, start: point, x: point.x, y: point.y, touchpad, moved: false };
+        const gesture = { id: event.pointerId, button: touch ? null : takeButton(event.button),
+            position, start: point, x: point.x, y: point.y, moved: false };
         drag = gesture;
         if (touch) {
-            // 手势成立前延迟按下，避免右键动作先触发一次左键。
             gesture.touches = new Map([[event.pointerId, point]]);
             gesture.startedAt = performance.now();
-            if (active) {
-                gesture.timer = setTimeout(() => {
-                    if (active && drag === gesture && !gesture.moved && !gesture.paired) touchRightClick(gesture);
-                }, longPressMs);
-            }
         } else {
             pointerAction(2, position, gesture.button, true);
         }
@@ -399,69 +423,103 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         });
     }
 
+    function updateTwoFingerGesture(gesture, allowAnchoredPinch = false) {
+        if (gesture.touches.size !== 2 || !gesture.anchor || !gesture.startSpan) return;
+        const pair = touchPair(gesture.touches);
+        const [first, second] = gesture.touches.values();
+        const firstY = first.y - first.startY, secondY = second.y - second.startY;
+        const movedFirst = Math.hypot(first.x - first.startX, firstY);
+        const movedSecond = Math.hypot(second.x - second.startX, secondY);
+        const spanChange = Math.abs(pair.span - gesture.startSpan);
+        const dx = pair.center.x - gesture.startCenter.x, dy = pair.center.y - gesture.startCenter.y;
+        if (!gesture.twoFingerAction) {
+            const parallelScroll = firstY * secondY > 0 && Math.min(Math.abs(firstY), Math.abs(secondY)) >= 5 &&
+                Math.abs(dy) >= dragThreshold && Math.abs(dy) > Math.abs(dx) && spanChange < Math.abs(dy);
+            const pinch = spanChange >= dragThreshold && spanChange > Math.hypot(dx, dy) * 1.3;
+            if (parallelScroll) gesture.twoFingerAction = 'scroll';
+            else if (pinch && (allowAnchoredPinch || Math.min(movedFirst, movedSecond) >= 4)) {
+                gesture.twoFingerAction = 'pinch';
+            } else if (pinch && gesture.pinchTimer === undefined) {
+                gesture.pinchTimer = setTimeout(() => {
+                    gesture.pinchTimer = undefined;
+                    if (drag === gesture && !gesture.cancelled) updateTwoFingerGesture(gesture, true);
+                }, 65);
+            }
+        }
+        if (gesture.twoFingerAction === 'pinch') {
+            setZoom(gesture.startScale * pair.span / gesture.startSpan, pair.center, gesture.anchor);
+        } else if (gesture.twoFingerAction === 'scroll') {
+            const steps = Math.max(-8, Math.min(8, Math.trunc((pair.center.y - gesture.scrollY) / scrollStep)));
+            if (steps) {
+                gesture.scrollY += steps * scrollStep;
+                if (active) pointerAction(3, cursor, steps);
+            }
+        }
+    }
+
     on(desktop, 'pointermove', event => {
+        if (event.pointerType === 'mouse') setPhysicalMouse(true);
         if (drag?.paired) {
             const touch = drag.touches.get(event.pointerId);
             if (!touch || drag.cancelled) return;
             touch.x = event.clientX;
             touch.y = event.clientY;
-            drag.pinching ||= Math.hypot(touch.x - touch.startX, touch.y - touch.startY) >= dragThreshold;
-            if (drag.pinching && drag.touches.size === 2 && drag.anchor && drag.startSpan > 0) {
-                const pair = touchPair(drag.touches);
-                setZoom(drag.startScale * pair.span / drag.startSpan, pair.center, drag.anchor);
-            }
+            drag.multiMoved ||= Math.hypot(touch.x - touch.startX, touch.y - touch.startY) >= dragThreshold;
+            updateTwoFingerGesture(drag);
             return;
         }
-        if (!active || (drag && drag.id !== event.pointerId)) return;
-        if (drag?.handled) return;
+        if (!active || (drag ? drag.id !== event.pointerId : event.pointerType === 'touch')) return;
         if (drag?.touches && !drag.moved) {
-            const threshold = drag.touchpad ? 5 : dragThreshold;
-            if (Math.hypot(event.clientX - drag.start.x, event.clientY - drag.start.y) < threshold) return;
-            clearTimeout(drag.timer);
+            if (Math.hypot(event.clientX - drag.start.x, event.clientY - drag.start.y) < dragThreshold) return;
             lastTap = undefined;
             drag.moved = true;
-            if (!drag.touchpad) pointerAction(2, drag.position, drag.button, true);
+            if (performance.now() - drag.startedAt >= longPressMs) {
+                drag.button = takeButton(0);
+                pointerAction(2, cursor, drag.button, true);
+            }
         }
-        if (drag?.touchpad) {
+        if (drag?.touches) {
             const picture = pictureBounds();
             if (!picture) return;
             const move = [(event.clientX - drag.x) / picture.width, (event.clientY - drag.y) / picture.height];
-            cursor = cursor.map((value, index) => Math.round(Math.max(0, Math.min(65535, value + move[index] * 65535))));
+            moveCursor(cursor.map((value, index) => Math.round(Math.max(0, Math.min(65535, value + move[index] * 65535)))));
             drag.x = event.clientX;
             drag.y = event.clientY;
-            touchpadCursor.style.left = (picture.left + picture.width * cursor[0] / 65535) + 'px';
-            touchpadCursor.style.top = (picture.top + picture.height * cursor[1] / 65535) + 'px';
-            touchpadCursor.hidden = !remoteCursor.hidden;
             sendMotion(cursor);
             return;
         }
         const position = coordinates(event, !!drag);
         if (!position) return;
-        touchpadCursor.hidden = true;
-        cursor = position;
+        moveCursor(position);
         if (drag) drag.position = position;
         sendMotion(position);
     });
     on(desktop, 'pointerup', event => {
         if (!drag || (drag.touches ? !drag.touches.delete(event.pointerId) : drag.id !== event.pointerId)) return;
         const previous = drag;
+        clearTimeout(previous.pinchTimer);
         if (previous.touches?.size) return;
         drag = undefined;
-        clearTimeout(previous.timer);
-        if (!active || previous.handled) return;
+        if (!active) return;
         if (previous.paired) {
-            if (!previous.cancelled && !previous.pinching && performance.now() - previous.startedAt <= twoFingerTapMs) {
+            if (!previous.cancelled && !previous.multiMoved && performance.now() - previous.startedAt <= twoFingerTapMs) {
                 touchRightClick(previous);
             }
             return;
         }
-        const position = previous.touchpad ? cursor : coordinates(event, true) ?? previous.position;
+        const position = previous.touches ? cursor : coordinates(event, true) ?? previous.position;
         if (previous.touches && !previous.moved) {
-            const button = previous.button ?? takeButton(0);
-            clickAt(position, button);
-            touchClick(event, position, button);
-        } else if (!previous.touchpad) {
+            if (performance.now() - previous.startedAt >= longPressMs) touchRightClick(previous);
+            else {
+                const button = takeButton(0);
+                clickAt(position, button);
+                touchClick(event, position, button);
+            }
+        } else if (previous.button !== null) {
             pointerAction(2, position, previous.button, false);
+        } else if (motionEndSupport && position) {
+            moveCursor(position);
+            send(positionPacket(6, 9, position).buffer);
         }
     });
     function cancelPointer(event) {
@@ -574,15 +632,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
             }
             return false;
         },
-        useMouse(enabled) {
-            if (mouseMode === enabled) return;
-            release();
-            right = false;
-            rightButton.setAttribute('aria-pressed', 'false');
-            mouseMode = enabled;
-            if (cursorPosition) cursor = cursorPosition;
-            updateVirtualMouse();
-        },
+        physicalMouse: () => setPhysicalMouse(true),
         useLocalControl(enabled) {
             if (localEnabled === enabled) return;
             localEnabled = enabled;
@@ -608,6 +658,8 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
             if (ready) activate();
             else {
                 cursorPosition = undefined;
+                cursor = undefined;
+                localCursorUntil = 0;
                 serverReady = false;
                 suspend();
                 setZoom(1);

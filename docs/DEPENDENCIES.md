@@ -15,6 +15,8 @@
 
 Windows 主机使用 [Pion WebRTC v4.2.29](https://github.com/pion/webrtc/releases/tag/v4.2.29)（MIT），信令集成测试使用 [Pion TURN v5.1.3](https://github.com/pion/turn/releases/tag/v5.1.3)（MIT）。通过根目录的 `go.sum` 校验依赖。Android 初期使用系统 WebView 提供 WebRTC，应用内没有捆绑第三方 JavaScript 库。
 
+Windows 控制端使用 Microsoft WebView2 SDK `1.0.3856.49`。构建脚本固定 NuGet 包散列，安装包包含 x64 加载器、WPF 和 Core 组件，以及上游许可证。实际渲染和 WebRTC 由系统的 Evergreen WebView2 运行时提供。 [WebView2 WPF](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/wpf/) · [NuGet](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3856.49)
+
 主机直接使用现有的 Pion RTCP v1.2.20（MIT）解析视频反馈，版本及校验值沿用原依赖。 [Pion RTCP](https://github.com/pion/rtcp/tree/v1.2.20)
 
 可选账号目录使用 [bbolt v1.4.3](https://github.com/etcd-io/bbolt/tree/v1.4.3)（MIT）持久化账号与设备。密码校验使用现有 [golang.org/x/crypto v0.48.0](https://pkg.go.dev/golang.org/x/crypto@v0.48.0/argon2)（BSD-3-Clause）的 Argon2id。

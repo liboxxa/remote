@@ -22,6 +22,7 @@ import (
 
 func main() {
 	desktop := flag.Bool("desktop-ui", false, "read graphical host settings and commands from standard input")
+	controller := flag.Bool("controller-ui", false, "read Windows controller commands from standard input")
 	address := flag.String("listen", "", "explicit LAN IPv4 address and port, e.g. 192.168.1.30:8443")
 	encoder := flag.String("encoder", "", "local path to romate-nvenc-probe.exe")
 	audio := flag.String("audio-capture", "", "local path to romate-audio-capture.exe for optional system audio approval")
@@ -35,6 +36,10 @@ func main() {
 	listDevices := flag.Bool("list-devices", false, "list trusted controller IDs without starting a session")
 	forgetDevice := flag.String("forget-device", "", "revoke a controller ID without starting a session")
 	flag.Parse()
+	if *controller {
+		runController(os.Stdin, os.Stdout)
+		return
+	}
 	if *desktop {
 		if err := runDesktop(context.Background(), os.Stdin, os.Stdout); err != nil {
 			os.Exit(1)

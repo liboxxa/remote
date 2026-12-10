@@ -18,10 +18,10 @@ video {
 }
 #remote-cursor {
     position: fixed;
-    width: 16px;
-    height: 22px;
+    width: 12px;
+    height: 17px;
     pointer-events: none;
-    filter: drop-shadow(0 0 1px #101827) drop-shadow(0 1px 1px #101827);
+    filter: drop-shadow(0 0 0.7px #101827) drop-shadow(0 1px 0.7px #101827);
 }
 #remote-cursor::before {
     content: '';
@@ -29,17 +29,6 @@ video {
     height: 100%;
     background: #fff;
     clip-path: polygon(0 0, 93% 63%, 55% 65%, 75% 91%, 56% 100%, 37% 71%, 0 95%);
-}
-#touchpad-cursor {
-    position: fixed;
-    width: 10px;
-    height: 10px;
-    border: 2px solid white;
-    border-radius: 50%;
-    background: #2357be;
-    transform: translate(-50%, -50%);
-    box-shadow: 0 0 0 1px #182233;
-    pointer-events: none;
 }
 [hidden], #control-tools {
     display: none;
@@ -72,6 +61,9 @@ video {
     width: max-content;
     max-width: calc(100% - 24px);
     touch-action: none;
+}
+html.windows-controller #virtual-mouse {
+    display: none;
 }
 #virtual-mouse button {
     min-width: 44px;

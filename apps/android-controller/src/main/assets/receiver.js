@@ -51,8 +51,8 @@ window.setReceiverAudio = function (id, enabled) {
     }
 };
 
-window.setReceiverMouseMode = function (id, enabled) {
-    if (session?.id === id && typeof enabled === 'boolean') session.input.useMouse(enabled);
+window.receiverPhysicalMouse = function (id) {
+    if (session?.id === id) session.input.physicalMouse();
 };
 
 window.setReceiverLocalControl = function (id, enabled) {
@@ -345,6 +345,7 @@ async function reportStats(receiver) {
             const audio = reports.find(report => report.type === 'inbound-rtp' && report.kind === 'audio' &&
                 report.totalSamplesReceived > 0);
             const sample = receiver.stats.sample(inbound, audio, transport, pair, local, remote);
+            announceClipboardPreference(receiver);
             RomateLink.updateVideo(receiver.id, inbound.framesDecoded,
                 screenVideo.videoWidth, screenVideo.videoHeight, sample.path, sample.protocol,
                 sample.rttMs === null ? -1 : Math.round(sample.rttMs),

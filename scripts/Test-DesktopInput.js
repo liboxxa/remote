@@ -18,7 +18,7 @@ class Target {
 }
 
 const elements = new Map(['video', '#virtual-mouse', '#control-tools', '#keyboard', '#right-click',
-    '#remote-text', '#remote-cursor', '#touchpad-cursor', '#virtual-primary', '#virtual-secondary'].map(name => [name, new Target()]));
+    '#remote-text', '#remote-cursor', '#virtual-primary', '#virtual-secondary'].map(name => [name, new Target()]));
 const video = elements.get('video');
 video.videoWidth = 1920;
 video.videoHeight = 1080;
@@ -39,9 +39,11 @@ const peer = { createDataChannel: name => name === 'romate-cursor/1' ? cursorCha
 let now = 0, keyboard = 0;
 let timerId = 0;
 const timers = new Map();
+let animation;
 const environment = vm.createContext({ document, window: Object.assign(new Target(), { innerWidth: 1920, innerHeight: 1080 }),
     TextEncoder, AbortController, ArrayBuffer,
-    performance: { now: () => now }, requestAnimationFrame: () => 1, cancelAnimationFrame() {},
+    performance: { now: () => now }, requestAnimationFrame: callback => { animation = callback; return 1; },
+    cancelAnimationFrame: () => { animation = undefined; },
     setTimeout(handler, delay) {
         const id = ++timerId;
         timers.set(id, { handler, at: now + delay });
@@ -67,13 +69,24 @@ function advance(at) {
     }
 }
 
-function pointer(event, id, x, pointerType = 'touch', button = 0) {
-    video.dispatch(event, { button, pointerType, pointerId: id, clientX: x, clientY: 400 });
+function pointer(event, id, x, pointerType = 'touch', button = 0, y = 400) {
+    video.dispatch(event, { button, pointerType, pointerId: id, clientX: x, clientY: y });
 }
 
 function clicks(since) {
     return sent.slice(since).filter(packet => typeof packet !== 'string' && new Uint8Array(packet)[0] === 2)
         .map(packet => [...new Uint8Array(packet).slice(9, 11)]);
+}
+
+function flushMotion() {
+    const callback = animation;
+    animation = undefined;
+    callback?.();
+}
+
+function clickX() {
+    const packet = sent.findLast(value => typeof value !== 'string' && value.byteLength === 11);
+    return new DataView(packet).getUint16(5, true);
 }
 
 message('enabled');
@@ -117,8 +130,7 @@ input.transport(true);
 message('enabled');
 
 const rightClick = [[2, 1], [2, 0]];
-for (const mouseMode of [false, true]) {
-    input.useMouse(mouseMode);
+{
     let start = sent.length;
     pointer('pointerdown', 1, 360);
     assert.deepEqual(clicks(start), [], 'touch input must not send left down while classifying a gesture');
@@ -145,13 +157,33 @@ for (const mouseMode of [false, true]) {
     assert.deepEqual(clicks(start), [], 'moving two fingers does not fire a click');
 }
 
-input.useMouse(false);
 input.mapButtons(false);
+advance(now + 650);
+cursorPacket(1, true, 20000, 15000);
+tap(600, now + 650);
+assert.equal(clickX(), 20000, 'touch tap uses the existing Windows cursor position');
+tap(1200, now + 100);
+assert.equal(clickX(), 20000, 'the next touch starts from the last position');
 let start = sent.length;
 pointer('pointerdown', 1, 370);
 pointer('pointermove', 1, 390);
+flushMotion();
+const moved = new DataView(sent.at(-1)).getUint16(8, true);
+assert.equal(moved, 20000 + Math.round(20 / 1920 * 65535), 'touch motion is relative to the existing cursor');
+advance(now + 600);
+assert.deepEqual(clicks(start), [], 'sliding before the hold threshold sends no button event');
+pointer('pointerup', 1, 390);
+assert.deepEqual(clicks(start), []);
+tap(900, now + 40);
+assert.equal(clickX(), moved, 'lifting and touching elsewhere keeps the last moved position');
+
+start = sent.length;
+pointer('pointerdown', 1, 370);
 advance(now + 500);
-assert.deepEqual(clicks(start), [[0, 1]], 'direct touch movement starts a left drag and cancels long press');
+assert.deepEqual(clicks(start), [], 'the hold arms dragging without a press');
+pointer('pointermove', 1, 390);
+assert.deepEqual(clicks(start), [[0, 1]], 'movement after a hold starts a left drag');
+assert.equal(clickX(), moved);
 pointer('pointerup', 1, 390);
 assert.deepEqual(clicks(start), [[0, 1], [0, 0]]);
 
@@ -171,7 +203,12 @@ assert.deepEqual(clicks(start), [], 'disconnect discards a pending gesture');
 input.transport(true);
 message('enabled');
 start = sent.length;
+const remoteCursor = elements.get('#remote-cursor');
+cursorPacket(2, true, 21000, 16000);
 pointer('pointerdown', 1, 370, 'mouse');
+assert.equal(remoteCursor.hidden, true, 'physical mouse input hides the simulated cursor');
+cursorPacket(3, true, 22000, 17000);
+assert.equal(remoteCursor.hidden, true, 'host cursor updates do not recreate a second mouse pointer');
 advance(now + 500);
 assert.deepEqual(clicks(start), [[0, 1]], 'physical left mouse retains immediate, held left press');
 pointer('pointerup', 1, 370, 'mouse');
@@ -182,6 +219,18 @@ assert.deepEqual(clicks(start), [[0, 1], [0, 0], ...rightClick]);
 input.display(false);
 input.display(true);
 message('enabled');
+cursorPacket(4, true, 20000, 15000);
+start = sent.length;
+pointer('pointerdown', 1, 700);
+pointer('pointerdown', 2, 1100);
+pointer('pointermove', 1, 700, 'touch', 0, 340);
+pointer('pointermove', 2, 1100, 'touch', 0, 340);
+pointer('pointerup', 1, 700, 'touch', 0, 340);
+pointer('pointerup', 2, 1100, 'touch', 0, 340);
+assert.deepEqual(sent.slice(start).filter(packet => typeof packet !== 'string' && packet.byteLength === 10)
+    .map(packet => new DataView(packet).getInt8(9)), [-1], 'parallel upward motion scrolls down once');
+assert.equal(video.style.transform ?? '', '', 'parallel scrolling does not zoom');
+assert.deepEqual(clicks(start), []);
 start = sent.length;
 pointer('pointerdown', 1, 700);
 pointer('pointerdown', 2, 1100);
@@ -191,10 +240,13 @@ pointer('pointerup', 1, 500);
 pointer('pointerup', 2, 1300);
 assert.equal(video.style.transform, 'translate(-900px, -400px) scale(2)', 'pinch preserves the image under the midpoint');
 assert.deepEqual(clicks(start), [], 'zooming sends no remote clicks');
+advance(now + 700);
+pointer('pointerdown', 1, 900);
+pointer('pointermove', 1, 920);
+flushMotion();
+pointer('pointerup', 1, 920);
 tap(900, now + 700);
-const click = new DataView(sent.at(-1));
-assert.equal(click.getUint16(5, true), Math.round(900 / 1920 * 65535), 'zoomed touch maps to the intended Windows x');
-assert.equal(click.getUint16(7, true), Math.round(400 / 1080 * 65535), 'zoomed touch maps to the intended Windows y');
+assert.equal(clickX(), 20000 + Math.round(20 / 3840 * 65535), 'zoomed touch scales relative motion to the visible picture');
 
 input.useLocalControl(false);
 start = sent.length;
@@ -206,7 +258,6 @@ pointer('pointerup', 1, 700);
 pointer('pointerup', 2, 1100);
 assert.equal(video.style.transform, '', 'pinch inward restores the fitted image in viewing mode');
 assert.equal(sent.length, start, 'viewing mode zoom produces no remote input');
-const remoteCursor = elements.get('#remote-cursor');
 function cursorPacket(sequence, visible, x, y) {
     const bytes = new DataView(new ArrayBuffer(7));
     bytes.setUint16(0, sequence, true);
@@ -224,6 +275,27 @@ assert.equal(remoteCursor.hidden, false, 'an out-of-order packet cannot hide the
 cursorPacket(6, false, 0, 0);
 assert.equal(remoteCursor.hidden, true, 'the cursor is hidden outside the selected display');
 cursorPacket(7, true, 32768, 32768);
+input.useLocalControl(true);
+start = sent.length;
+const beforeStray = remoteCursor.style.left;
+pointer('pointermove', 2, 1200);
+flushMotion();
+assert.equal(sent.length, start, 'moving a touch that did not start a tracked gesture sends no motion');
+assert.equal(remoteCursor.style.left, beforeStray, 'an untracked touch cannot jump to an absolute screen position');
+
+message('motion-end/1');
+pointer('pointerdown', 1, 400);
+pointer('pointermove', 1, 440);
+const settled = remoteCursor.style.left;
+cursorPacket(8, true, 32768, 32768);
+pointer('pointerup', 1, 440);
+flushMotion();
+const end = new DataView(sent.at(-1));
+assert.equal(end.getUint8(0), 6, 'the last position is sent reliably even when no animation frame ran');
+assert.equal(end.getUint16(5, true), 32768 + Math.round(40 / 1920 * 65535));
+advance(now + 600);
+video.dispatch('resize');
+assert.equal(remoteCursor.style.left, settled, 'a discarded host sample cannot resurface after a repaint');
 input.close();
 assert.equal(remoteCursor.hidden, true, 'disconnect clears the cursor overlay');
 console.log('Verified keyboard focus, mouse mapping, right-click gestures, pinch mapping, dragging and cancellation.');

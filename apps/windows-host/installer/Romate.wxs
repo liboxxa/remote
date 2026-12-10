@@ -32,6 +32,10 @@
             <File Source="romate-nvenc-probe.exe" />
             <File Source="romate-audio-capture.exe" />
             <File Source="libopus-COPYING.txt" />
+            <File Source="Microsoft.Web.WebView2.Core.dll" />
+            <File Source="Microsoft.Web.WebView2.Wpf.dll" />
+            <File Source="WebView2Loader.dll" />
+            <File Source="WebView2-LICENSE.txt" />
             <RegistryValue Root="HKCU" Key="Software\Romate\Installers\$(var.ProductName)"
                            Name="InstallFolder" Value="[InstallFolder]" Type="string" KeyPath="yes" />
             <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />

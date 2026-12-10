@@ -175,13 +175,21 @@ python scripts/Test-LanEmulator.py --listen 192.168.1.30:8443 --desktop --deskto
 
 脚本只使用合成文本，通过 Android 输入框与 Windows 图形版管道验证双向收发。它检查未批准时的入口、断网时隐藏面板、恢复后重新收发，以及会话结束时关闭入口。Go 测试覆盖 UTF-8 上限、无效文本、旧轮次与通道关闭。WPF 自检追加 `--clipboard-sync` 验证 Windows 剪贴板自动收发和回传抑制，测试结束时恢复本机剪贴板。Android 的 `--clipboard-sync` 用隔离模拟器验证新复制的文本自动发送与收到文本自动写入系统剪贴板。
 
+自动同步用例还检查新轮次默认开启且重发同一轮次事件时只通告一次。在 Android 验收时保持会话授权，可先展开通知栏再复制 Windows 测试文本，收起后确认 Android 剪贴板收到最新文本。关闭任一端的同步开关后，下一次复制应保持在本机。
+
 ## 虚拟键鼠
 
 `Test-LanEmulator.py --listen 192.168.1.30:8443 --desktop --control --virtual-input` 通过专用 WinForms 编辑窗口实测双击后的文字输入及映射后的虚拟右键。仅使用 `--desktop --control` 时，额外验证 Android 被强制结束后释放远端鼠标。脚本只在测试窗口可见且目标坐标可达时输入。
 
 ## 触控手势
 
-`node scripts/Test-DesktopInput.js` 验证短触、双指轻点、长按、直接触屏拖拽、实体鼠标、取消与断连释放。双指移动时局部缩放保持中点对应的画面，限制在适应窗口的尺寸至四倍。缩放后的触点映射到远端图像坐标。仅观看也可双指缩放。会话内切换捕获画面时恢复适应窗口。
+`node scripts/Test-DesktopInput.js` 验证短触留在原光标位置、单指滑动只移动、静止长按松开为右键、长按后移动拖拽、双指轻点为右键及断连释放。双指同向竖滑发送滚轮，改变间距才缩放。缩放保持中点对应的画面，限制在适应窗口的尺寸至四倍。使用实体鼠标时隐藏 Android 叠加光标，切回触屏后恢复。仅观看可双指缩放，会话内切换捕获画面时恢复适应窗口。模拟手指抬起前最后一帧未发、无效触点移动以及重绘后旧位置回跳。Go 用例验证可靠的滑动结束坐标和丢弃上一轮包。
+
+## Windows 控制 Windows
+
+把 `romate-lan-host.exe`、媒体探针和 `Build-WindowsDesktop.ps1 -Smoke` 输出放在同一目录。运行 `python scripts/Test-WindowsController.py --native <目录> --signaling <当前构建的信令程序>`。脚本启动隔离的 TLS 信令、Windows 被控端和 Windows WPF/WebView2 控制端。
+
+先无密码申请，仅批准观看并验证真实桌面和直连状态。再用固定密码连接，从 Windows 控制窗口向专用编辑器发送点击和指定文本。关闭控制窗口后检查被控端重新上线。最后用保存的授权直接重连。测试仅向可见的专用编辑器注入测试输入。
 
 `Test-LanEmulator.py --desktop --control --virtual-input` 通过双击唤起 Android 系统键盘并向 Windows 测试编辑框输入，检查收起键盘后恢复虚拟键鼠，并验证触屏和相对触控板模式的长按只发右键。只加 `--desktop --control` 可检查从侧栏主动打开键盘，以及 Android 进程结束后的按键释放。
 

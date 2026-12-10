@@ -115,7 +115,12 @@ func TestRemoteInputDropsStaleMotion(t *testing.T) {
 		t.Fatal(err)
 	}
 	motion(1, 6, 70)
-	want := []string{"move 10 0", "move 40 0", "button 0 true", "move 60 0", "button 0 false"}
+	if err := input.reliable([]byte{inputMoveEnd, 3, 0, 0, 0, 80, 0, 90, 0}); err != nil {
+		t.Fatal(err)
+	}
+	motion(2, 8, 100) // 迟到的上一轮滑动不能覆盖可靠送达的结束位置。
+	motion(3, 9, 110)
+	want := []string{"move 10 0", "move 40 0", "button 0 true", "move 60 0", "button 0 false", "move 80 90", "move 110 0"}
 	if !reflect.DeepEqual(device.seen, want) {
 		t.Fatalf("desktop events = %q; want %q", device.seen, want)
 	}
@@ -129,6 +134,7 @@ func TestRemoteInputRejectsInvalidCommands(t *testing.T) {
 	for _, data := range [][]byte{
 		nil, {inputKey, 0x5b, 1}, {inputKey, 'A', 2}, {inputText, 0xff}, {inputText, '\n'},
 		{inputButton, 1, 0, 0, 0, 0, 0, 0, 0, 3, 1}, {inputRelease, 8, 0, 0, 0},
+		{inputMoveEnd, 1, 0, 0, 0}, {inputMoveEnd, 2, 0, 0, 0, 10, 0, 20, 0},
 	} {
 		if !errors.Is(input.reliable(data), errInputPacket) {
 			t.Errorf("accepted invalid command %x", data)

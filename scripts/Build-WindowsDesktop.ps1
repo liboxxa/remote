@@ -14,6 +14,34 @@ $ErrorActionPreference = 'Stop'
 $framework = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319'
 $source = Join-Path $PSScriptRoot '../apps/windows-host/desktop'
 $destination = New-Item -ItemType Directory -Path $OutputDirectory -Force
+$sdkVersion = '1.0.3856.49'
+$sdkDigest = 'BC0F76EB911B569838DC4AA8F8D325269B966BEDB592863D26211AEF3A099F1A'
+$sdkCache = New-Item -ItemType Directory -Path (Join-Path $PSScriptRoot '../out/tools/webview2') -Force
+$sdkPackage = Join-Path $sdkCache.FullName "microsoft.web.webview2.$sdkVersion.nupkg"
+if (!(Test-Path -LiteralPath $sdkPackage -PathType Leaf)) {
+    $download = Join-Path $sdkCache.FullName ([Guid]::NewGuid().ToString('N') + '.nupkg')
+    try {
+        Invoke-WebRequest -Uri "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$sdkVersion/microsoft.web.webview2.$sdkVersion.nupkg" -OutFile $download -TimeoutSec 60
+        if ((Get-FileHash -LiteralPath $download).Hash -ne $sdkDigest) { throw 'Unexpected WebView2 package digest.' }
+        try { [IO.File]::Move($download, $sdkPackage) }
+        catch [IO.IOException] { if (!(Test-Path -LiteralPath $sdkPackage -PathType Leaf)) { throw } }
+    } finally { [IO.File]::Delete($download) }
+}
+if ((Get-FileHash -LiteralPath $sdkPackage).Hash -ne $sdkDigest) { throw 'Unexpected WebView2 package digest.' }
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$sdk = [IO.Compression.ZipFile]::OpenRead($sdkPackage)
+try {
+    $sdkFiles = @{
+        'lib/net462/Microsoft.Web.WebView2.Core.dll' = 'Microsoft.Web.WebView2.Core.dll'
+        'lib/net462/Microsoft.Web.WebView2.Wpf.dll' = 'Microsoft.Web.WebView2.Wpf.dll'
+        'runtimes/win-x64/native/WebView2Loader.dll' = 'WebView2Loader.dll'
+        'LICENSE.txt' = 'WebView2-LICENSE.txt'
+    }
+    foreach ($entry in $sdkFiles.GetEnumerator()) {
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($sdk.GetEntry($entry.Key),
+            (Join-Path $destination.FullName $entry.Value), $true)
+    }
+} finally { $sdk.Dispose() }
 $binary = Join-Path $destination.FullName $(if ($Smoke) { 'Romate.DesktopSmoke.exe' } else { 'Romate.exe' })
 $references = @('System.Web.Extensions.dll', 'System.Windows.Forms.dll', 'System.Drawing.dll', 'System.Xaml.dll', 'System.Security.dll',
     'WPF/WindowsBase.dll', 'WPF/PresentationCore.dll', 'WPF/PresentationFramework.dll',
@@ -21,6 +49,14 @@ $references = @('System.Web.Extensions.dll', 'System.Windows.Forms.dll', 'System
 $target = if ($Smoke) { '/target:exe' } else { '/target:winexe' }
 $compilerArguments = @('/nologo', $target, '/platform:x64', '/optimize+', '/codepage:65001', "/out:$binary")
 $compilerArguments += $references | ForEach-Object { '/reference:' + (Join-Path $framework $_) }
+foreach ($name in 'Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.Wpf.dll') {
+    $compilerArguments += '/reference:' + (Join-Path $destination.FullName $name)
+}
+$receiver = Join-Path $PSScriptRoot '../apps/android-controller/src/main/assets'
+foreach ($asset in 'receiver.html','receiver.css','receiver.js','receiver-stats.js','desktop-input.js','file-transfer.js') {
+    $compilerArguments += '/resource:' + (Join-Path $receiver $asset) + ',Romate.Receiver.' + $asset
+}
+$compilerArguments += '/resource:' + (Join-Path $source 'windows-receiver.js') + ',Romate.WindowsReceiver'
 $compilerArguments += '/resource:' + (Join-Path $source 'MainWindow.xaml') + ',Romate.MainWindow.xaml'
 if ($SignalOriginFile -and $SignalCertificate) {
     $compilerArguments += '/resource:' + (Resolve-Path -LiteralPath $SignalOriginFile).Path + ',Romate.SignalOrigin'
@@ -32,6 +68,7 @@ if ($UpdateConfig) {
     $compilerArguments += '/resource:' + (Resolve-Path -LiteralPath $UpdateConfig).Path + ',Romate.UpdateConfig.json'
 }
 $compilerArguments += Join-Path $source 'DesktopHost.cs'
+$compilerArguments += Join-Path $source 'ControllerWindow.cs'
 $compilerArguments += Join-Path $source 'FileTransfer.cs'
 $compilerArguments += Join-Path $source 'HostProfile.cs'
 $compilerArguments += Join-Path $source 'DeviceAliases.cs'
@@ -43,6 +80,7 @@ $compilerArguments += Join-Path $source 'WindowsUpdateInstall.cs'
 if ($Smoke) {
     $compilerArguments += '/main:Romate.Desktop.SmokeTest'
     $compilerArguments += Join-Path $PSScriptRoot 'fixtures/windows-desktop/SmokeTest.cs'
+    $compilerArguments += Join-Path $PSScriptRoot 'fixtures/windows-desktop/WindowsControllerSmoke.cs'
 }
 $versionFile = [IO.Path]::GetTempFileName()
 $identityFile = $null

@@ -1,0 +1,73 @@
+(() => {
+    const web = window.chrome.webview;
+    const send = (type, value = '', fields = {}) => web.postMessage({ type, value, ...fields });
+    let appliedQuality = '';
+    let control = false;
+    let running = false;
+    const rates = ['流畅', '均衡', '清晰', '超清', '高清'];
+
+    document.addEventListener('DOMContentLoaded', () => {
+        document.documentElement.classList.add('windows-controller');
+        document.querySelector('video').addEventListener('pointerdown', event => {
+            if (control && event.pointerType === 'mouse') event.currentTarget.focus({ preventScroll: true });
+        });
+    });
+
+    window.RomateFiles = { state() {}, event() {}, remove() {} };
+    window.RomateLink = {
+        sendOffer(_, sdp) { send('offer', sdp); },
+        enableRestart(_, key) { send('restart-key', key); },
+        restartCandidates(_, round) { send('restart-candidates', '', { round }); },
+        sendRestart(_, round, sdp) { send('restart', sdp, { round }); },
+        rememberWindows() {},
+        keyboardRequested() {},
+        updateDisplays() {},
+        switchingDisplay() { send('status', '正在切换显示器…'); },
+        updateResolution() {},
+        updateQuality(_, mode, applied) { appliedQuality = rates[applied] || ''; },
+        updateVideoSettings(_, rate, fps, applied) { appliedQuality = rates[applied] || ''; },
+        updateVideo(_, frames, width, height, path, protocol, rtt, fps) {
+            if (!running || frames <= 0) return;
+            const route = path === 'relay' ? '中继' : path === 'direct' ? '直连' : '';
+            const transport = route && ['udp', 'tcp', 'tls'].includes(protocol) ? ' ' + protocol.toUpperCase() : '';
+            send('video', [control ? '键鼠控制' : '仅观看', width + '×' + height, appliedQuality,
+                fps >= 0 ? fps + ' FPS' : '', route + transport, rtt >= 0 ? rtt + ' ms' : ''].filter(Boolean).join(' · '));
+        },
+        clipboardState(_, epoch) { send('clipboard', epoch); },
+        clipboardSyncFromPeer(_, epoch, enabled) { send('clipboard-peer', enabled ? '1' : '0', { epoch }); },
+        clipboardText(_, epoch, text) { send('clipboard-text', text, { epoch }); },
+        report(_, state) {
+            if (!running) return;
+            switch (state) {
+                case 'checking': case 'restart-pending': case 'restart-accepted': case 'restart-relay':
+                case 'audio-playback': case 'audio-stopped': case 'audio-failed': case 'connected': return;
+                case 'control': control = true; return;
+                case 'control-paused': control = false; return;
+                case 'recovering': send('recovering'); return;
+                case 'audio-ready': send('audio-ready'); return;
+                case 'ended': send('ended'); return;
+                default: send('ended', '无法建立或维持远程桌面连接。');
+            }
+        }
+    };
+
+    web.addEventListener('message', ({ data: { type, data } }) => {
+        switch (type) {
+            case 'candidates':
+                running = true;
+                control = false;
+                appliedQuality = '';
+                window.connectReceiver(1, data || [], true, false, true, false, true);
+                break;
+            case 'answer': window.acceptReceiverAnswer(1, data); break;
+            case 'restart-ready': window.armReceiverRestart(1); break;
+            case 'restart-candidates': window.createReceiverRestart(1, data.round, data.iceServers || []); break;
+            case 'restart-defer': window.deferReceiverRestart(1, data); break;
+            case 'restart-answer': window.acceptReceiverRestart(1, data.round, data.sdp); break;
+            case 'clipboard-preference': window.setReceiverClipboardPreference(1, data); break;
+            case 'clipboard-send': window.sendReceiverClipboard(1, data.epoch, data.text); break;
+            case 'audio': window.setReceiverAudio(1, data); break;
+            case 'stop': running = false; window.stopReceiver(); break;
+        }
+    });
+})();

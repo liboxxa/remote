@@ -372,9 +372,13 @@ func testPairedPeers(t *testing.T, control, recoverControl, resize bool) {
 				return ""
 			}
 		}
-		if mode := nextControlMessage(); mode != "enabled" {
-			t.Fatalf("unexpected permission message: %q", mode)
+		expectEnabled := func() {
+			t.Helper()
+			if capability, mode := nextControlMessage(), nextControlMessage(); capability != "motion-end/1" || mode != "enabled" {
+				t.Fatalf("unexpected pointer capability or permission: %q, %q", capability, mode)
+			}
 		}
+		expectEnabled()
 		if err := input.Send([]byte{inputKey, 'A', 1}); err != nil {
 			t.Fatal(err)
 		}
@@ -418,9 +422,7 @@ func testPairedPeers(t *testing.T, control, recoverControl, resize bool) {
 			if err := input.SendText(barrier); err != nil {
 				t.Fatal(err)
 			}
-			if mode := nextControlMessage(); mode != "enabled" {
-				t.Fatalf("input stayed disabled after the new frame was presented: %q", mode)
-			}
+			expectEnabled()
 			if err := input.Send([]byte{inputKey, 'C', 1}); err != nil {
 				t.Fatal(err)
 			}
@@ -464,9 +466,7 @@ func testPairedPeers(t *testing.T, control, recoverControl, resize bool) {
 			if err := input.SendText(barrier); err != nil {
 				t.Fatal(err)
 			}
-			if mode := nextControlMessage(); mode != "enabled" {
-				t.Fatalf("expected control after acknowledging the barrier, got %q", mode)
-			}
+			expectEnabled()
 			exchangeClipboard(t, ctx, clipboard, clipboardEvents, clip, frames, epoch)
 			if err := input.Send([]byte{inputKey, 'C', 1}); err != nil {
 				t.Fatal(err)

@@ -43,6 +43,65 @@ type HostDashboard struct {
 	Devices []DashboardDevice `json:"devices"`
 }
 
+type DeviceLink struct {
+	Code  string `json:"code"`
+	ID    string `json:"id"`
+	Lease string `json:"lease"`
+	Proof string `json:"proof"`
+	Token string `json:"token"`
+}
+
+func (c Client) LookupDevice(ctx context.Context, code string) (DeviceLink, error) {
+	var link DeviceLink
+	body, err := json.Marshal(map[string]string{"code": code})
+	if err != nil {
+		return link, err
+	}
+	raw, _, err := c.send(ctx, http.MethodPost, LinkPath, "", "application/json", body, http.StatusOK)
+	if err != nil {
+		return link, err
+	}
+	err = json.Unmarshal(raw, &link)
+	if err == nil && (link.Code != code || !ValidToken(link.ID, 16) || !ValidToken(link.Lease, 16) ||
+		!ValidToken(link.Token, 32) || len(link.Proof) > MaxDirectoryProof) {
+		err = errors.New("invalid device link")
+	}
+	return link, err
+}
+
+func (c Client) RequestDeviceLink(ctx context.Context, link DeviceLink, id, proof string) (bool, error) {
+	queue := LinkPath + "/connections"
+	body, err := json.Marshal(map[string]string{"id": id, "lease": link.Lease, "proof": proof})
+	if err != nil {
+		return false, err
+	}
+	if _, _, err := c.send(ctx, http.MethodPost, queue, link.Token, "application/json", body, http.StatusCreated); err != nil {
+		return false, err
+	}
+	path := queue + "/" + id
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		_, _, _ = c.send(cleanup, http.MethodDelete, path, link.Token, "", nil, http.StatusNoContent)
+	}()
+	for {
+		raw, status, err := c.send(ctx, http.MethodGet, path, link.Token, "", nil, http.StatusOK, http.StatusNoContent)
+		if err != nil {
+			return false, err
+		}
+		if status == http.StatusOK {
+			var decision DirectoryDecision
+			err := json.Unmarshal(raw, &decision)
+			return decision.Ready, err
+		}
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(350 * time.Millisecond):
+		}
+	}
+}
+
 func (c Client) EnrollHost(ctx context.Context, token string) error {
 	_, _, err := c.send(ctx, http.MethodPut, HostEnrollmentPath, token, "", nil, http.StatusNoContent)
 	return err

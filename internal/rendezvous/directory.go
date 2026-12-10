@@ -6,6 +6,7 @@ import (
 	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/hkdf"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
@@ -101,6 +102,37 @@ func ValidDirectoryPassword(password []byte) bool {
 		password = password[size:]
 	}
 	return true
+}
+
+func SealDirectoryEnvelope(key *ecdh.PrivateKey, public string, digest [32]byte, seed [32]byte, password []byte) (string, error) {
+	if len(password) != 0 && !ValidDirectoryPassword(password) {
+		return "", errors.New("invalid device connection password")
+	}
+	aead, err := directoryCipher(key, public, digest)
+	if err != nil {
+		return "", err
+	}
+	ephemeral, err := DirectoryPublicKey(key)
+	if err != nil {
+		return "", err
+	}
+	size := len(seed)
+	if len(password) != 0 {
+		size += 1 + DirectoryPasswordMax
+	}
+	message := make([]byte, size)
+	copy(message, seed[:])
+	if len(password) != 0 {
+		message[len(seed)] = byte(len(password))
+		copy(message[len(seed)+1:], password)
+	}
+	defer clear(message)
+	nonce := make([]byte, aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return "", err
+	}
+	box := aead.Seal(nonce, nonce, message, digest[:])
+	return ephemeral + "\n" + base64.RawURLEncoding.EncodeToString(box), nil
 }
 
 func OpenDirectoryEnvelope(key *ecdh.PrivateKey, envelope string, digest [32]byte, allowPassword bool) ([32]byte, []byte, error) {
