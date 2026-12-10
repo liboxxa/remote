@@ -17,7 +17,7 @@ func TestVideoQualityTracksLossAndHonorsManualSelection(t *testing.T) {
 	quality.command("set/0", now) // Only a running RMA2 encoder enables negotiation.
 	check := func(applied, target int, status string) {
 		t.Helper()
-		gotStatus, gotTarget, _ := quality.frame(applied)
+		gotStatus, gotTarget, _ := quality.frame(applied, false)
 		if gotStatus != status || gotTarget != target {
 			t.Fatalf("status %q, target %d; wanted %q, %d", gotStatus, gotTarget, status, target)
 		}
@@ -65,7 +65,7 @@ func TestRMA2CarriesAppliedFramePacing(t *testing.T) {
 		stream.Write([]byte{0, 0, 1, byte(tier)})
 	}
 	var tiers []int
-	err := readVideoFrames(bytes.NewReader(stream.Bytes()), func(sample media.Sample, tier int) error {
+	err := readVideoFrames(bytes.NewReader(stream.Bytes()), false, func(sample media.Sample, tier int, _ bool) error {
 		tiers = append(tiers, tier)
 		if sample.Duration != time.Second/time.Duration(qualityFPS[tier]) || sample.Data[3] != byte(tier) {
 			t.Fatalf("invalid frame at tier %d: %+v", tier, sample)
@@ -76,7 +76,7 @@ func TestRMA2CarriesAppliedFramePacing(t *testing.T) {
 		t.Fatalf("tiers %v, %v", tiers, err)
 	}
 	appendWords(4, 3)
-	err = readVideoFrames(&stream, func(media.Sample, int) error { return nil })
+	err = readVideoFrames(&stream, false, func(media.Sample, int, bool) error { return nil })
 	if err == nil || err.Error() != "invalid encoder quality tier" {
 		t.Fatalf("invalid tier was not rejected: %v", err)
 	}
@@ -97,5 +97,24 @@ func TestVideoKeyframeRequestsAreCoalesced(t *testing.T) {
 	quality.requestKeyframe(start.Add(time.Second))
 	if !quality.takeKeyframe(start.Add(time.Second)) {
 		t.Fatal("keyframe request after the cooldown was dropped")
+	}
+}
+
+func TestVideo120FPSRequiresHighRefreshEncoder(t *testing.T) {
+	quality := newVideoQuality()
+	now := time.Unix(100, 0)
+	quality.frame(qualityHigh, false)
+	quality.command("set/3", now)
+	if status, target, _ := quality.frame(qualityHigh, false); status != "quality/a/2" || target != qualityHigh {
+		t.Fatalf("a regular encoder accepted 120 FPS: status=%q target=%d", status, target)
+	}
+	quality.frame(qualityHigh, true)
+	quality.command("set/3", now)
+	if status, target, _ := quality.frame(quality120, true); status != "quality/3/3/3" || target != quality120 {
+		t.Fatalf("high-refresh stream did not acknowledge 120 FPS: status=%q target=%d", status, target)
+	}
+	quality.command("set/a", now)
+	if _, target, _ := quality.frame(quality120, true); target != qualityHigh {
+		t.Fatalf("automatic quality retained 120 FPS: target=%d", target)
 	}
 }

@@ -76,8 +76,12 @@ struct Quality {
 
 constexpr std::array qualities{
     Quality{1'000'000, 15}, Quality{2'200'000, 24}, Quality{4'000'000, 30},
+    Quality{14'000'000, 120},
 };
 constexpr unsigned defaultQuality = 2;
+constexpr unsigned highRefreshQuality = 3;
+constexpr FrameSize highRefreshSize{1920, 1080};
+using Clock = std::chrono::steady_clock;
 
 // The host opens a private stdin pipe. Standalone callers keep the RMA1 format.
 HANDLE qualityPipe() {
@@ -85,7 +89,7 @@ HANDLE qualityPipe() {
     return input != INVALID_HANDLE_VALUE && GetFileType(input) == FILE_TYPE_PIPE ? input : nullptr;
 }
 
-void readCommands(HANDLE input, unsigned& requested, bool& forceIdr) {
+void readCommands(HANDLE input, unsigned maxQuality, unsigned& requested, bool& forceIdr) {
     DWORD available = 0;
     if (!input || !PeekNamedPipe(input, nullptr, 0, nullptr, &available, nullptr) || !available) {
         return;
@@ -95,7 +99,7 @@ void readCommands(HANDLE input, unsigned& requested, bool& forceIdr) {
     if (ReadFile(input, buffer.data(), std::min(available, static_cast<DWORD>(buffer.size())), &received, nullptr)) {
         for (DWORD index = 0; index < received; ++index) {
             const char command = buffer[index];
-            if (command >= '0' && command <= '2') {
+            if (command >= '0' && command <= static_cast<char>('0' + maxQuality)) {
                 requested = static_cast<unsigned>(command - '0');
             } else if (command == 'i') {
                 forceIdr = true;
@@ -104,11 +108,11 @@ void readCommands(HANDLE input, unsigned& requested, bool& forceIdr) {
     }
 }
 
-FrameSize fitStream(FrameSize size) {
+FrameSize fitStream(FrameSize size, FrameSize limit) {
     if (size.width < 2 || size.height < 2) {
         throw std::runtime_error("Desktop dimensions cannot be encoded");
     }
-    const double factor = std::min({1.0, 1280.0 / size.width, 720.0 / size.height});
+    const double factor = std::min({1.0, double(limit.width) / size.width, double(limit.height) / size.height});
     return {std::max(2u, static_cast<UINT>(size.width * factor) & ~1u),
             std::max(2u, static_cast<UINT>(size.height * factor) & ~1u)};
 }
@@ -123,12 +127,12 @@ void writeWord(std::uint32_t value) {
     std::cout.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
 }
 
-void beginStream(FrameSize size, bool adaptive) {
+void beginStream(FrameSize size, bool adaptive, bool highRefresh) {
     const int output = _fileno(stdout);
     if (_isatty(output) || _setmode(output, _O_BINARY) < 0) {
         throw std::runtime_error("Binary video requires a pipe or redirected output");
     }
-    std::cout.write(adaptive ? "RMA2" : "RMA1", 4);
+    std::cout.write(highRefresh ? "RMA3" : adaptive ? "RMA2" : "RMA1", 4);
     writeWord(size.width);
     writeWord(size.height);
     std::cout.flush();
@@ -152,7 +156,7 @@ void writeAccessUnit(const NV_ENC_LOCK_BITSTREAM& packet, std::optional<unsigned
     }
 }
 
-ComPtr<IDXGIOutputDuplication> openDesktop(IDXGIAdapter1* adapter, ID3D11Device* device) {
+ComPtr<IDXGIOutputDuplication> openDesktop(IDXGIAdapter1* adapter, ID3D11Device* device, DWORD& refresh) {
     const auto primary = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
     for (UINT index = 0; ; ++index) {
         ComPtr<IDXGIOutput> output;
@@ -164,12 +168,30 @@ ComPtr<IDXGIOutputDuplication> openDesktop(IDXGIAdapter1* adapter, ID3D11Device*
         DXGI_OUTPUT_DESC description{};
         checkWin(output->GetDesc(&description), "GetDesc");
         if (description.AttachedToDesktop && description.Monitor == primary) {
+            DEVMODEW mode{};
+            mode.dmSize = sizeof(mode);
+            if (EnumDisplaySettingsW(description.DeviceName, ENUM_CURRENT_SETTINGS, &mode)) {
+                refresh = mode.dmDisplayFrequency;
+            }
             ComPtr<IDXGIOutput1> output1;
             checkWin(output.As(&output1), "IDXGIOutput1");
             ComPtr<IDXGIOutputDuplication> duplication;
             checkWin(output1->DuplicateOutput(device, &duplication), "DuplicateOutput");
             return duplication;
         }
+    }
+}
+
+void waitUntil(Clock::time_point time, HANDLE timer) {
+    const auto remaining = time - Clock::now();
+    if (remaining <= Clock::duration::zero()) {
+        return;
+    }
+    LARGE_INTEGER due{};
+    due.QuadPart = -std::max(1LL, std::chrono::duration_cast<std::chrono::nanoseconds>(remaining).count() / 100);
+    if (!timer || !SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE) ||
+        WaitForSingleObject(timer, INFINITE) != WAIT_OBJECT_0) {
+        std::this_thread::sleep_until(time);
     }
 }
 
@@ -263,7 +285,7 @@ struct OutputPacket {
     ~OutputPacket() { session.api.nvEncUnlockBitstream(session.encoder, session.output); }
 };
 
-void openSession(NvSession& session, HMODULE library, ID3D11Device* device, FrameSize size, bool streaming) {
+void openSession(NvSession& session, HMODULE library, ID3D11Device* device) {
     const auto symbol = GetProcAddress(library, "NvEncodeAPICreateInstance");
     if (!symbol) {
         throw std::runtime_error("NVENC DLL does not export NvEncodeAPICreateInstance");
@@ -278,7 +300,27 @@ void openSession(NvSession& session, HMODULE library, ID3D11Device* device, Fram
     open.deviceType = NV_ENC_DEVICE_TYPE_DIRECTX;
     open.apiVersion = NVENCAPI_VERSION;
     checkNv(session.api.nvEncOpenEncodeSessionEx(&open, &session.encoder), "open session");
+}
 
+bool supportsHighRefresh(NvSession& session) {
+    const auto cap = [&session](NV_ENC_CAPS query) {
+        NV_ENC_CAPS_PARAM params{};
+        params.version = NV_ENC_CAPS_PARAM_VER;
+        params.capsToQuery = query;
+        int value = 0;
+        return session.api.nvEncGetEncodeCaps(session.encoder, NV_ENC_CODEC_H264_GUID, &params, &value)
+            == NV_ENC_SUCCESS ? value : 0;
+    };
+    constexpr auto blocksPerSecond = (highRefreshSize.width + 15) / 16 *
+        ((highRefreshSize.height + 15) / 16) * qualities[highRefreshQuality].fps;
+    return cap(NV_ENC_CAPS_LEVEL_MAX) >= NV_ENC_LEVEL_H264_51 &&
+        cap(NV_ENC_CAPS_WIDTH_MAX) >= static_cast<int>(highRefreshSize.width) &&
+        cap(NV_ENC_CAPS_HEIGHT_MAX) >= static_cast<int>(highRefreshSize.height) &&
+        cap(NV_ENC_CAPS_MB_PER_SEC_MAX) >= static_cast<int>(blocksPerSecond) &&
+        cap(NV_ENC_CAPS_SUPPORT_DYN_BITRATE_CHANGE) != 0;
+}
+
+void initializeEncoder(NvSession& session, FrameSize size, bool streaming, bool highRefresh) {
     NV_ENC_PRESET_CONFIG preset{};
     preset.version = NV_ENC_PRESET_CONFIG_VER;
     preset.presetCfg.version = NV_ENC_CONFIG_VER;
@@ -293,11 +335,11 @@ void openSession(NvSession& session, HMODULE library, ID3D11Device* device, Fram
     if (streaming) {
         auto& config = preset.presetCfg;
         config.profileGUID = NV_ENC_H264_PROFILE_BASELINE_GUID;
-        config.gopLength = 60;
+        config.gopLength = highRefresh ? 240 : 60;
         config.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;
         applyRate(config, qualities[defaultQuality]);
         auto& h264 = config.encodeCodecConfig.h264Config;
-        h264.level = NV_ENC_LEVEL_H264_31;
+        h264.level = highRefresh ? NV_ENC_LEVEL_H264_51 : NV_ENC_LEVEL_H264_31;
         h264.idrPeriod = config.gopLength;
         h264.repeatSPSPPS = 1;
         h264.entropyCodingMode = NV_ENC_H264_ENTROPY_CODING_MODE_CAVLC;
@@ -360,7 +402,7 @@ PacketResult encode(NvSession& session, unsigned frame, FrameSize size, bool str
     pic.pictureStruct = NV_ENC_PIC_STRUCT_FRAME;
     pic.outputBitstream = session.output;
     pic.inputTimeStamp = frame;
-    if (forceIdr || frame == 0 || (streaming && frame % 60 == 0)) {
+    if (forceIdr || frame == 0) {
         pic.encodePicFlags = NV_ENC_PIC_FLAG_FORCEIDR | NV_ENC_PIC_FLAG_OUTPUT_SPSPPS;
     }
     checkNv(session.api.nvEncEncodePicture(session.encoder, &pic), "encode GPU frame");
@@ -397,9 +439,15 @@ void runProbe(Mode mode) {
                               &device, nullptr, &context), "create D3D11 device");
 
     ComPtr<IDXGIOutputDuplication> duplication;
-    FrameSize desktopSize{320, 180};
+    DWORD desktopRefresh = 0;
+    wchar_t preference[2]{};
+    const bool highRefreshRequested = commands &&
+        GetEnvironmentVariableW(L"ROMATE_VIDEO_HFR", preference, 2) == 1 && preference[0] == L'1';
+    NvSession session;
+    openSession(session, library.get(), device.Get());
+    FrameSize desktopSize = highRefreshRequested ? highRefreshSize : FrameSize{320, 180};
     if (desktop) {
-        duplication = openDesktop(adapter.Get(), device.Get());
+        duplication = openDesktop(adapter.Get(), device.Get(), desktopRefresh);
         DXGI_OUTDUPL_DESC desktopDesc{};
         duplication->GetDesc(&desktopDesc);
         if (desktopDesc.Rotation != DXGI_MODE_ROTATION_IDENTITY) {
@@ -408,7 +456,11 @@ void runProbe(Mode mode) {
         desktopSize = {desktopDesc.ModeDesc.Width, desktopDesc.ModeDesc.Height};
     }
 
-    const FrameSize size = streaming ? fitStream(desktopSize) : desktopSize;
+    const bool highRefresh = highRefreshRequested && (!desktop || desktopRefresh >= 119) &&
+        supportsHighRefresh(session);
+    const unsigned maxQuality = highRefresh ? highRefreshQuality : defaultQuality;
+    const FrameSize limit = highRefresh ? highRefreshSize : FrameSize{1280, 720};
+    const FrameSize size = streaming ? fitStream(desktopSize, limit) : desktopSize;
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width = size.width;
     desc.Height = size.height;
@@ -436,29 +488,31 @@ void runProbe(Mode mode) {
         checkWin(device->CreateRenderTargetView(texture.Get(), nullptr, &view), "create render target");
     }
 
-    NvSession session;
-    openSession(session, library.get(), device.Get(), size, streaming);
+    initializeEncoder(session, size, streaming, highRefresh);
     attachTexture(session, texture.Get(), size);
 
     std::uint64_t bytes = 0;
     unsigned idrFrames = 0;
     unsigned frames = 0;
-    using Clock = std::chrono::steady_clock;
     const auto start = Clock::now();
     const auto deadline = start + std::chrono::seconds(5);
     if (streaming) {
-        beginStream(size, commands != nullptr);
+        beginStream(size, commands != nullptr, highRefresh);
     }
+    const auto timer = std::unique_ptr<std::remove_pointer_t<HANDLE>, decltype(&CloseHandle)>(
+        highRefresh ? CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                             TIMER_MODIFY_STATE | SYNCHRONIZE) : nullptr, &CloseHandle);
     bool haveDesktop = false;
     auto nextFrame = start;
+    auto nextIdr = start + std::chrono::seconds(2);
     auto requested = defaultQuality;
     auto attempted = requested;
     auto applied = requested;
     bool forceIdr = false;
     while (streaming || (frames < frameCount && (!desktop || Clock::now() < deadline))) {
         if (streaming) {
-            std::this_thread::sleep_until(nextFrame);
-            readCommands(commands, requested, forceIdr);
+            waitUntil(nextFrame, timer.get());
+            readCommands(commands, maxQuality, requested, forceIdr);
             if (requested != attempted) {
                 attempted = requested;
                 if (requested != applied && reconfigure(session, qualities[requested])) {
@@ -488,8 +542,14 @@ void runProbe(Mode mode) {
             context->ClearRenderTargetView(view.Get(), rgba.data());
         }
         context->Flush();
+        if (streaming && Clock::now() >= nextIdr) {
+            forceIdr = true;
+        }
         const auto packet = encode(session, frames, size, streaming,
                                    commands ? std::optional{applied} : std::nullopt, forceIdr);
+        if (packet.idr) {
+            nextIdr = Clock::now() + std::chrono::seconds(2);
+        }
         forceIdr = false;
         bytes += packet.bytes;
         idrFrames += packet.idr ? 1u : 0u;

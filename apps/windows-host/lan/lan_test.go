@@ -150,7 +150,7 @@ func testPairedPeers(t *testing.T, control, recoverControl bool) {
 	sources := sessionSources{video: relay, clipboard: clipboardSource}
 	keyframes := make(chan struct{}, 1)
 	if !control {
-		sources.encoder = func(video *videoQuality, _ func(string) bool) mediaSource {
+		sources.encoder = func(_ bool, video *videoQuality, _ func(string) bool) mediaSource {
 			return func(ctx context.Context, send func(media.Sample) error) error {
 				return relay(ctx, func(sample media.Sample) error {
 					if video.takeKeyframe(time.Now()) {

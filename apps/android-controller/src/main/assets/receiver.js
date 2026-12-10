@@ -51,7 +51,8 @@ window.setReceiverAudio = function (id, enabled) {
 
 window.setReceiverQuality = function (id, mode) {
     const receiver = session;
-    if (receiver?.id !== id || !receiver.qualityMode || !/^[a012]$/.test(mode)) return;
+    if (receiver?.id !== id || !receiver.qualityMode || !/^[a0123]$/.test(mode) ||
+        (mode === '3' && !receiver.highRefreshActive)) return;
     if (receiver.qualityMode === mode && !receiver.pendingQuality) return;
     receiver.pendingQuality = { mode, sentAt: -Infinity };
     sendQualityRequest(receiver);
@@ -226,9 +227,15 @@ async function reportStats(receiver) {
             const protocol = local?.candidateType === 'relay' ? (local.relayProtocol ?? '')
                 : (path === 'direct' ? (local.protocol ?? '') : '');
             const rtt = pair?.currentRoundTripTime;
+            const previous = receiver.videoSample;
+            receiver.videoSample = { id: inbound.id, when: inbound.timestamp, frames: inbound.framesDecoded };
+            const elapsed = inbound.timestamp - previous?.when;
+            const fps = previous?.id === inbound.id && elapsed > 0 && elapsed <= 3000 &&
+                inbound.framesDecoded >= previous.frames
+                ? Math.round(1000 * (inbound.framesDecoded - previous.frames) / elapsed) : -1;
             RomateLink.updateVideo(receiver.id, inbound.framesDecoded,
                 screenVideo.videoWidth, screenVideo.videoHeight, path, protocol,
-                Number.isFinite(rtt) && rtt >= 0 ? Math.round(rtt * 1000) : -1);
+                Number.isFinite(rtt) && rtt >= 0 ? Math.round(rtt * 1000) : -1, fps);
             reportQuality(receiver, inbound, pair?.id, rtt);
             reportAudio(receiver, reports);
         }
@@ -279,6 +286,7 @@ function holdReceiver(receiver) {
     receiver.recovering = performance.now();
     receiver.resumeFrames = null;
     receiver.qualitySample = null;
+    receiver.videoSample = null;
     screenVideo.muted = true;
     receiver.input.transport(false);
     clearReceiverClipboard(receiver);
@@ -327,7 +335,17 @@ function sameSessionRestart(before, after) {
             next.every(value => value && !previous.includes(value)));
 }
 
-window.connectReceiver = async function (id, iceServers = [], signalRestart = false) {
+function describeReceiver(sdp, highRefresh) {
+    if (!highRefresh) return sdp;
+    return sdp.replace(/^a=fmtp:\d+ [^\r\n]+/gm, line => {
+        const parameters = line.slice(line.indexOf(' ') + 1).toLowerCase().split(';').map(value => value.trim());
+        return parameters.includes('profile-level-id=42e01f') &&
+            parameters.includes('packetization-mode=1') && parameters.includes('level-asymmetry-allowed=1')
+            ? line + ';max-recv-level=e033' : line;
+    });
+}
+
+window.connectReceiver = async function (id, iceServers = [], signalRestart = false, highRefresh = false) {
     window.stopReceiver();
     try {
         const peer = new RTCPeerConnection({ iceServers });
@@ -345,7 +363,8 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
             canRestart: false, restartRound: 0, nextRound: 1, tryRestartAfter: 0, remoteSDP: null,
             remoteMedia: new MediaStream(), audioReady: false, playAudio: false, audioLogged: false, audioEnergy: 0,
             audioOnDemand: false, audioSequence: 0, sentAudioSequence: 0,
-            qualityMode: '', qualitySample: null, pendingQuality: null
+            qualityMode: '', qualitySample: null, pendingQuality: null, videoSample: null,
+            highRefresh, highRefreshActive: false
         };
         receiver.files = new ReceiverFiles(id, peer, () => session === receiver && !receiver.recovering &&
             peer.connectionState === 'connected');
@@ -370,12 +389,16 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
                 RomateLink.enableRestart(id, data.slice('restart-key/'.length));
             } else if (data.startsWith('audio/')) {
                 handleAudioMessage(receiver, data);
-            } else if (/^quality\/[a012]\/[012]$/.test(data)) {
-                const [, mode, applied] = data.split('/');
+            } else if (/^quality\/[a0123]\/[0123](?:\/3)?$/.test(data)) {
+                const [, mode, applied, ceiling] = data.split('/');
+                const highRefreshActive = ceiling === '3';
+                if ((highRefreshActive && !receiver.highRefresh) ||
+                    (!highRefreshActive && (mode === '3' || applied === '3'))) return;
                 if (receiver.qualityMode !== mode) receiver.qualitySample = null;
                 receiver.qualityMode = mode;
+                receiver.highRefreshActive = highRefreshActive;
                 if (receiver.pendingQuality?.mode === mode) receiver.pendingQuality = null;
-                RomateLink.updateQuality(id, mode, Number(applied));
+                RomateLink.updateQuality(id, mode, Number(applied), highRefreshActive);
             }
         };
         pulse.onmessage = ({ data }) => {
@@ -436,7 +459,8 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
         await peer.setLocalDescription(await peer.createOffer());
         const offer = await localOffer(peer, iceServers.length ? 15000 : 8000);
         if (session?.id === id) {
-            const description = offer.sdp.replace(/^m=/m, 'a=x-romate-audio-control:1\r\nm=');
+            const description = describeReceiver(offer.sdp, highRefresh)
+                .replace(/^m=/m, 'a=x-romate-audio-control:1\r\nm=');
             RomateLink.sendOffer(id, description);
         }
     } catch (error) {
@@ -475,7 +499,7 @@ window.createReceiverRestart = async function (id, round, iceServers) {
         if (session !== receiver) return;
         await peer.setLocalDescription(offer);
         const complete = await localOffer(peer, iceServers.length ? 10000 : 7000);
-        if (session === receiver) RomateLink.sendRestart(id, round, complete.sdp);
+        if (session === receiver) RomateLink.sendRestart(id, round, describeReceiver(complete.sdp, receiver.highRefresh));
     } catch (error) {
         if (session === receiver) RomateLink.report(id, error.message);
     }

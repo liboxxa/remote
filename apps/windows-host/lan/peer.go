@@ -4,8 +4,12 @@ import (
 	"context"
 	"errors"
 	"net"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
 
+	"github.com/pion/sdp/v3"
 	"github.com/pion/webrtc/v4"
 )
 
@@ -14,6 +18,41 @@ var h264Codec = webrtc.RTPCodecCapability{
 	ClockRate:    90000,
 	SDPFmtpLine:  "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f",
 	RTCPFeedback: []webrtc.RTCPFeedback{{Type: "nack"}, {Type: "nack", Parameter: "pli"}},
+}
+
+func acceptsHighRefresh(offer string) bool {
+	var description sdp.SessionDescription
+	if err := description.UnmarshalString(offer); err != nil {
+		return false
+	}
+	codecs := description.GetCodecMap()
+	for _, track := range description.MediaDescriptions {
+		if track.MediaName.Media != "video" || track.MediaName.Port.Value == 0 {
+			continue
+		}
+		if _, receiveOnly := track.Attribute("recvonly"); !receiveOnly {
+			continue
+		}
+		for _, format := range track.MediaName.Formats {
+			payload, err := strconv.ParseUint(format, 10, 7)
+			if err != nil {
+				continue
+			}
+			codec := codecs[uint8(payload)]
+			parameters := strings.Split(strings.ToLower(codec.Fmtp), ";")
+			for index := range parameters {
+				parameters[index] = strings.TrimSpace(parameters[index])
+			}
+			if strings.EqualFold(codec.Name, "H264") && codec.ClockRate == 90000 &&
+				slices.Contains(parameters, "packetization-mode=1") &&
+				slices.Contains(parameters, "level-asymmetry-allowed=1") &&
+				slices.Contains(parameters, "profile-level-id=42e01f") &&
+				slices.Contains(parameters, "max-recv-level=e033") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func newLANPeer(ip net.IP) (*webrtc.PeerConnection, error) {

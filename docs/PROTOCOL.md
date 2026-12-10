@@ -6,17 +6,19 @@ Windows 主机在显式指定的私有 IPv4 或回环地址上开启一次会话
 
 Android 校验会话证书指纹、有时效的证书及 IP 主机名，经 TLS POST `/v1/offer`。请求头使用 `Authorization: Bearer <令牌>`，JSON 为 `{"version":1,"sdp":"..."}`。主机核对令牌有效期和单次兑换。双方展示 offer SDP 的 SHA-256 前 4 字节，用户在 Windows 输入 `allow <核对码>` 后主机才返回相同结构的 SDP answer。
 
-媒体使用 H.264 Constrained Baseline Level 3.1，RTP 90000 Hz，WebRTC DTLS-SRTP 和局域网 UDP ICE。在远端打开可靠有序的 `romate-session/1` 数据通道前，Windows 编码进程保持停用。该通道接受文本 `stop`，客户端可主动终止会话。主机可输入 `stop` 或按 Ctrl+C，连接失败、协商超时和 Android 退至后台也会结束当前会话。
+媒体使用 H.264 Constrained Baseline，RTP 90000 Hz，WebRTC DTLS-SRTP 和局域网 UDP ICE。在远端打开可靠有序的 `romate-session/1` 数据通道前，Windows 编码进程保持停用。该通道接受文本 `stop`，客户端可主动终止会话。主机可输入 `stop` 或按 Ctrl+C，连接失败、协商超时和 Android 退至后台也会结束当前会话。
 
 ## Windows 编码进程管道
 
-标准输出以四字节 ASCII `RMA1` 或 `RMA2` 开头，随后为两个 32 位无符号小端尺寸。宽高为偶数，最大 1280×720，并保持原始宽高比。编码进程检测到主机提供标准输入管道时采用 `RMA2`。每个访问单元包含 32 位无符号小端码流长度、仅在 `RMA2` 中出现的 32 位无符号小端生效档位，以及至多 1 MiB 的 Annex B H.264 字节。主机写入 ASCII `0`、`1` 或 `2` 来请求画质档位。档位分别对应 15、24、30 FPS。`RMA1` 保留 30 FPS 样本节拍。编码进程每 60 帧插入带 SPS/PPS 的 IDR，换档也请求 IDR。管道仅存在于 Windows 进程之间。
+标准输出以四字节 ASCII `RMA1`、`RMA2` 或 `RMA3` 开头，随后为两个 32 位无符号小端尺寸。宽高为偶数，保留原始比例。普通管道上限为 1280×720。每个访问单元包含 32 位无符号小端码流长度、仅在 `RMA2` 及 `RMA3` 中出现的 32 位无符号小端生效档位，以及至多 1 MiB 的 Annex B H.264 字节。主机写入 ASCII `0`、`1`、`2` 请求 15、24、30 FPS。`RMA1` 保留 30 FPS 样本节拍。编码进程约每两秒插入带 SPS/PPS 的 IDR，换档也请求 IDR。管道仅存在于 Windows 进程之间。
 
-H.264 SDP 协商支持 `nack pli`。Windows 接收与当前发送轨 SSRC 匹配的 PLI，将请求合并并限至每秒一次。运行 `RMA2` 的主机向标准输入写入 ASCII `i`，编码器随下一帧输出 IDR、SPS 和 PPS。 [RFC 4585](https://www.rfc-editor.org/rfc/rfc4585.html#section-6.3.1)
+当控制端的 H.264 视频 offer 在 `recvonly` 媒体轨上为 `42e01f` 声明 `max-recv-level=e033`、`level-asymmetry-allowed=1` 和 `packetization-mode=1` 时，主机可用 `ROMATE_VIDEO_HFR=1` 请求高刷新率管道。编码端在自身能力符合条件时回报 `RMA3`，采用 Level 5.1 并允许最高 1920×1080，以及额外命令 `3` 对应 120 FPS。 [RFC 6184](https://www.rfc-editor.org/rfc/rfc6184.html#section-8.2.2)
+
+H.264 SDP 协商支持 `nack pli`。Windows 接收与当前发送轨 SSRC 匹配的 PLI，将请求合并并限至每秒一次。运行 `RMA2` 或 `RMA3` 的主机向标准输入写入 ASCII `i`，编码器随下一帧输出 IDR、SPS 和 PPS。 [RFC 4585](https://www.rfc-editor.org/rfc/rfc4585.html#section-6.3.1)
 
 ## 会话内画质
 
-Windows 从编码进程读到 `RMA2` 帧后通过可靠有序的 `romate-session/1` 发送 `quality/<模式>/<生效档位>`。模式为自动 `a` 或手动 `0` 至 `2`。Android 在收到状态后显示入口，用 `quality/set/<模式>` 选择画质。Windows 回报模式和编码器当前有效档位。
+Windows 从编码进程读到 `RMA2` 或 `RMA3` 帧后通过可靠有序的 `romate-session/1` 发送 `quality/<模式>/<生效档位>`。模式为自动 `a` 或手动 `0` 至 `2`。在 `RMA3` 会话中，状态增加后缀 `/3` 并接受额外模式 `3`。Android 在收到状态后显示入口，用 `quality/set/<模式>` 选择画质。Windows 回报模式和编码器当前有效档位。
 
 自动模式从清晰档起步。每秒采样一次，Android 以 `quality/net/<丢包千分比>/<RTT毫秒>/<抖动缓冲毫秒>/<NACK每秒>` 报告接收数据。RTT、抖动缓冲和 NACK 无可用数据时填 `-1`。主机最多每 900 ms 处理一次有效反馈，遥测间隔超过 3 秒时重新计数。手动模式优先。
 

@@ -121,7 +121,7 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 		}
 		video := sources.video
 		if sources.encoder != nil {
-			video = sources.encoder(recovery.quality, func(message string) bool {
+			video = sources.encoder(acceptsHighRefresh(offerSDP), recovery.quality, func(message string) bool {
 				return session.ReadyState() == webrtc.DataChannelStateOpen && session.BufferedAmount() < 1024 &&
 					session.SendText(message) == nil
 			})

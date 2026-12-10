@@ -18,7 +18,7 @@ const (
 )
 
 type mediaSource func(context.Context, func(media.Sample) error) error
-type videoEncoder func(*videoQuality, func(string) bool) mediaSource
+type videoEncoder func(bool, *videoQuality, func(string) bool) mediaSource
 
 type sessionSources struct {
 	clipboard    *desktopClipboard
@@ -29,24 +29,24 @@ type sessionSources struct {
 
 func processSource(executable string, diagnostics io.Writer, read func(io.Reader, func(media.Sample) error) error,
 	args ...string) mediaSource {
-	return processMedia(executable, diagnostics, false, func(input io.Reader, _ io.Writer, write func(media.Sample) error) error {
+	return processMedia(executable, diagnostics, false, false, func(input io.Reader, _ io.Writer, write func(media.Sample) error) error {
 		return read(input, write)
 	}, args...)
 }
 
 func processEncoder(executable string, diagnostics io.Writer, option string) videoEncoder {
-	return func(quality *videoQuality, status func(string) bool) mediaSource {
-		return processMedia(executable, diagnostics, true, func(input io.Reader, commands io.Writer, write func(media.Sample) error) error {
+	return func(highRefresh bool, quality *videoQuality, status func(string) bool) mediaSource {
+		return processMedia(executable, diagnostics, true, highRefresh, func(input io.Reader, commands io.Writer, write func(media.Sample) error) error {
 			requested, sentStatus := qualityHigh, ""
 			var sentRevision uint64
-			return readVideoFrames(input, func(sample media.Sample, applied int) error {
+			return readVideoFrames(input, highRefresh, func(sample media.Sample, applied int, activeHighRefresh bool) error {
 				if err := write(sample); err != nil {
 					return err
 				}
 				if applied < 0 {
 					return nil
 				}
-				pendingStatus, target, revision := quality.frame(applied)
+				pendingStatus, target, revision := quality.frame(applied, activeHighRefresh)
 				var command [2]byte
 				length := 0
 				if target != requested {
@@ -72,7 +72,7 @@ func processEncoder(executable string, diagnostics io.Writer, option string) vid
 	}
 }
 
-func processMedia(executable string, diagnostics io.Writer, commands bool,
+func processMedia(executable string, diagnostics io.Writer, commands, highRefresh bool,
 	read func(io.Reader, io.Writer, func(media.Sample) error) error, args ...string) mediaSource {
 	return func(ctx context.Context, write func(media.Sample) error) error {
 		childCtx, stop := context.WithCancel(ctx)
@@ -86,6 +86,11 @@ func processMedia(executable string, diagnostics io.Writer, commands bool,
 		defer stream.Close()
 		var input io.WriteCloser
 		if commands {
+			mode := "0"
+			if highRefresh {
+				mode = "1"
+			}
+			process.Env = append(process.Environ(), "ROMATE_VIDEO_HFR="+mode)
 			input, err = process.StdinPipe()
 			if err != nil {
 				return err
@@ -110,10 +115,10 @@ func processMedia(executable string, diagnostics io.Writer, commands bool,
 
 // 先验证管道头和访问单元长度，再为来自编码器的 Annex B 帧分配空间。
 func readVideo(input io.Reader, write func(media.Sample) error) error {
-	return readVideoFrames(input, func(sample media.Sample, _ int) error { return write(sample) })
+	return readVideoFrames(input, false, func(sample media.Sample, _ int, _ bool) error { return write(sample) })
 }
 
-func readVideoFrames(input io.Reader, write func(media.Sample, int) error) error {
+func readVideoFrames(input io.Reader, allowHighRefresh bool, write func(media.Sample, int, bool) error) error {
 	var header [12]byte
 	if _, err := io.ReadFull(input, header[:]); err != nil {
 		return fmt.Errorf("read media header: %w", err)
@@ -121,13 +126,18 @@ func readVideoFrames(input io.Reader, write func(media.Sample, int) error) error
 	width := binary.LittleEndian.Uint32(header[4:8])
 	height := binary.LittleEndian.Uint32(header[8:12])
 	version := string(header[:4])
-	if (version != "RMA1" && version != "RMA2") || width < 2 || width > 1280 || width%2 != 0 ||
-		height < 2 || height > 720 || height%2 != 0 {
+	highRefresh := version == "RMA3" && allowHighRefresh
+	maxWidth, maxHeight, maxTier := uint32(1280), uint32(720), uint32(qualityHigh)
+	if highRefresh {
+		maxWidth, maxHeight, maxTier = 1920, 1080, quality120
+	}
+	if (version != "RMA1" && version != "RMA2" && !highRefresh) || width < 2 || width > maxWidth ||
+		width%2 != 0 || height < 2 || height > maxHeight || height%2 != 0 {
 		return errors.New("invalid media header")
 	}
 	var fields [8]byte
 	headerSize := 4
-	if version == "RMA2" {
+	if version != "RMA1" {
 		headerSize = len(fields)
 	}
 	for {
@@ -139,9 +149,9 @@ func readVideoFrames(input io.Reader, write func(media.Sample, int) error) error
 			return errors.New("invalid H.264 access-unit length")
 		}
 		applied, duration := -1, frameDuration
-		if version == "RMA2" {
+		if version != "RMA1" {
 			tier := binary.LittleEndian.Uint32(fields[4:8])
-			if tier >= uint32(len(qualityFPS)) {
+			if tier > maxTier {
 				return errors.New("invalid encoder quality tier")
 			}
 			applied = int(tier)
@@ -151,7 +161,7 @@ func readVideoFrames(input io.Reader, write func(media.Sample, int) error) error
 		if _, err := io.ReadFull(input, frame); err != nil {
 			return fmt.Errorf("read H.264 access unit: %w", err)
 		}
-		if err := write(media.Sample{Data: frame, Duration: duration}, applied); err != nil {
+		if err := write(media.Sample{Data: frame, Duration: duration}, applied, highRefresh); err != nil {
 			return err
 		}
 	}

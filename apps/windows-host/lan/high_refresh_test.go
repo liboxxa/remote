@@ -1,0 +1,195 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v4/pkg/media"
+)
+
+func TestHighRefreshRequiresReceiverLevel(t *testing.T) {
+	const prefix = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n" +
+		"m=video 9 UDP/TLS/RTP/SAVPF 102\r\na=recvonly\r\na=rtpmap:102 H264/90000\r\n"
+	const fmtp = "a=fmtp:102 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"
+	high := prefix + fmtp + ";max-recv-level=e033\r\n"
+	if !acceptsHighRefresh(high) {
+		t.Fatal("the 5.1 receive capability was not recognized")
+	}
+	for _, offer := range []string{
+		prefix + fmtp + "\r\n",
+		strings.Replace(high, "e033", "e02a", 1),
+		strings.Replace(high, "recvonly", "sendonly", 1),
+		strings.Replace(high, "packetization-mode=1", "packetization-mode=0", 1),
+		strings.Replace(high, "level-asymmetry-allowed=1", "level-asymmetry-allowed=0", 1),
+	} {
+		if acceptsHighRefresh(offer) {
+			t.Fatalf("accepted 120 FPS for an incompatible offer: %q", offer)
+		}
+	}
+}
+
+func TestRMA3RequiresOptIn(t *testing.T) {
+	var stream bytes.Buffer
+	stream.WriteString("RMA3")
+	if err := binary.Write(&stream, binary.LittleEndian, []uint32{1920, 1080, 4, quality120}); err != nil {
+		t.Fatal(err)
+	}
+	stream.Write([]byte{0, 0, 1, 0x65})
+	payload := stream.Bytes()
+	var frames int
+	handler := func(frame media.Sample, tier int, highRefresh bool) error {
+		frames++
+		if !highRefresh || tier != quality120 || frame.Duration != time.Second/120 {
+			t.Fatalf("unexpected high-refresh frame: %+v tier=%d hfr=%v", frame, tier, highRefresh)
+		}
+		return nil
+	}
+	if err := readVideoFrames(bytes.NewReader(payload), false, handler); err == nil || frames != 0 {
+		t.Fatalf("the unnegotiated high-refresh stream was accepted: %v", err)
+	}
+	if err := readVideoFrames(bytes.NewReader(payload), true, handler); !errors.Is(err, io.EOF) || frames != 1 {
+		t.Fatalf("the negotiated high-refresh stream was not read: %v, frames=%d", err, frames)
+	}
+}
+
+func TestNVENCHighRefreshWebRTC(t *testing.T) {
+	executable := os.Getenv("ROMATE_TEST_NVENC")
+	if executable == "" {
+		t.Skip("set ROMATE_TEST_NVENC to the Windows NVENC executable")
+	}
+	executable, err := filepath.Abs(executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithTimeout(context.Background(), 18*time.Second)
+	defer stop()
+	address := net.IPv4(127, 0, 0, 1)
+	receiver, err := newLANPeer(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer receiver.Close()
+	_, err = receiver.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{
+		Direction: webrtc.RTPTransceiverDirectionRecvonly,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	control, err := receiver.CreateDataChannel(sessionChannel, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := make(chan string, 8)
+	control.OnMessage(func(message webrtc.DataChannelMessage) {
+		if message.IsString {
+			status <- string(message.Data)
+		}
+	})
+	type frame struct {
+		timestamp uint32
+		arrival   time.Time
+	}
+	frames := make(chan frame, 256)
+	receiver.OnTrack(func(track *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+		for {
+			packet, _, err := track.ReadRTP()
+			if err != nil {
+				return
+			}
+			if packet.Marker {
+				select {
+				case frames <- frame{timestamp: packet.Timestamp, arrival: time.Now()}:
+				default:
+				}
+			}
+		}
+	})
+	offer, err := receiver.CreateOffer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gathered := webrtc.GatheringCompletePromise(receiver)
+	if err := receiver.SetLocalDescription(offer); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-gathered:
+	case <-ctx.Done():
+		t.Fatal("the receiver did not gather loopback candidates")
+	}
+	local := strings.Replace(receiver.LocalDescription().SDP, "profile-level-id=42e01f",
+		"profile-level-id=42e01f;max-recv-level=e033", 1)
+	option := "--stream-test-pattern"
+	if os.Getenv("ROMATE_TEST_NVENC_DESKTOP") == "1" {
+		option = "--stream"
+	}
+	sources := sessionSources{encoder: processEncoder(executable, os.Stderr, option)}
+	answer, closed, err := prepareSession(ctx, ctx, stop, address, sources, local, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		stop()
+		<-closed
+	}()
+	if err := receiver.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: answer}); err != nil {
+		t.Fatal(err)
+	}
+	waitStatus := func(want string) {
+		t.Helper()
+		for {
+			select {
+			case received := <-status:
+				if received == want {
+					return
+				}
+			case <-ctx.Done():
+				t.Fatalf("no encoder acknowledgement for %s", want)
+			}
+		}
+	}
+	waitStatus("quality/a/2/3")
+	if err := control.SendText("quality/set/3"); err != nil {
+		t.Fatal(err)
+	}
+	waitStatus("quality/3/3/3")
+	read := func() frame {
+		t.Helper()
+		select {
+		case value := <-frames:
+			return value
+		case <-ctx.Done():
+			t.Fatal("no video access unit reached the WebRTC receiver")
+			return frame{}
+		}
+	}
+	for buffered := len(frames) + 8; buffered > 0; buffered-- {
+		read()
+	}
+	start := read()
+	var last frame
+	const intervals = 300
+	for index := 0; index < intervals; index++ {
+		last = read()
+	}
+	rtpRate := float64(intervals*90000) / float64(last.timestamp-start.timestamp)
+	arrivalRate := float64(intervals) / last.arrival.Sub(start.arrival).Seconds()
+	t.Logf("WebRTC received %.1f access units/sec, RTP timestamp rate %.2f FPS", arrivalRate, rtpRate)
+	if rtpRate < 119.9 || rtpRate > 120.1 || arrivalRate < 110 || arrivalRate > 124 {
+		t.Fatal("the negotiated stream did not sustain 120 FPS over WebRTC")
+	}
+	if err := control.SendText("quality/set/a"); err != nil {
+		t.Fatal(err)
+	}
+	waitStatus("quality/a/2/3")
+}

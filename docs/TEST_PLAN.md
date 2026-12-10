@@ -86,6 +86,16 @@ python scripts/Test-SavedDeviceEmulator.py --signal https://192.168.1.30:4852 --
 
 双端 Pion 测试从接收端发送真实 RTCP PLI，核对视频源收到请求。具备 NVIDIA 编码硬件时运行 `python scripts/Test-NvencStream.py`，验证周期关键帧到期前可主动请求同时带 SPS 和 PPS 的 IDR。请求频率上限由 Go 用例覆盖。
 
+### 最高 120 FPS
+
+在 NVIDIA Windows 主机运行 `python scripts/Test-NvencStream.py --high-refresh`，验证 1920×1080 H.264 Level 5.1 的实际输出帧率和会话内切回 30 FPS。设置 `ROMATE_TEST_NVENC` 为编码器的绝对路径后运行以下测试，核对接收端真实收到的 WebRTC 视频访问单元速率和 RTP 时间戳。设置 `ROMATE_TEST_NVENC_DESKTOP=1` 可在运行于高刷新率主显示器的 Windows 交互桌面上验证 DXGI 链路。
+
+```powershell
+go test -v ./apps/windows-host/lan -run '^TestNVENCHighRefreshWebRTC$' -count=1
+```
+
+Android 真机验收记录 120 FPS 档位、实际解码帧率、显示模式、动态画面呈现及持续运行的功耗和发热。60 Hz 模拟器用于回归自动与常规三档、仅观看和断开流程。
+
 ## 文本剪贴板
 
 使用新构建的图形主机和专用 Android 模拟器。用以下命令验证批准和未批准两种会话。将地址替换为本机私有 IPv4 与端口。

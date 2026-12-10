@@ -11,14 +11,16 @@ const (
 	qualityAuto    = "a"
 	qualityLow     = 0
 	qualityHigh    = 2
+	quality120     = 3
 	qualityCadence = 900 * time.Millisecond
 )
 
-var qualityFPS = [...]int{15, 24, 30}
+var qualityFPS = [...]int{15, 24, 30, 120}
 
 type videoQuality struct {
 	mu           sync.Mutex
 	available    bool
+	highRefresh  bool
 	mode         string
 	target       int
 	revision     uint64
@@ -41,8 +43,14 @@ func (q *videoQuality) command(command string, now time.Time) {
 	if mode, ok := strings.CutPrefix(command, "set/"); ok {
 		switch mode {
 		case qualityAuto:
+			q.target = min(q.target, qualityHigh)
 		case "0", "1", "2":
 			q.target = int(mode[0] - '0')
+		case "3":
+			if !q.highRefresh {
+				return
+			}
+			q.target = quality120
 		default:
 			return
 		}
@@ -99,11 +107,16 @@ func (q *videoQuality) command(command string, now time.Time) {
 	}
 }
 
-func (q *videoQuality) frame(applied int) (string, int, uint64) {
+func (q *videoQuality) frame(applied int, highRefresh bool) (string, int, uint64) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.available = true
-	return "quality/" + q.mode + "/" + strconv.Itoa(applied), q.target, q.revision
+	q.highRefresh = highRefresh
+	status := "quality/" + q.mode + "/" + strconv.Itoa(applied)
+	if highRefresh {
+		status += "/3"
+	}
+	return status, q.target, q.revision
 }
 
 func (q *videoQuality) requestKeyframe(now time.Time) {

@@ -18,6 +18,7 @@
 - `apps/windows-host/lan/files.go`、`file-transfer.js` 和 Android `FileTransfer` 实现逐文件接收、限速、哈希校验及保存。`--files` 和 `--withhold-files` 测试本机专用模拟器。 [测试步骤](TEST_PLAN.md#文件传输)
 - `directory.go` 和 `DirectoryInvite` 支持 Windows 显式启用的设备密码连接，`wan.go` 与 ICE 管理连接路径。Windows 用 DPAPI 保护密码验证器和设置。Android `AccountVault` 配合信令 `remembered.go` 用已保存的设备签名自动续期账号。局域网直连和本机 TURN 实测均可用 `Test-SavedDeviceEmulator.py` 复现。 [测试步骤](TEST_PLAN.md#已保存设备密码连接)
 - `quality.go` 根据 WebView 反馈自动选择码率和帧率。Go 端从 NVENC 的 `RMA2` 管道读取实际生效的画质。复测时同时更新 Windows 主机和同目录的编码程序，再重装 Android 构建。 [画质验收](TEST_PLAN.md#会话内画质)
+- 1080p120 使用 `RMA3` 管道和接收端 SDP Level 5.1 能力声明。若 Android 电量策略或屏幕模式限制刷新率，用状态栏实际解码速度和设备显示信息分别核对。 [高帧率验收](TEST_PLAN.md#最高-120-fps)
 - `session.go` 将当前视频轨的 RTCP PLI 转成限频的本地编码命令。使用 `scripts/Test-NvencStream.py` 在 NVIDIA 设备上验证即时 IDR。 [画质验收](TEST_PLAN.md#会话内画质)
 - SDK 离线构建缓存工作区调试密钥。重装测试包时使用 `adb install -r`，保留现有测试身份。使用 `Test-SavedDeviceEmulator.py --upgrade-apk` 复测账号及设备绑定能否随 APK 覆盖安装保留。 [Android 构建](BUILD_GUIDE.md#android-验证-apk)
 - 真机测试按用户安排后置。独立公网端点的直连、中继和实际网络切换待测。

@@ -7,6 +7,9 @@ import android.content.ClipboardManager;
 import android.content.ClipDescription;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
+import android.media.MediaFormat;
 import android.net.ConnectivityManager;
 import android.net.LinkProperties;
 import android.net.Network;
@@ -15,6 +18,7 @@ import android.os.PersistableBundle;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.util.Log;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
@@ -66,10 +70,12 @@ public class ControllerActivity extends Activity {
     private Button disconnect;
     private Button audioButton;
     private Button qualityButton;
-    private static final String QUALITY_MODES = "a012";
-    private static final String[] QUALITY_LABELS = {"自动", "流畅", "均衡", "清晰"};
+    private static final String QUALITY_MODES = "a0123";
+    private static final String[] QUALITY_LABELS = {"自动", "流畅", "均衡", "清晰", "高帧率（120 FPS）"};
     private int qualityMode;
     private int appliedQuality = -1;
+    private boolean highRefreshActive;
+    private float highRefreshRate;
     private Button clipboardButton;
     private FileTransfer files;
     private String clipboardEpoch = "";
@@ -287,14 +293,17 @@ public class ControllerActivity extends Activity {
         status.setText("正在准备连接…");
         int id = ++generation;
         files.start(id);
+        highRefreshRate = findHighRefreshRate();
+        boolean canDisplayHighRefresh = highRefreshRate > 0;
         SessionOffer offered = current;
         offerWorker.execute(() -> {
             try {
                 String ice = offered.iceServers().toString();
+                boolean canReceiveHighRefresh = canDisplayHighRefresh && supportsHighRefreshDecoder();
                 runOnUiThread(() -> {
                     if (id == generation && current == offered) {
                         receiver.evaluateJavascript("window.connectReceiver(" + id + "," + ice + ","
-                                + (offered instanceof WanOffer) + ")", null);
+                                + (offered instanceof WanOffer) + "," + canReceiveHighRefresh + ")", null);
                     }
                 });
             } catch (Exception failure) {
@@ -333,6 +342,8 @@ public class ControllerActivity extends Activity {
         playAudio = false;
         qualityMode = 0;
         appliedQuality = -1;
+        highRefreshActive = false;
+        setPreferredRefreshRate(0);
         qualityButton.setVisibility(View.GONE);
         audioButton.setText("开启声音");
         audioButton.setVisibility(View.GONE);
@@ -355,13 +366,63 @@ public class ControllerActivity extends Activity {
 
     private void showQuality() {
         if (appliedQuality < 0 || recovering) return;
+        String[] labels = highRefreshActive ? QUALITY_LABELS : java.util.Arrays.copyOf(QUALITY_LABELS, 4);
         new AlertDialog.Builder(this).setTitle("当前画质 · " + QUALITY_LABELS[appliedQuality + 1])
-                .setSingleChoiceItems(QUALITY_LABELS, qualityMode, (dialog, option) -> {
+                .setSingleChoiceItems(labels, qualityMode, (dialog, option) -> {
                     dialog.dismiss();
                     receiver.evaluateJavascript("window.setReceiverQuality(" + generation + ",'"
                             + QUALITY_MODES.charAt(option) + "')", null);
                 })
                 .setNegativeButton("关闭", null).show();
+    }
+
+    private float findHighRefreshRate() {
+        Display display = getDisplay();
+        if (display == null) return 0;
+        Display.Mode active = display.getMode();
+        float preferred = 0;
+        for (Display.Mode candidate : display.getSupportedModes()) {
+            float refresh = candidate.getRefreshRate();
+            if (candidate.getPhysicalWidth() == active.getPhysicalWidth()
+                    && candidate.getPhysicalHeight() == active.getPhysicalHeight()
+                    && refresh >= 119 && (preferred == 0 || refresh < preferred)) {
+                preferred = refresh;
+            }
+        }
+        return preferred;
+    }
+
+    private static boolean supportsHighRefreshDecoder() {
+        for (MediaCodecInfo codec : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
+            if (codec.isEncoder() || !codec.isHardwareAccelerated() || codec.isAlias()) continue;
+            for (String type : codec.getSupportedTypes()) {
+                if (!MediaFormat.MIMETYPE_VIDEO_AVC.equalsIgnoreCase(type)) continue;
+                MediaCodecInfo.CodecCapabilities capabilities;
+                try {
+                    capabilities = codec.getCapabilitiesForType(type);
+                } catch (IllegalArgumentException unavailable) {
+                    continue;
+                }
+                var video = capabilities.getVideoCapabilities();
+                if (video == null || !video.areSizeAndRateSupported(1920, 1080, 120)
+                        || !video.getBitrateRange().contains(14_000_000)) continue;
+                for (var profile : capabilities.profileLevels) {
+                    if ((profile.profile == MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline
+                            || profile.profile == MediaCodecInfo.CodecProfileLevel.AVCProfileConstrainedBaseline)
+                            && profile.level >= MediaCodecInfo.CodecProfileLevel.AVCLevel51) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private void setPreferredRefreshRate(float refreshRate) {
+        var params = getWindow().getAttributes();
+        if (params.preferredRefreshRate == refreshRate) return;
+        params.preferredRefreshRate = refreshRate;
+        getWindow().setAttributes(params);
     }
 
     private void showClipboard() {
@@ -670,8 +731,9 @@ public class ControllerActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void updateVideo(int id, int frames, int width, int height, String path, String protocol, int rttMillis) {
-            if (frames > 0 && width > 0 && width <= 1280 && height > 0 && height <= 720) {
+        public void updateVideo(int id, int frames, int width, int height, String path, String protocol,
+                                int rttMillis, int decodedFps) {
+            if (frames > 0 && width > 0 && width <= 1920 && height > 0 && height <= 1080) {
                 String route = "relay".equals(path) ? "中继" : "direct".equals(path) ? "直连" : "";
                 String transport = switch (protocol == null ? "" : protocol) {
                     case "udp" -> " UDP";
@@ -681,24 +743,27 @@ public class ControllerActivity extends Activity {
                 };
                 String network = route.isEmpty() ? "" : " · " + route + transport
                         + (rttMillis >= 0 ? " " + rttMillis + " ms" : "");
+                String pacing = decodedFps >= 0 && decodedFps <= 360 ? " · " + decodedFps + " FPS" : "";
                 runOnUiThread(() -> {
                     if (id == generation && current != null) {
                         status.setText((controlGranted ? "键鼠已授权" : "已连接") + " · H.264 "
-                                + width + "×" + height + " · 已解码 " + frames + " 帧" + network);
+                                + width + "×" + height + " · 已解码 " + frames + " 帧" + pacing + network);
                     }
                 });
             }
         }
 
         @JavascriptInterface
-        public void updateQuality(int id, String mode, int applied) {
-            if (mode == null || mode.length() != 1 || applied < 0 || applied > 2) return;
+        public void updateQuality(int id, String mode, int applied, boolean highRefresh) {
+            if (mode == null || mode.length() != 1 || applied < 0 || applied > (highRefresh ? 3 : 2)) return;
             int selected = QUALITY_MODES.indexOf(mode);
-            if (selected < 0) return;
+            if (selected < 0 || selected > (highRefresh ? 4 : 3)) return;
             runOnUiThread(() -> {
                 if (id != generation || current == null) return;
                 qualityMode = selected;
                 appliedQuality = applied;
+                highRefreshActive = highRefresh;
+                setPreferredRefreshRate(applied == 3 && !recovering ? highRefreshRate : 0);
                 qualityButton.setEnabled(!recovering);
                 qualityButton.setVisibility(View.VISIBLE);
             });
@@ -729,11 +794,13 @@ public class ControllerActivity extends Activity {
                         Log.i("RomateRecovery", "Video resumed");
                     }
                     qualityButton.setEnabled(true);
+                    if (appliedQuality == 3) setPreferredRefreshRate(highRefreshRate);
                     showDesktop();
                     status.setText("已连接 · 观看 Windows 桌面");
                 } else if ("recovering".equals(message)) {
                     recovering = true;
                     qualityButton.setEnabled(false);
+                    setPreferredRefreshRate(0);
                     setClipboardEpoch("");
                     controlGranted = false;
                     mode.setText("正在恢复");
