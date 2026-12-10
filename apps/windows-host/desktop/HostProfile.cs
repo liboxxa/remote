@@ -56,7 +56,7 @@ namespace Romate.Desktop
             public string Certificate { get; set; }
             public string DeviceDirectory { get; set; }
             public string Registration { get; set; }
-            public bool Control { get; set; }
+            public bool? Control { get; set; }
             public bool Audio { get; set; }
             public bool Clipboard { get; set; }
             public bool Files { get; set; }
@@ -103,7 +103,7 @@ namespace Romate.Desktop
                 }
                 Ui<TextBox>("DeviceDirectory").Text = saved.DeviceDirectory ?? "";
                 Ui<PasswordBox>("DeviceToken").Password = saved.Registration ?? "";
-                Ui<CheckBox>("EnableControl").IsChecked = saved.Control;
+                Ui<CheckBox>("EnableControl").IsChecked = saved.Control ?? true;
                 Ui<CheckBox>("EnableAudio").IsChecked = saved.Audio && Ui<CheckBox>("EnableAudio").IsEnabled;
                 Ui<CheckBox>("EnableClipboard").IsChecked = saved.Clipboard;
                 Ui<CheckBox>("EnableFiles").IsChecked = saved.Files;

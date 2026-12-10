@@ -220,32 +220,38 @@
             <Grid Grid.Row="1">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="0.96*" /><ColumnDefinition Width="15" /><ColumnDefinition Width="1.04*" /></Grid.ColumnDefinitions>
                 <Border x:Name="LocalDevicePanel" Style="{StaticResource Panel}">
-                    <StackPanel>
-                        <TextBlock Text="本机" FontSize="19" FontWeight="SemiBold" />
-                        <TextBlock x:Name="LocalDeviceName" Foreground="{StaticResource Muted}" Margin="0,5,0,0" TextTrimming="CharacterEllipsis" />
-                        <TextBlock Text="设备 ID" Style="{StaticResource FieldLabel}" Margin="0,25,0,5" />
-                        <DockPanel LastChildFill="True">
-                            <Button x:Name="CopyDeviceId" DockPanel.Dock="Right" Content="复制" Padding="9,4" MinHeight="30" Margin="7,0,0,0" IsEnabled="False" />
-                            <TextBlock x:Name="DeviceId" Text="—" AutomationProperties.Name="设备 ID" FontFamily="Consolas" FontSize="23" VerticalAlignment="Center" />
-                        </DockPanel>
-                        <Separator Margin="0,17,0,2" />
-                        <TextBlock Text="临时密码" Style="{StaticResource FieldLabel}" />
-                        <TextBlock x:Name="TemporaryPassword" Text="—" AutomationProperties.Name="临时密码" FontFamily="Consolas" FontSize="21" />
-                        <Separator Margin="0,17,0,2" />
-                        <TextBlock Text="固定密码" Style="{StaticResource FieldLabel}" />
-                        <DockPanel LastChildFill="True">
-                            <Button x:Name="EditFixedPassword" DockPanel.Dock="Right" Content="设置" AutomationProperties.Name="设置固定密码"
-                                    Padding="9,4" MinHeight="30" Margin="7,0,0,0" IsEnabled="False" />
-                            <TextBlock x:Name="FixedPasswordState" Text="未设置" VerticalAlignment="Center" />
-                        </DockPanel>
-                        <Separator Margin="0,17,0,2" />
-                        <TextBlock Text="键鼠控制" Style="{StaticResource FieldLabel}" />
-                        <DockPanel LastChildFill="True">
-                            <Button x:Name="EditControlAccess" DockPanel.Dock="Right" Content="启用" AutomationProperties.Name="更改键鼠控制权限"
-                                    Padding="9,4" MinHeight="30" Margin="7,0,0,0" IsEnabled="False" />
-                            <TextBlock x:Name="ControlAccessState" Text="仅观看" VerticalAlignment="Center" />
-                        </DockPanel>
-                    </StackPanel>
+                    <ScrollViewer x:Name="LocalDeviceScroll" VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly">
+                        <ScrollViewer.Resources>
+                            <Style TargetType="ScrollBar" BasedOn="{StaticResource SettingsScrollBar}" />
+                        </ScrollViewer.Resources>
+                        <StackPanel>
+                            <TextBlock Text="本机" FontSize="19" FontWeight="SemiBold" />
+                            <TextBlock x:Name="LocalDeviceName" Foreground="{StaticResource Muted}" Margin="0,5,0,0" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="设备 ID" Style="{StaticResource FieldLabel}" Margin="0,25,0,5" />
+                            <DockPanel LastChildFill="True">
+                                <Button x:Name="CopyDeviceId" DockPanel.Dock="Right" Content="复制" Padding="9,4" MinHeight="30" Margin="7,0,0,0" IsEnabled="False" />
+                                <TextBlock x:Name="DeviceId" Text="—" AutomationProperties.Name="设备 ID" FontFamily="Consolas" FontSize="23" VerticalAlignment="Center" />
+                            </DockPanel>
+                            <Separator Margin="0,17,0,2" />
+                            <TextBlock Text="临时密码" Style="{StaticResource FieldLabel}" />
+                            <TextBlock x:Name="TemporaryPassword" Text="—" AutomationProperties.Name="临时密码" FontFamily="Consolas" FontSize="21" />
+                            <Separator Margin="0,17,0,2" />
+                            <TextBlock Text="固定密码" Style="{StaticResource FieldLabel}" />
+                            <DockPanel LastChildFill="True">
+                                <Button x:Name="EditFixedPassword" DockPanel.Dock="Right" Content="设置" AutomationProperties.Name="设置固定密码"
+                                        Padding="9,4" MinHeight="30" Margin="7,0,0,0" IsEnabled="False" />
+                                <TextBlock x:Name="FixedPasswordState" Text="未设置" VerticalAlignment="Center" />
+                            </DockPanel>
+                            <Separator Margin="0,17,0,2" />
+                            <TextBlock Text="键鼠控制" Style="{StaticResource FieldLabel}" />
+                            <DockPanel LastChildFill="True">
+                                <Button x:Name="EditControlAccess" DockPanel.Dock="Right" Content="启用" AutomationProperties.Name="更改键鼠控制权限"
+                                        Padding="9,4" MinHeight="30" Margin="7,0,0,0" IsEnabled="False" />
+                                <TextBlock x:Name="ControlAccessState" Text="仅观看" VerticalAlignment="Center" />
+                            </DockPanel>
+                        </StackPanel>
+                    </ScrollViewer>
                 </Border>
                 <Border x:Name="SetupPanel" Style="{StaticResource Panel}" Grid.ColumnSpan="3" Panel.ZIndex="1" Visibility="Collapsed">
                     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">

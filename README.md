@@ -13,6 +13,7 @@ Romate 面向 Android 手机和平板控制 Windows 10/11，目标是高清、�
 
 - 试用者可下载 Windows MSI 和 Android APK。Windows 安装后从开始菜单打开 Romate。 [试用包](docs/BUILD_GUIDE.md#双端试用包)
 - 试用版 Windows 首次打开会自动登记并上线。首页显示九位设备 ID、随机临时密码、固定密码设置和设备列表。关闭窗口后仍可接收连接，从系统托盘选择「退出 Romate」可结束程序。 [图形版构建和运行](docs/BUILD_GUIDE.md#windows-图形被控端)
+- Windows「本机」卡片内容超出窗口时可纵向滚动。键鼠控制默认开启，已保存的关闭设置在升级时继续生效。 [验收](docs/TEST_PLAN.md#windows-本机卡片)
 - Android 打开即进入设备列表。点击已保存的设备或输入 Windows 显示的设备 ID，使用正确的临时或固定密码连接。已用固定密码连过的设备可直接重连，Windows 更换固定密码后需重新输入。没有密码时可向 Windows 申请批准。ICE 自动选择直连或中继。 [使用方法](docs/BUILD_GUIDE.md#已保存设备密码连接)
 - 一次性邀请仍可通过两端设置使用。 [跨网部署](docs/DEPLOYMENT.md)
 - Android 收到桌面画面后自动全屏。点右上角可调节控制模式、画质、帧率及分辨率。键鼠模式可用虚拟按键、左右键映射和系统键盘。两端符合硬件条件时可使用 1440p60、4K60 或 1080p120。 [画质档位](docs/MEDIA_PIPELINE.md#局域网实时路径)

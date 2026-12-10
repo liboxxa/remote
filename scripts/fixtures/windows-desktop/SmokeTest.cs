@@ -8,6 +8,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -36,6 +37,7 @@ namespace Romate.Desktop
             try
             {
                 var controller = new DesktopHost(window, false);
+                TestLocalDeviceCard(arguments[0]);
                 TestDiagnostics(arguments[0]);
                 ((TextBlock)window.FindName("HostName")).Text = "测试电脑";
                 var address = (ComboBox)window.FindName("LanAddress");
@@ -161,6 +163,49 @@ namespace Romate.Desktop
                 return 0;
             }
             finally { window.Close(); app.Shutdown(); }
+        }
+
+        private static void TestLocalDeviceCard(string output)
+        {
+            foreach (var setting in new[] { null, "{\"Mode\":0}", "{\"Mode\":0,\"Control\":false}" })
+            {
+                string profile = Path.Combine(output, "device-card-" + Guid.NewGuid().ToString("N"));
+                if (setting != null)
+                {
+                    Directory.CreateDirectory(profile);
+                    File.WriteAllBytes(Path.Combine(profile, "host-settings.dpapi"), ProtectedData.Protect(
+                        Encoding.UTF8.GetBytes(setting), null, DataProtectionScope.CurrentUser));
+                }
+                var view = DesktopHost.LoadWindow();
+                var controller = new DesktopHost(view, true, profile);
+                try
+                {
+                    controller.Receive(new Dictionary<string, object> { { "type", "online" } });
+                    var button = (Button)view.FindName("EditControlAccess");
+                    var access = (TextBlock)view.FindName("ControlAccessState");
+                    bool enabled = setting == null || !setting.Contains("false");
+                    if (!button.IsEnabled || access.Text != (enabled ? "已开启" : "仅观看"))
+                        throw new InvalidOperationException("The local-device card did not apply the saved or default control setting.");
+
+                    var scroll = view.FindName("LocalDeviceScroll") as ScrollViewer;
+                    if (scroll == null) throw new InvalidOperationException("The local-device card has no scroll viewport.");
+                    var content = (FrameworkElement)view.Content;
+                    content.Measure(new Size(640, 460));
+                    content.Arrange(new Rect(0, 0, 640, 460));
+                    content.UpdateLayout();
+                    if (scroll.ScrollableHeight <= 0) throw new InvalidOperationException("The compact window did not expose card overflow.");
+                    scroll.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, 0, -120) { RoutedEvent = Mouse.MouseWheelEvent });
+                    content.UpdateLayout();
+                    if (scroll.VerticalOffset <= 0) throw new InvalidOperationException("The local-device card did not scroll with the mouse wheel.");
+                    scroll.ScrollToBottom();
+                    content.UpdateLayout();
+                    var lowerEdge = button.TranslatePoint(new Point(0, button.ActualHeight), scroll);
+                    if (lowerEdge.Y > scroll.ViewportHeight + 1)
+                        throw new InvalidOperationException("Scrolling could not reveal the entire keyboard and mouse control button.");
+                }
+                finally { controller.Exit(); }
+            }
+            Console.WriteLine("Local-device scrolling, default control and explicit view-only preference verified.");
         }
 
         private static void TestDiagnostics(string output)
