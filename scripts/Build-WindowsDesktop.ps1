@@ -1,4 +1,9 @@
-param([string]$OutputDirectory = (Join-Path $PSScriptRoot '../out/windows/Release'), [switch]$Smoke)
+param(
+    [string]$OutputDirectory = (Join-Path $PSScriptRoot '../out/windows/Release'),
+    [switch]$Smoke,
+    [string]$SignalOriginFile,
+    [string]$SignalCertificate
+)
 
 $ErrorActionPreference = 'Stop'
 $framework = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319'
@@ -11,6 +16,12 @@ $target = if ($Smoke) { '/target:exe' } else { '/target:winexe' }
 $compilerArguments = @('/nologo', $target, '/platform:x64', '/optimize+', '/codepage:65001', "/out:$binary")
 $compilerArguments += $references | ForEach-Object { '/reference:' + (Join-Path $framework $_) }
 $compilerArguments += '/resource:' + (Join-Path $source 'MainWindow.xaml') + ',Romate.MainWindow.xaml'
+if ($SignalOriginFile -and $SignalCertificate) {
+    $compilerArguments += '/resource:' + (Resolve-Path -LiteralPath $SignalOriginFile).Path + ',Romate.SignalOrigin'
+    $compilerArguments += '/resource:' + (Resolve-Path -LiteralPath $SignalCertificate).Path + ',Romate.SignalCertificate'
+} elseif ($SignalOriginFile -or $SignalCertificate) {
+    throw 'Supply both the signal origin file and its public certificate.'
+}
 $compilerArguments += Join-Path $source 'DesktopHost.cs'
 $compilerArguments += Join-Path $source 'FileTransfer.cs'
 $compilerArguments += Join-Path $source 'HostProfile.cs'

@@ -38,19 +38,19 @@ go build -trimpath -o out/windows/Release/romate-lan-host.exe ./apps/windows-hos
 ./out/windows/Release/Romate.exe
 ```
 
-选择「局域网邀请」时，核对本机 IPv4 地址和端口。点击「开始共享」后把一次性邀请复制给 Android。收到请求后核对两端显示的代码，选择本次允许的键鼠或系统声音权限，再点击「允许连接」。窗口和托盘菜单都能停止共享，关闭主窗口也会结束会话。
+首次登记后，Romate 每次打开时自动上线。首页有本机设备 ID、临时密码、固定密码设置和设备列表。收到无密码请求时，核对两端显示的代码，选择本次权限，再点击「允许连接」。会话内可断开，设置或托盘菜单可以暂停接收连接，关闭主窗口会退出。
 
-使用「跨网邀请」或「自动连接（已绑定设备）」时，在「连接设置」填写 HTTPS 地址和从 Android 复制的 Windows 注册凭证。实验室证书及自定义身份目录位于「证书与设备绑定」。也可继续从已注入 `ROMATE_ENROLLMENT_TOKEN` 或 `ROMATE_DEVICE_TOKEN` 的终端打开图形版。成功开始共享后，Windows 按当前用户加密保存配置。 [首次设置](#已保存设备密码连接) · [图形版验收](TEST_PLAN.md#windows-图形被控端)
+通过设置中的「高级设置」可配置自建 HTTPS 地址、实验室证书、自定义身份目录和旧版一次性邀请。也可继续从已注入 `ROMATE_ENROLLMENT_TOKEN` 或 `ROMATE_DEVICE_TOKEN` 的终端打开图形版。成功上线后，Windows 按当前用户加密保存连接配置。 [首次设置](#已保存设备密码连接) · [图形版验收](TEST_PLAN.md#windows-图形被控端)
 
 ## 双端试用包
 
 先完成 Windows Release 构建并安装安卓 SDK、JDK 17 和 .NET 运行时。在仓库根目录构建同版本的 Windows MSI、Android APK 和 SHA-256 校验文件。
 
 ```powershell
-./scripts/Build-TrialPackages.ps1 -Version 0.1.0 -AndroidVersionCode 2
+./scripts/Build-TrialPackages.ps1 -Version 0.1.2 -AndroidVersionCode 4
 ```
 
-制品在 `out/release/0.1.0`。Windows 安装完成页提供创建桌面快捷方式、登录 Windows 时启动 Romate 和立即运行三个选项。登录时启动默认关闭，打开应用后仍由用户控制共享。开始菜单也会建立 Romate 入口，应用文件安装在当前用户的 `%LOCALAPPDATA%\Programs\Romate`。安装更高版本的 MSI 可原位升级。可从系统的「已安装的应用」卸载，应用配置和已绑定设备保存在独立的数据目录。Windows 防火墙按系统规则处理新程序的网络访问。
+制品在 `out/release/0.1.2`。可添加 `-SignalOrigin` 和 `-SignalCertificate` 预置试用 HTTPS 地址与公开证书。Windows 安装完成页提供创建桌面快捷方式、登录 Windows 时启动 Romate 和立即运行三个选项。登录时启动默认关闭。开始菜单也会建立 Romate 入口，应用文件安装在当前用户的 `%LOCALAPPDATA%\Programs\Romate`。安装更高版本的 MSI 可原位升级。可从系统的「已安装的应用」卸载，应用配置和已绑定设备保存在独立的数据目录。Windows 防火墙按系统规则处理新程序的网络访问。
 
 Android 可直接安装 APK，也可用 `adb install -r` 覆盖同一签名的内测包。后续提高 `AndroidVersionCode` 并沿用工作区调试签名。Windows MSI 可用 `Get-FileHash -Algorithm SHA256` 与 `SHA256SUMS.txt` 核对。内测 MSI 采用文件校验，APK 使用工作区调试证书。
 
@@ -65,7 +65,7 @@ adb install -r $apk
 adb push <fixture.mp4> /sdcard/Download/romate-fixture.mp4
 ```
 
-`<fixture.mp4>` 替换为 Windows 测试脚本输出的路径。也可通过 USB 复制文件再使用系统选择器打开。打开 Romate 首屏的「本地解码测试」，选择该 MP4，观察亮条移动，并记录实际解码器名称和提交到 Surface 的帧数。验证片段预期为 90 帧。
+`<fixture.mp4>` 替换为 Windows 测试脚本输出的路径。也可通过 USB 复制文件再使用系统选择器打开。在 Android Romate 中点「设置」和「使用邀请」，再打开「本地解码测试」，选择该 MP4，观察亮条移动，并记录实际解码器名称和提交到 Surface 的帧数。验证片段预期为 90 帧。
 
 离线构建在工作区的 `out/android/debug.keystore` 保存调试密钥。保留该文件，可用 `adb install -r` 覆盖安装同一工作区的后续验证包，并保留已保存设备和应用数据。此前使用一次性证书安装的验证包迁移时可能需要重新安装，卸载会清除本机应用数据。
 
@@ -181,8 +181,8 @@ Remove-Item Env:ROMATE_DEVICE_TOKEN
 
 ### 已保存设备密码连接
 
-1. 首次在 Android 点击「添加 Windows」，将生成的凭证粘贴到 Windows Romate 的「Windows 注册凭证」。使用「跨网邀请」，勾选「允许首次绑定」，用一次性邀请连接并在 Windows 核对、批准。
-2. 停止共享，将 Windows 切换到「自动连接（已绑定设备）」，勾选「允许已绑定设备用密码连接」并设置设备密码。至少使用 12 个字符。按需勾选键鼠、声音、文本剪贴板和文件权限，然后开始共享。Windows 保留同一个设备身份目录，以识别已绑定的 Android。
-3. 以后保持 Windows 共享运行。从 Android 的「已保存设备」点击这台电脑，输入设备连接密码即可连接。账号凭已保存的 Android 身份自动续期，应用通过 ICE 优先直连，必要时使用已部署的 TURN。
+1. Android 登录后，从「设置」选择「添加 Windows」。把一次性显示的注册凭证粘贴到 Windows Romate 的「Windows 注册凭证」，然后选择「保存并上线」。已预置试用信令的安装包可直接使用所附服务。
+2. Android 点击设备列表中的电脑，或输入同一账号内的九位设备 ID。首次点「申请连接」，核对两端代码并在 Windows 批准。以后两端保留设备身份，Windows 下次打开自动上线。
+3. 已绑定设备可输入本机显示的随机临时密码，或 Windows 用户设置的固定密码。临时密码十分钟到期，验证成功一次后轮换。固定密码可点首页的「设置」更换或关闭，至少需 12 个字符。
 
-没有设备密码时可点击「申请连接」，等 Windows 确认并授予本次权限。这个选项在设备密码已启用时也可使用。Windows 可随时停止共享。关闭密码连接时停止共享，取消勾选后重新开始，已有设备只通过本机逐次确认连接。更换密码同样先停止共享，再输入新密码并开始。凭据过期或清除应用数据后需要重新登录，设备重装后按需要重新绑定。 [验收用例](TEST_PLAN.md#已保存设备密码连接)
+没有密码时点「申请连接」，等 Windows 批准并授予本次权限。Android 使用同一次连接自动选择可用的直连或中继路径。退出后可重开应用续期已记住的登录。Windows 保留本机设备身份和固定密码设置。 [验收用例](TEST_PLAN.md#已保存设备密码连接)

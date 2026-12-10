@@ -20,6 +20,9 @@ func (d *Directory) serve(w http.ResponseWriter, r *http.Request, removeRooms fu
 		token = ""
 	}
 	switch r.URL.Path {
+	case rendezvous.HostDashboardPath:
+		d.dashboard(w, r, token)
+		return
 	case "/v1/accounts/signup", "/v1/accounts/login":
 		d.authenticate(w, r, token, r.URL.Path == "/v1/accounts/signup")
 		return
@@ -79,6 +82,31 @@ func (d *Directory) serve(w http.ResponseWriter, r *http.Request, removeRooms fu
 			w.WriteHeader(http.StatusNoContent)
 		}
 	}
+}
+
+func (d *Directory) dashboard(w http.ResponseWriter, r *http.Request, token string) {
+	if !method(w, r, http.MethodGet) {
+		return
+	}
+	id, host, valid := d.authenticateHost(token)
+	if !valid {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	devices, err := d.listDevices(host.Owner)
+	if err != nil {
+		http.Error(w, "device store unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	result := rendezvous.HostDashboard{Code: host.Code, Devices: make([]rendezvous.DashboardDevice, 0, len(devices))}
+	for _, device := range devices {
+		if device.ID != id {
+			result.Devices = append(result.Devices, rendezvous.DashboardDevice{
+				Code: device.Code, Name: device.Name, Online: device.Online,
+			})
+		}
+	}
+	replyJSON(w, http.StatusOK, result)
 }
 
 func (d *Directory) authenticate(w http.ResponseWriter, r *http.Request, token string, signup bool) {

@@ -35,9 +35,39 @@ class Emulator:
             raise RuntimeError("the emulator did not complete a test action") from None
         return result.stdout
 
-    def restart_app(self):
+    def restart_app(self, invitation=False):
         self.run("shell", "am", "force-stop", PACKAGE)
-        self.run("shell", "am", "start", "-W", "-n", ACTIVITY)
+        if invitation:
+            self.run("shell", "am", "start", "-W", "-n", ACTIVITY)
+        else:
+            launcher = self.run("shell", "cmd", "package", "resolve-activity", "--brief",
+                                "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER",
+                                "-p", PACKAGE).strip().splitlines()[-1]
+            if not launcher.startswith(PACKAGE + "/"):
+                raise RuntimeError("the installed Romate APK did not expose a launcher")
+            self.run("shell", "am", "start", "-W", "-n", launcher)
+
+    def device_home(self):
+        home = self.find(lambda node: node.get("text") in ("设备列表", "已保存设备", "账号"),
+                         "device list or account login")
+        if home["text"] == "已保存设备":
+            self.tap(home)
+
+    def sign_in(self, username, password, origin, pin, defaults=False):
+        self.device_home()
+        page = self.find(lambda node: node.get("text") in ("设备列表", "账号", "退出登录"),
+                         "account sign-in or a saved account")
+        if page["text"] == "设备列表":
+            self.button("设置")
+            self.button("退出登录")
+        elif page["text"] == "退出登录":
+            self.tap(page)
+        if not defaults:
+            self.fill("信令服务器 HTTPS 地址", origin)
+            self.fill("证书指纹（可选）", pin)
+        self.fill("账号", username)
+        self.fill("密码", password)
+        self.button("登录")
 
     def find(self, predicate, description, timeout=35):
         until = time.monotonic() + timeout
@@ -139,6 +169,73 @@ def desktop(host_path, environment, options):
                     host.terminate()
 
 
+def verify_simplified(android, host_path, environment, settings, name, correct, wrong, relay_port):
+    entry = name + " · 在线"
+    with desktop(host_path, environment, dict(settings, directory=True, control=True, temporaryAccess=True,
+                                             passwordAccess=True, newDevicePassword=correct)) as (send, event):
+        online = event("online")
+        code = online.get("dashboard", {}).get("code", "")
+        temporary = online.get("temporary", "")
+        if not re.fullmatch("[1-9][0-9]{8}", code) or not re.fullmatch("[0-9]{12}", temporary) or not online.get("fixed"):
+            raise RuntimeError("Windows home did not receive the numeric ID and both password states")
+        android.find(lambda node: node.get("text") == entry, "online Windows device")
+        android.fill("输入 Windows 设备 ID", code)
+        android.tap(android.find(lambda node: node.get("text") == "连接" and node.get("enabled") == "true",
+                                 "connect by ID"))
+        android.button("申请连接")
+        pending = event("request", forbid="connecting")
+        android.find(lambda node: pending["code"] in node.get("text", ""), "matching first-use pairing code")
+        send("control " + pending["code"])
+        if not event("sharing").get("control"):
+            raise RuntimeError("first-use approval did not grant the selected control")
+        android.visible_video()
+        android.button("断开")
+        event("online")
+        print("The numeric ID opened the correct device and first use paired after local approval.", flush=True)
+
+        def connect_with_password(password, port=None):
+            android.button(entry)
+            android.fill("设备连接密码", password)
+            confirm = android.find(lambda node: node.get("text") == "连接" and node.get("enabled") == "true",
+                                   "password dialog confirmation")
+            with android.relay_only(port) as path:
+                android.tap(confirm)
+                if not event("connecting", forbid="request").get("password"):
+                    raise RuntimeError("Windows did not authenticate the saved-device password")
+                if not event("sharing", forbid="request").get("control"):
+                    raise RuntimeError("Windows did not grant configured keyboard and mouse control")
+                android.visible_video(path)
+                android.button("断开")
+            return event("online", forbid="request")
+
+        second = connect_with_password(temporary)
+        if not second.get("temporary") or second["temporary"] == temporary:
+            raise RuntimeError("Windows reused a consumed temporary password")
+        print("A temporary password connected directly and was replaced after use.", flush=True)
+
+        for rejected in (wrong, temporary):
+            android.button(entry)
+            android.fill("设备连接密码", rejected)
+            android.tap(android.find(lambda node: node.get("text") == "连接" and node.get("enabled") == "true",
+                                     "reject test confirmation"))
+            android.find(lambda node: "Windows 拒绝了密码连接" in node.get("text", ""), "password rejected")
+            event("online", forbid="request")
+        print("Windows refused an incorrect password and a previously consumed temporary password.", flush=True)
+
+        connect_with_password(correct)
+        if relay_port is not None:
+            connect_with_password(correct, relay_port)
+        print("The fixed password connected without local approval on each verified path.", flush=True)
+
+        android.button(entry)
+        android.button("申请连接")
+        pending = event("request", forbid="connecting")
+        android.find(lambda node: pending["code"] in node.get("text", ""), "matching attended request code")
+        send("deny")
+        android.find(lambda node: "连接失败" in node.get("text", ""), "local denial")
+        print("A passwordless request still required approval and respected Windows denial.", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Verify saved-device passwords on the isolated Android emulator")
     parser.add_argument("--signal", required=True)
@@ -148,6 +245,8 @@ def main():
     parser.add_argument("--serial", default="emulator-5586")
     parser.add_argument("--upgrade-apk", type=Path, help="install a rebuilt APK after the first saved-device login")
     parser.add_argument("--relay-udp-port", type=int, help="during password connection block emulator UDP except the test TURN port")
+    parser.add_argument("--simplified", action="store_true", help="verify the numeric ID and first-launch device list")
+    parser.add_argument("--preconfigured", action="store_true", help="use the installed APK's signal settings")
     args = parser.parse_args()
     if args.relay_udp_port is not None and not 1 <= args.relay_udp_port <= 65535:
         parser.error("--relay-udp-port must be a valid UDP port")
@@ -179,7 +278,12 @@ def main():
     host_path = str(Path(args.host).resolve())
     with tempfile.TemporaryDirectory(prefix="romate-password-", dir="out") as folder:
         settings = dict(signal=origin, certificate=str(cert), deviceDir=str(Path(folder).resolve()))
-        android.restart_app()
+        if args.simplified:
+            android.restart_app()
+            android.sign_in(username, account_password, origin, pin, args.preconfigured)
+            verify_simplified(android, host_path, environment, settings, name, correct, wrong, args.relay_udp_port)
+            return
+        android.restart_app(invitation=True)
         with desktop(host_path, environment, dict(settings, pairDevice=True)) as (send, event):
             invitation = event("invitation")["text"]
             android.fill("粘贴邀请", invitation)
@@ -197,21 +301,13 @@ def main():
                                                   newDevicePassword=correct)) as (send, event):
             if not event("online").get("password"):
                 raise RuntimeError("Windows did not enable password connections")
-            android.button("已保存设备")
-            account = android.find(lambda node: node.get("text") in ("信令服务器 HTTPS 地址", "退出登录"),
-                                   "account sign-in or a saved account")
-            if account["text"] == "退出登录":
-                android.tap(account)
-            android.fill("信令服务器 HTTPS 地址", origin)
-            android.fill("证书指纹（可选）", pin)
-            android.fill("账号", username)
-            android.fill("密码", account_password)
-            android.button("登录")
+            android.restart_app()
+            android.sign_in(username, account_password, origin, pin, args.preconfigured)
             android.find(lambda node: node.get("text") == name + " · 在线", "online saved device")
             if args.upgrade_apk:
                 android.run("install", "-r", str(args.upgrade_apk.resolve(strict=True)))
             android.restart_app()
-            android.button("已保存设备")
+            android.device_home()
             android.button(name + " · 在线")
             if args.upgrade_apk:
                 print("The rebuilt APK kept the signed-in account and saved device.", flush=True)
@@ -253,8 +349,11 @@ def main():
             if event("online").get("password", False):
                 raise RuntimeError("Windows accepted passwords after the setting was disabled")
             android.restart_app()
-            android.button("已保存设备")
+            android.device_home()
             android.button(name + " · 在线")
+            if android.find(lambda node: node.get("text") in ("申请连接", "正在请求 Windows…") or
+                            "核对码" in node.get("text", ""), "passwordless approval")["text"] == "申请连接":
+                android.button("申请连接")
             pending = event("request", forbid="connecting")
             android.find(lambda node: pending["code"] in node.get("text", ""), "attended confirmation")
             send("deny")

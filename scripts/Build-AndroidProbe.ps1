@@ -4,7 +4,8 @@ param(
     [ValidatePattern('^[0-9A-Za-z][0-9A-Za-z.-]{0,31}$')]
     [string]$VersionName = '0.1-probe',
     [ValidateRange(1, 2100000000)]
-    [int]$VersionCode = 1
+    [int]$VersionCode = 1,
+    [string]$SignalProperties
 )
 
 $ErrorActionPreference = 'Stop'
@@ -60,6 +61,11 @@ try {
         $archive, (Join-Path $dex.FullName 'classes.dex'), 'classes.dex',
         [System.IO.Compression.CompressionLevel]::NoCompression
     ) | Out-Null
+    if ($SignalProperties) {
+        [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+            $archive, (Resolve-Path -LiteralPath $SignalProperties).Path, 'assets/romate-signal.properties',
+            [System.IO.Compression.CompressionLevel]::NoCompression) | Out-Null
+    }
 } finally {
     $archive.Dispose()
 }

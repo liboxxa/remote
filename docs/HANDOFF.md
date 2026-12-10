@@ -22,4 +22,6 @@
 - `session.go` 将当前视频轨的 RTCP PLI 转成限频的本地编码命令。使用 `scripts/Test-NvencStream.py` 在 NVIDIA 设备上验证即时 IDR。 [画质验收](TEST_PLAN.md#会话内画质)
 - SDK 离线构建缓存工作区调试密钥。重装测试包时使用 `adb install -r`，保留现有测试身份。使用 `Test-SavedDeviceEmulator.py --upgrade-apk` 复测账号及设备绑定能否随 APK 覆盖安装保留。 [Android 构建](BUILD_GUIDE.md#android-验证-apk)
 - `Build-TrialPackages.ps1` 汇总 Windows MSI、Android APK 及校验文件。Windows 以每用户 MSI 版本升级，应用数据位于独立目录。公开发布流程仍需配置正式签名。 [试用包](BUILD_GUIDE.md#双端试用包)
-- 真机测试按用户安排后置。独立公网端点的直连、中继和实际网络切换待测。
+- 0.1.2 默认打开简化首页。Windows 登记配置用 DPAPI 保存，九位设备 ID 由信令迁移和保存，临时密码只留在主机进程。使用 `Test-SavedDeviceEmulator.py --simplified --preconfigured --relay-udp-port 3478` 复测试用信令与安卓模拟器。
+- 公网信令与 Coturn 4.18.0-r0 以独立 systemd 服务部署，分别使用独立的服务账户和密钥访问权限。试用安装包通过 `Build-TrialPackages.ps1` 的参数嵌入信令地址及公开证书。服务保留 UDP/TCP 客户端 ICE 地址，TLS 中继已用专用信任根实测。 [部署](DEPLOYMENT.md)
+- 真机测试按用户安排后置，包括两个独立客户端网络、Wi-Fi 和移动数据切换、真机高刷新呈现及硬解。

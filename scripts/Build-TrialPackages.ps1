@@ -8,7 +8,9 @@ param(
     [string]$AndroidSdk = $env:ANDROID_HOME,
     [string]$JavaHome = $env:JAVA_HOME,
     [string]$BinaryDirectory = (Join-Path $PSScriptRoot '../out/windows/Release'),
-    [string]$WixPackage
+    [string]$WixPackage,
+    [uri]$SignalOrigin,
+    [string]$SignalCertificate
 )
 
 $ErrorActionPreference = 'Stop'
@@ -20,6 +22,36 @@ try {
     }
     $androidArgs = @{
         AndroidSdk = $AndroidSdk; JavaHome = $JavaHome; VersionName = $Version; VersionCode = $AndroidVersionCode
+    }
+    if ($SignalOrigin -or $SignalCertificate) {
+        if (!$SignalOrigin -or !$SignalCertificate -or $SignalOrigin.Scheme -ne 'https' -or
+            $SignalOrigin.UserInfo -or $SignalOrigin.Query -or $SignalOrigin.Fragment -or
+            $SignalOrigin.AbsolutePath -ne '/' -or $SignalOrigin.Port -eq 0) {
+            throw 'Supply an HTTPS signal origin and its public PEM certificate.'
+        }
+        $certificate = (Resolve-Path -LiteralPath $SignalCertificate).Path
+        $pem = [IO.File]::ReadAllText($certificate)
+        if ($pem -notmatch '\A\s*-----BEGIN CERTIFICATE-----\s*([A-Za-z0-9+/=\s]+?)\s*-----END CERTIFICATE-----\s*\z') {
+            throw 'The signal certificate file must contain exactly one public certificate.'
+        }
+        $der = [Convert]::FromBase64String($Matches[1])
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { $pin = ([BitConverter]::ToString($sha.ComputeHash($der))).Replace('-', '').ToLowerInvariant() }
+        finally { $sha.Dispose() }
+        $origin = $SignalOrigin.GetLeftPart([UriPartial]::Authority)
+        $originFile = Join-Path $staging 'signal-origin.txt'
+        $properties = Join-Path $staging 'romate-signal.properties'
+        Set-Content -LiteralPath $originFile -Encoding ascii -Value $origin
+        Set-Content -LiteralPath $properties -Encoding ascii -Value @("origin=$origin","fingerprint=$pin")
+        $pilotPayload = New-Item -ItemType Directory -Path (Join-Path $staging 'payload')
+        $payload = (Resolve-Path -LiteralPath $BinaryDirectory).Path
+        foreach ($file in @('romate-lan-host.exe', 'romate-nvenc-probe.exe', 'romate-audio-capture.exe', 'libopus-COPYING.txt')) {
+            Copy-Item -LiteralPath (Join-Path $payload $file) -Destination $pilotPayload.FullName
+        }
+        $desktopArgs = @{ OutputDirectory = $pilotPayload.FullName; SignalOriginFile = $originFile; SignalCertificate = $certificate }
+        & (Join-Path $PSScriptRoot 'Build-WindowsDesktop.ps1') @desktopArgs | Out-Host
+        $windowsArgs.BinaryDirectory = $pilotPayload.FullName
+        $androidArgs.SignalProperties = $properties
     }
     $msi = & (Join-Path $PSScriptRoot 'Build-WindowsInstaller.ps1') @windowsArgs
     $apk = & (Join-Path $PSScriptRoot 'Build-AndroidProbe.ps1') @androidArgs

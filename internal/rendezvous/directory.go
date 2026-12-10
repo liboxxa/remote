@@ -19,6 +19,7 @@ const (
 	DirectoryMode         = "bound"
 	DirectoryKeyKind      = "directory-key"
 	DirectoryRequestKind  = "directory-request"
+	DirectoryPairKind     = "directory-pair"
 	HostConnectionPath    = "/v1/host/connections/"
 	MaxDirectoryProof     = 768
 	DirectoryPasswordMode = "password/1"

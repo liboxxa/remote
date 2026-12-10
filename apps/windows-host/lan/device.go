@@ -15,11 +15,12 @@ import (
 )
 
 type hostDevice struct {
-	key      *ecdsa.PrivateKey
-	id       string
-	bindings string
-	mode     string
-	password *devicePassword
+	key             *ecdsa.PrivateKey
+	id              string
+	bindings        string
+	mode            string
+	password        *devicePassword
+	temporaryAccess bool
 }
 
 func loadHostDevice(directory string, pair bool) (*hostDevice, error) {

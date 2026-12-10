@@ -22,3 +22,5 @@ Windows 主机使用 [Pion WebRTC v4.2.29](https://github.com/pion/webrtc/releas
 Windows 音频采集静态链接 libopus 1.6。CMake 校验上游源码归档的 SHA-256。Windows 制品附带 `libopus-COPYING.txt`，保留上游的三条款 BSD 许可证及专利许可声明。 [版本和校验值](https://github.com/xiph/opus/blob/main/releases.sha2) · [Opus 许可证](https://opus-codec.org/license/)
 
 Windows MSI 用 WiX Toolset 5.0.2（MS-RL）构建。脚本从 NuGet 获取固定包，核对固定 SHA-256 后再运行。WiX 和打包所用的 .NET 运行时属于构建依赖。 [WiX 发布](https://github.com/wixtoolset/wix/releases/tag/v5.0.2) · [许可证](https://github.com/wixtoolset/wix/blob/v5.0.2/LICENSE.TXT)
+
+独立公网试用中继使用 Coturn 4.18.0-r0（BSD-3-Clause）。Compose 按发行镜像摘要固定版本。无容器运行时部署使用相同镜像的 Linux amd64 根目录，安装时按归档 SHA-256 校验。客户端安装包不包含 Coturn。 [部署配置](../infra/deploy/compose.yml) · [Coturn 许可证](https://github.com/coturn/coturn/blob/master/LICENSE)

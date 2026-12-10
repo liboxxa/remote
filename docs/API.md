@@ -49,6 +49,8 @@
 
 Windows 的目录模式在租约 `PUT` 时附带 `{"proof":"…"}`。该签名证明使用 `directory-key`、`bound`、租约 ID、Windows 身份 ID 和登记设备 ID，签名正文是 Base64url 的临时 P-256 SPKI DER。启用设备密码时，签名正文还附带 LF 和 `password/1`。可接收连接的目录项包含 `lease` 与 `proof`。
 
+设备目录项的 `code` 是服务分配的长期九位数字设备 ID。同账号可在设备列表中用它选择设备，连接接口继续接收内部设备标识。Windows 用本机设备凭证向 `GET /v1/host/dashboard` 获取自己的 `code` 及同账号其他设备的 `code`、`name`、`online`。设备撤销后原数字 ID 保留为已使用。
+
 | 路径 | 方法 | 凭证 | 请求与结果 |
 | --- | --- | --- | --- |
 | `/v1/devices/{device}/connections` | POST | 所属账号的操作员会话 | `{"id":"…","lease":"…","proof":"…"}`，成功返回 `201` |
@@ -59,3 +61,5 @@ Windows 的目录模式在租约 `PUT` 时附带 `{"proof":"…"}`。该签名�
 目录请求 ID 是独立的 16 字节随机 Base64url 值，同时作为会合 ID。Android 以 `directory-request` 和 `bound` 签名，接收方为 Windows 持久身份。签名正文包含 Android 临时 P-256 SPKI DER 和密文，两部分均为无填充 Base64url，以 LF 分隔。ECDH 共享秘密以 HKDF-SHA256 派生 32 字节 AES 密钥，info 为 `romate-directory-seed/1`。salt 与 AES-GCM 的附加数据均为 UTF-8 串 `romate-directory-seed/1\n<租约>\n<会合ID>\n<Windows身份ID>\n<Android身份ID>` 的 SHA-256。密文结构为 12 字节 nonce、32 字节加密种子和 16 字节认证标签。
 
 密码模式使用固定长度的加密正文，包含 32 字节种子、1 字节密码长度及 128 字节密码区域，未使用部分补零。加密和签名绑定同一个租约、会合和双方身份。主机核验绑定关系和密码后才开始会合，并使用本机启用时选择的权限。已绑定 Android 在同一个支持密码的租约上也可发送只有种子的信封，进入逐次本机审批。服务器保留目录请求 90 秒，每个租约只处理一项请求。Windows 返回 `ready` 后，Android 使用原有 `romate3` 签名会合。
+
+新控制端在同账号内首次连接时用 `directory-pair` 签发只有种子的信封。目录会合批准后沿用 `romate3` 的 `pair` 模式，请求还须在 Windows 本地按同一核对码批准才建立持久绑定。

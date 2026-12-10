@@ -77,19 +77,22 @@ final class AccountClient {
         remembered = "";
     }
 
-    String connectDevice(String id, SharedPreferences bindings, byte[] password) throws Exception {
+    JSONObject onlineDevice(String id) throws Exception {
         var current = devices();
-        JSONObject device = null;
         for (int index = 0; index < current.length(); index++) {
             var row = current.getJSONObject(index);
-            if (id.equals(row.optString("id"))) {
-                device = row;
-                break;
+            if (!id.equals(row.optString("id"))) continue;
+            if (!row.optBoolean("online")) throw new IOException("设备离线。");
+            if (row.optString("proof").isEmpty() || row.optString("lease").isEmpty()) {
+                throw new IOException("设备正在处理连接，请稍后再试。");
             }
+            return row;
         }
-        if (device == null || !device.optBoolean("online") || device.optString("proof").isEmpty()) {
-            throw new IOException("此设备当前不接受连接，请稍后再试");
-        }
+        throw new IOException("设备已从列表中移除。");
+    }
+
+    String connectDevice(String id, SharedPreferences bindings, byte[] password) throws Exception {
+        var device = onlineDevice(id);
         String lease = device.optString("lease");
         try (var invite = DirectoryInvite.create(id, lease, device.optString("proof"), bindings, password)) {
             String queue = "/v1/devices/" + id + "/connections";

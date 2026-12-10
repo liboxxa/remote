@@ -18,16 +18,19 @@ import (
 const maxDesktopSettings = 16 * 1024
 
 type hostEvent struct {
-	Type      string `json:"type"`
-	Text      string `json:"text,omitempty"`
-	Code      string `json:"code,omitempty"`
-	Control   bool   `json:"control,omitempty"`
-	Audio     bool   `json:"audio,omitempty"`
-	Clipboard bool   `json:"clipboard,omitempty"`
-	Files     bool   `json:"files,omitempty"`
-	Size      int64  `json:"size,omitempty"`
-	Offset    int64  `json:"offset,omitempty"`
-	Password  bool   `json:"password,omitempty"`
+	Type      string                    `json:"type"`
+	Text      string                    `json:"text,omitempty"`
+	Code      string                    `json:"code,omitempty"`
+	Control   bool                      `json:"control,omitempty"`
+	Audio     bool                      `json:"audio,omitempty"`
+	Clipboard bool                      `json:"clipboard,omitempty"`
+	Files     bool                      `json:"files,omitempty"`
+	Size      int64                     `json:"size,omitempty"`
+	Offset    int64                     `json:"offset,omitempty"`
+	Password  bool                      `json:"password,omitempty"`
+	Dashboard *rendezvous.HostDashboard `json:"dashboard,omitempty"`
+	Temporary string                    `json:"temporary,omitempty"`
+	Fixed     bool                      `json:"fixed,omitempty"`
 }
 
 type hostEvents func(hostEvent)
@@ -50,6 +53,7 @@ type desktopOptions struct {
 	Clipboard         bool   `json:"clipboard"`
 	Files             bool   `json:"files"`
 	PasswordAccess    bool   `json:"passwordAccess"`
+	TemporaryAccess   bool   `json:"temporaryAccess"`
 	NewDevicePassword string `json:"newDevicePassword"`
 }
 
@@ -83,7 +87,8 @@ func startDesktopSession(ctx context.Context, input *bufio.Reader, report hostEv
 		return errors.New("device binding requires an identity directory and signaling server")
 	}
 	if options.PasswordAccess && (!options.Directory || options.DeviceDir == "" || options.PairDevice) ||
-		!options.PasswordAccess && options.NewDevicePassword != "" {
+		!options.PasswordAccess && options.NewDevicePassword != "" ||
+		options.TemporaryAccess && (!options.Directory || options.DeviceDir == "" || options.PairDevice) {
 		return errors.New("device password connections require the bound device directory mode")
 	}
 	var device *hostDevice
@@ -92,6 +97,7 @@ func startDesktopSession(ctx context.Context, input *bufio.Reader, report hostEv
 		if err != nil {
 			return err
 		}
+		device.temporaryAccess = options.TemporaryAccess
 	}
 	if options.PasswordAccess {
 		token := os.Getenv("ROMATE_DEVICE_TOKEN")

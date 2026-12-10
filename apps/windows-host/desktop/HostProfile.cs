@@ -10,9 +10,43 @@ namespace Romate.Desktop
     {
         private readonly bool rememberSettings;
         private HostProfile pendingProfile;
-        private static readonly string ProfileDirectory = Path.Combine(
+        private static readonly string DefaultProfileDirectory = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Romate");
-        private static readonly string ProfilePath = Path.Combine(ProfileDirectory, "host-settings.dpapi");
+        private readonly string ProfileDirectory;
+        private string ProfilePath { get { return Path.Combine(ProfileDirectory, "host-settings.dpapi"); } }
+
+        private void ApplyTrialSignal()
+        {
+            var assembly = typeof(DesktopHost).Assembly;
+            using (var origin = assembly.GetManifestResourceStream("Romate.SignalOrigin"))
+            using (var certificate = assembly.GetManifestResourceStream("Romate.SignalCertificate"))
+            {
+                if (origin == null || certificate == null) return;
+                try
+                {
+                    Directory.CreateDirectory(ProfileDirectory);
+                    byte[] pem;
+                    using (var buffer = new MemoryStream())
+                    {
+                        certificate.CopyTo(buffer);
+                        pem = buffer.ToArray();
+                    }
+                    string fingerprint;
+                    using (var sha = SHA256.Create()) fingerprint = BitConverter.ToString(sha.ComputeHash(pem)).Replace("-", "");
+                    string path = Path.Combine(ProfileDirectory, "signal-" + fingerprint + ".pem");
+                    File.WriteAllBytes(path, pem);
+                    using (var reader = new StreamReader(origin, Encoding.ASCII))
+                        Ui<TextBox>("SignalAddress").Text = reader.ReadToEnd().Trim();
+                    Ui<TextBox>("CertificatePath").Text = path;
+                    Ui<Expander>("ConnectionSetup").IsExpanded = false;
+                }
+                catch (Exception error)
+                {
+                    if (!ProfileError(error)) throw;
+                    Detail("无法载入试用服务配置。");
+                }
+            }
+        }
 
         public sealed class HostProfile
         {
@@ -68,7 +102,7 @@ namespace Romate.Desktop
                 Ui<CheckBox>("EnableClipboard").IsChecked = saved.Clipboard;
                 Ui<CheckBox>("EnableFiles").IsChecked = saved.Files;
                 Ui<CheckBox>("PasswordAccess").IsChecked = saved.PasswordAccess;
-                Ui<Expander>("ConnectionSetup").IsExpanded = saved.Mode != 2;
+                Ui<Expander>("ConnectionSetup").IsExpanded = saved.Mode != 2 || String.IsNullOrEmpty(saved.Signal);
             }
             catch (Exception error)
             {

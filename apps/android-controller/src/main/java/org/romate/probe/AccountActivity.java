@@ -21,6 +21,7 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.PopupMenu;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
@@ -30,6 +31,7 @@ import java.nio.CharBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Properties;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -48,11 +50,13 @@ public final class AccountActivity extends Activity {
     private SessionAppearance appearance;
     private LinearLayout card;
     private TextView status;
+    private LinearLayout devicesPanel;
     private AccountClient account;
     private AccountVault vault;
     private AlertDialog passwordPrompt;
     private boolean busy;
     private String lastSnapshot;
+    private JSONArray currentDevices = new JSONArray();
 
     @Override
     protected void onCreate(Bundle state) {
@@ -75,12 +79,12 @@ public final class AccountActivity extends Activity {
         int width = Math.min(appearance.dp(440), getResources().getDisplayMetrics().widthPixels - appearance.dp(44));
         var header = new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        var heading = appearance.label("已保存设备", 22, SessionAppearance.INK, true);
+        var heading = appearance.label("Romate", 23, SessionAppearance.INK, true);
         heading.setAccessibilityHeading(true);
         header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
-        var back = appearance.button("返回", false, false);
-        back.setOnClickListener(view -> finish());
-        header.addView(back, new LinearLayout.LayoutParams(-2, appearance.dp(48)));
+        var settings = appearance.button("设置", false, false);
+        settings.setOnClickListener(this::openSettings);
+        header.addView(settings, new LinearLayout.LayoutParams(-2, appearance.dp(48)));
         content.addView(header, new LinearLayout.LayoutParams(width, -2));
 
         card = new LinearLayout(this);
@@ -105,9 +109,14 @@ public final class AccountActivity extends Activity {
     }
 
     private void showLogin() {
+        devicesPanel = null;
         card.removeAllViews();
         var server = field("信令服务器 HTTPS 地址", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, 320);
         var pin = field("证书指纹（可选）", InputType.TYPE_CLASS_TEXT, 64);
+        if (applyTrialSignal(server, pin)) {
+            server.setVisibility(View.GONE);
+            pin.setVisibility(View.GONE);
+        }
         var user = field("账号", InputType.TYPE_CLASS_TEXT, 32);
         var password = field("密码", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, 128);
         var signup = field("注册令牌", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, 43);
@@ -121,6 +130,26 @@ public final class AccountActivity extends Activity {
                 signIn(server, pin, user, password, signup);
             }
         });
+        if (server.getVisibility() == View.GONE) button("服务器设置", false, () -> {
+            server.setVisibility(View.VISIBLE);
+            pin.setVisibility(View.VISIBLE);
+            server.requestFocus();
+        });
+    }
+
+    private boolean applyTrialSignal(EditText server, EditText pin) {
+        try (var stream = getAssets().open("romate-signal.properties")) {
+            var config = new Properties();
+            config.load(stream);
+            var origin = SignalHttp.origin(config.getProperty("origin", ""));
+            var fingerprint = config.getProperty("fingerprint", "");
+            if (!fingerprint.matches("[a-f0-9]{64}")) return false;
+            server.setText(origin.toString());
+            pin.setText(fingerprint);
+            return true;
+        } catch (Exception missing) {
+            return false;
+        }
     }
 
     private void signIn(EditText server, EditText pin, EditText user, EditText password, EditText signup) {
@@ -153,6 +182,40 @@ public final class AccountActivity extends Activity {
     private void showDevices(AccountClient client) {
         account = client;
         lastSnapshot = null;
+        card.removeAllViews();
+        var title = appearance.label("设备列表", 19, SessionAppearance.INK, true);
+        title.setAccessibilityHeading(true);
+        var titleSpace = new LinearLayout.LayoutParams(-1, -2);
+        titleSpace.bottomMargin = appearance.dp(8);
+        card.addView(title, titleSpace);
+        var find = new LinearLayout(this);
+        find.setGravity(Gravity.CENTER_VERTICAL);
+        var code = new EditText(this);
+        code.setHint("输入 Windows 设备 ID");
+        code.setSingleLine();
+        code.setTextSize(14);
+        code.setInputType(InputType.TYPE_CLASS_NUMBER);
+        code.setImeOptions(EditorInfo.IME_ACTION_GO);
+        code.setSaveEnabled(false);
+        code.setFilters(new InputFilter[]{new InputFilter.LengthFilter(9)});
+        appearance.field(code);
+        find.addView(code, new LinearLayout.LayoutParams(0, -1, 1));
+        var connect = appearance.button("连接", true, false);
+        var space = new LinearLayout.LayoutParams(-2, -1);
+        space.leftMargin = appearance.dp(8);
+        find.addView(connect, space);
+        connect.setOnClickListener(view -> connectByCode(code));
+        code.setOnEditorActionListener((view, action, event) -> {
+            if (action != EditorInfo.IME_ACTION_GO) return false;
+            connectByCode(code);
+            return true;
+        });
+        add(find);
+        devicesPanel = new LinearLayout(this);
+        devicesPanel.setOrientation(LinearLayout.VERTICAL);
+        var rowsSpace = new LinearLayout.LayoutParams(-1, -2);
+        rowsSpace.topMargin = appearance.dp(8);
+        card.addView(devicesPanel, rowsSpace);
         render(new JSONArray());
         refresh();
     }
@@ -167,19 +230,21 @@ public final class AccountActivity extends Activity {
         String snapshot = devices.toString();
         if (snapshot.equals(lastSnapshot)) return;
         lastSnapshot = snapshot;
-        card.removeAllViews();
+        currentDevices = devices;
+        devicesPanel.removeAllViews();
         if (devices.length() == 0) {
-            add(appearance.label("还没有注册的 Windows 设备", 14, SessionAppearance.MUTED, false));
+            var empty = appearance.label("暂无设备", 14, SessionAppearance.MUTED, false);
+            empty.setGravity(Gravity.CENTER_VERTICAL);
+            empty.setPadding(appearance.dp(8), 0, 0, 0);
+            devicesPanel.addView(empty, new LinearLayout.LayoutParams(-1, appearance.dp(44)));
         }
         for (int i = 0; i < devices.length(); i++) {
             var device = devices.optJSONObject(i);
             if (device == null) continue;
             String name = device.optString("name", "Windows");
             String id = device.optString("id");
-            String lease = device.optString("lease");
-            String proof = device.optString("proof");
-            var row = new LinearLayout(this);
-            row.setGravity(Gravity.CENTER_VERTICAL);
+            String code = device.optString("code");
+            var row = new FrameLayout(this);
             row.setBackground(appearance.shape(SessionAppearance.SURFACE, SessionAppearance.BORDER, 9));
             boolean online = device.optBoolean("online");
             var entry = appearance.button(name + (online ? " · 在线" : " · 离线"), false, false);
@@ -187,20 +252,59 @@ public final class AccountActivity extends Activity {
             entry.setSingleLine();
             entry.setEllipsize(TextUtils.TruncateAt.END);
             entry.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-            entry.setEnabled(online && !lease.isEmpty() && !proof.isEmpty());
-            entry.setOnClickListener(view -> requestConnection(id, name, lease, proof));
-            row.addView(entry, new LinearLayout.LayoutParams(0, -1, 1));
-            var remove = appearance.button("移除", false, false);
-            remove.setContentDescription("移除 " + name);
-            remove.setOnClickListener(view -> {
+            entry.setOnClickListener(view -> requestConnection(id, name));
+            entry.setOnLongClickListener(view -> {
                 if (!busy) confirmRemoval(id, name);
+                return true;
             });
-            row.addView(remove, new LinearLayout.LayoutParams(-2, -1));
-            add(row);
+            row.addView(entry, new FrameLayout.LayoutParams(-1, -1));
+            if (code.matches("[1-9][0-9]{8}")) {
+                var number = appearance.label(code, 13, SessionAppearance.MUTED, false);
+                var position = new FrameLayout.LayoutParams(-2, -2, Gravity.END | Gravity.CENTER_VERTICAL);
+                position.rightMargin = appearance.dp(12);
+                row.addView(number, position);
+                entry.setPaddingRelative(appearance.dp(12), 0, appearance.dp(100), 0);
+            }
+            var space = new LinearLayout.LayoutParams(-1, appearance.dp(50));
+            space.topMargin = appearance.dp(7);
+            devicesPanel.addView(row, space);
         }
-        button("添加 Windows", devices.length() == 0, this::addDevice);
-        button("刷新", false, this::refresh);
-        button("退出登录", false, () -> work(() -> {
+    }
+
+    private void connectByCode(EditText input) {
+        if (busy || account == null) return;
+        String code = input.getText().toString();
+        if (!code.matches("[1-9][0-9]{8}")) {
+            input.setError("请输入 9 位设备 ID");
+            return;
+        }
+        for (int i = 0; i < currentDevices.length(); i++) {
+            var device = currentDevices.optJSONObject(i);
+            if (device != null && code.equals(device.optString("code"))) {
+                requestConnection(device.optString("id"), device.optString("name", "Windows"));
+                return;
+            }
+        }
+        input.setError("当前账号没有此设备");
+    }
+
+    private void openSettings(View anchor) {
+        if (busy) return;
+        var menu = new PopupMenu(this, anchor);
+        if (account != null) {
+            menu.getMenu().add("添加 Windows").setOnMenuItemClickListener(item -> { addDevice(); return true; });
+            menu.getMenu().add("刷新设备").setOnMenuItemClickListener(item -> { refresh(); return true; });
+            menu.getMenu().add("退出登录").setOnMenuItemClickListener(item -> { signOut(); return true; });
+        }
+        menu.getMenu().add("使用邀请").setOnMenuItemClickListener(item -> {
+            startActivity(new Intent(this, ControllerActivity.class));
+            return true;
+        });
+        menu.show();
+    }
+
+    private void signOut() {
+        work(() -> {
             try {
                 account.signOut();
                 return true;
@@ -213,16 +317,32 @@ public final class AccountActivity extends Activity {
             account = null;
             showLogin();
             if (!revoked) status.setText("本机已退出，服务端暂未确认。");
-        }, true));
+        }, true);
     }
 
-    private void requestConnection(String id, String name, String lease, String proof) {
+    private void requestConnection(String id, String name) {
         if (busy || account == null) return;
+        var current = account;
         var preferences = getSharedPreferences("bound-windows-v1", MODE_PRIVATE);
-        work(() -> DirectoryInvite.offersPassword(id, lease, proof, preferences), available -> {
+        work(() -> {
+            var device = current.onlineDevice(id);
+            return DirectoryInvite.offersPassword(id, device.getString("lease"), device.getString("proof"), preferences);
+        }, available -> {
             if (available) showPasswordPrompt(id, name);
-            else connectDevice(id, null);
-        }, false);
+            else showApprovalPrompt(id, name);
+        }, true);
+    }
+
+    private void showApprovalPrompt(String id, String name) {
+        var prompt = new AlertDialog.Builder(this).setTitle(name)
+                .setMessage("请在 Windows 上核对并允许连接。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("申请连接", (dialog, which) -> connectDevice(id, null)).create();
+        passwordPrompt = prompt;
+        prompt.setOnDismissListener(ignored -> passwordPrompt = null);
+        prompt.show();
+        prompt.getWindow().setBackgroundDrawable(appearance.glass());
+        prompt.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(SessionAppearance.ACCENT);
     }
 
     private void showPasswordPrompt(String id, String name) {

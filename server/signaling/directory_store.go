@@ -1,12 +1,15 @@
 package signaling
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"math/big"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"time"
 
 	"github.com/liboxxa/romate/internal/rendezvous"
@@ -17,6 +20,7 @@ var (
 	accountsBucket = []byte("accounts-v1")
 	devicesBucket  = []byte("devices-v1")
 	ownersBucket   = []byte("device-owners-v1")
+	codesBucket    = []byte("device-codes-v1")
 	errExists      = errors.New("record already exists")
 	errLimit       = errors.New("capacity reached")
 	errMissing     = errors.New("device not found")
@@ -30,12 +34,14 @@ type passwordRecord struct {
 type deviceRecord struct {
 	Owner string
 	Name  string
+	Code  string
 	Hash  [32]byte
 }
 
 type deviceSummary struct {
 	ID     string `json:"id"`
 	Name   string `json:"name"`
+	Code   string `json:"code"`
 	Online bool   `json:"online"`
 	Lease  string `json:"lease,omitempty"`
 	Proof  string `json:"proof,omitempty"`
@@ -50,8 +56,31 @@ func openDirectoryDB(path string) (*bolt.DB, error) {
 		return nil, err
 	}
 	if err := db.Update(func(tx *bolt.Tx) error {
-		for _, name := range [][]byte{accountsBucket, devicesBucket, ownersBucket, rememberedBucket, rememberedIndex} {
+		for _, name := range [][]byte{accountsBucket, devicesBucket, ownersBucket, codesBucket, rememberedBucket, rememberedIndex} {
 			if _, err := tx.CreateBucketIfNotExists(name); err != nil {
+				return err
+			}
+		}
+		devices := tx.Bucket(devicesBucket)
+		var legacy []string
+		if err := devices.ForEach(func(id, data []byte) error {
+			var record deviceRecord
+			if err := json.Unmarshal(data, &record); err != nil {
+				return err
+			}
+			if record.Code == "" {
+				legacy = append(legacy, string(id))
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		for _, id := range legacy {
+			var record deviceRecord
+			if err := json.Unmarshal(devices.Get([]byte(id)), &record); err != nil {
+				return err
+			}
+			if _, err := saveNewDeviceCode(tx, id, record); err != nil {
 				return err
 			}
 		}
@@ -61,6 +90,30 @@ func openDirectoryDB(path string) (*bolt.DB, error) {
 		return nil, err
 	}
 	return db, nil
+}
+
+func saveNewDeviceCode(tx *bolt.Tx, id string, record deviceRecord) (string, error) {
+	codes := tx.Bucket(codesBucket)
+	for range 16 {
+		number, err := rand.Int(rand.Reader, big.NewInt(900_000_000))
+		if err != nil {
+			return "", err
+		}
+		code := strconv.FormatInt(100_000_000+number.Int64(), 10)
+		if codes.Get([]byte(code)) != nil {
+			continue
+		}
+		record.Code = code
+		data, err := json.Marshal(record)
+		if err != nil {
+			return "", err
+		}
+		if err := tx.Bucket(devicesBucket).Put([]byte(id), data); err != nil {
+			return "", err
+		}
+		return code, codes.Put([]byte(code), []byte(id))
+	}
+	return "", errLimit
 }
 
 func (d *Directory) addAccount(user string, record passwordRecord) error {
@@ -101,10 +154,8 @@ func (d *Directory) addDevice(user, name string) (deviceSummary, string, error) 
 	if err != nil {
 		return deviceSummary{}, "", err
 	}
-	record, err := json.Marshal(deviceRecord{Owner: user, Name: name, Hash: sha256.Sum256([]byte(secret))})
-	if err != nil {
-		return deviceSummary{}, "", err
-	}
+	record := deviceRecord{Owner: user, Name: name, Hash: sha256.Sum256([]byte(secret))}
+	var code string
 	err = d.db.Update(func(tx *bolt.Tx) error {
 		owners, err := tx.Bucket(ownersBucket).CreateBucketIfNotExists([]byte(user))
 		if err != nil {
@@ -117,12 +168,13 @@ func (d *Directory) addDevice(user, name string) (deviceSummary, string, error) 
 		if devices.Get([]byte(id)) != nil {
 			return errExists
 		}
-		if err := devices.Put([]byte(id), record); err != nil {
+		code, err = saveNewDeviceCode(tx, id, record)
+		if err != nil {
 			return err
 		}
 		return owners.Put([]byte(id), []byte{1})
 	})
-	return deviceSummary{ID: id, Name: name}, id + "." + secret, err
+	return deviceSummary{ID: id, Name: name, Code: code}, id + "." + secret, err
 }
 
 func (d *Directory) revokeDevice(user, id string) error {
@@ -161,7 +213,7 @@ func (d *Directory) listDevices(user string) ([]deviceSummary, error) {
 			if err := json.Unmarshal(tx.Bucket(devicesBucket).Get(id), &record); err != nil {
 				return err
 			}
-			devices = append(devices, deviceSummary{ID: string(id), Name: record.Name})
+			devices = append(devices, deviceSummary{ID: string(id), Name: record.Name, Code: record.Code})
 			return nil
 		})
 	})
@@ -183,9 +235,14 @@ func (d *Directory) listDevices(user string) ([]deviceSummary, error) {
 }
 
 func (d *Directory) hostID(token string) (string, bool) {
+	id, _, ok := d.authenticateHost(token)
+	return id, ok
+}
+
+func (d *Directory) authenticateHost(token string) (string, deviceRecord, bool) {
 	id, secret, valid := rendezvous.SplitDeviceToken(token)
 	if !valid {
-		return "", false
+		return "", deviceRecord{}, false
 	}
 	var record deviceRecord
 	err := d.db.View(func(tx *bolt.Tx) error {
@@ -195,7 +252,7 @@ func (d *Directory) hostID(token string) (string, bool) {
 		}
 		return json.Unmarshal(raw, &record)
 	})
-	return id, err == nil && matches(record.Hash, sha256.Sum256([]byte(secret)))
+	return id, record, err == nil && matches(record.Hash, sha256.Sum256([]byte(secret)))
 }
 
 func (d *Directory) hasDevice(id string) bool {

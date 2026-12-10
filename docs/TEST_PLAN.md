@@ -63,6 +63,7 @@
 ## Windows 图形被控端
 
 - `./scripts/Build-WindowsDesktop.ps1 -Smoke` 编译 WPF 自检。运行生成的 `Romate.DesktopSmoke.exe out/windows/desktop-smoke`，检查布局、核对码、权限默认未选、审批只能消费一次、以及恢复后的权限文字。自检同时在环回地址启动真实主机，验证读取邀请以及停止和回收。
+- 附带专用 Windows 设备凭证、测试信令 HTTPS 地址及 PEM 时，以 `Romate.DesktopSmoke.exe <隔离配置目录> <信令地址> <PEM>` 验证图形版首次上线和 DPAPI 配置恢复后的二次自动上线。通过进程变量 `ROMATE_DEVICE_TOKEN` 提供测试凭证。
 - 使用 `python scripts/Test-LanEmulator.py --listen <Windows地址和端口> --desktop --desktop-events --stop-on-host`。脚本使用相同的本地管道连接隔离 Android 模拟器，核对实际 H.264 解码和 Windows 主动断开。另以 `--deny-session` 验证拒绝。`--signal <HTTPS地址> --signal-ca <测试证书>` 可代替 `--listen` 验证跨网邀请协议。
 - Windows 10 兼容和不同 DPI 下的窗口布局、系统 Acrylic 视觉效果以及托盘交互需要分别检查。 [图形版构建](BUILD_GUIDE.md#windows-图形被控端)
 
@@ -81,6 +82,8 @@ python scripts/Test-SavedDeviceEmulator.py --signal https://192.168.1.30:4852 --
 脚本用合成账号和设备凭证完成首次审批，重开模拟器应用而无需再次输入账号密码。验证错误设备密码被拒绝、正确密码直接取得预设键鼠权限，以及密码启用期间，无密码申请也能在 Windows 明确批准后取得控制。关闭密码权限后，确认设备恢复全量逐次审批。使用已部署的本机 TURN UDP 测试中继时可追加 `--relay-udp-port 8478`。脚本先测直连，然后仅在专用模拟器对非中继端口临时屏蔽 UDP，验证同一入口自动选择 TURN。Go 测试覆盖信令重启续期、错误签名、重放、退出撤销、密码限速、持久化和更换密码。 [构建与设置](BUILD_GUIDE.md#已保存设备密码连接)
 
 加 `--upgrade-apk <APK路径>` 可复测覆盖安装。先在隔离模拟器安装同一工作区生成的首份 APK。脚本绑定 Windows 并登录后安装第二份 APK，验证账号与已保存设备仍可使用，再跑设备密码流程。
+
+加 `--simplified` 验证安卓启动入口、九位 ID 查找、首次核对绑定、临时密码成功后轮换、过期的已用密码拒绝、固定密码和无密码申请。对预置同一试用信令的新版 APK 追加 `--preconfigured`。对专用公网中继追加 `--relay-udp-port 3478`，同时检查真实桌面解码后的直连与 TURN UDP。
 
 ## 会话内画质
 

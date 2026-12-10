@@ -28,6 +28,29 @@ func (e *StatusError) Error() string {
 
 const PresencePath = "/v1/host/presence/"
 
+const HostDashboardPath = "/v1/host/dashboard"
+
+type DashboardDevice struct {
+	Code   string `json:"code"`
+	Name   string `json:"name"`
+	Online bool   `json:"online"`
+}
+
+type HostDashboard struct {
+	Code    string            `json:"code"`
+	Devices []DashboardDevice `json:"devices"`
+}
+
+func (c Client) Dashboard(ctx context.Context, token string) (HostDashboard, error) {
+	var result HostDashboard
+	raw, _, err := c.send(ctx, http.MethodGet, HostDashboardPath, token, "", nil, http.StatusOK)
+	if err != nil {
+		return result, err
+	}
+	err = json.Unmarshal(raw, &result)
+	return result, err
+}
+
 func SplitDeviceToken(token string) (id, secret string, valid bool) {
 	id, secret, separated := strings.Cut(token, ".")
 	return id, secret, separated && ValidToken(id, 16) && ValidToken(secret, 32)

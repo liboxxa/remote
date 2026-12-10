@@ -16,8 +16,15 @@ namespace Romate.Desktop
         [STAThread]
         private static int Main(string[] arguments)
         {
-            if (arguments.Length != 1) return 2;
+            if (arguments.Length != 1 && arguments.Length != 3) return 2;
             var app = new Application();
+            if (arguments.Length == 3)
+            {
+                app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+                try { TestAutoOnline(arguments[0], arguments[1], arguments[2]); }
+                finally { app.Shutdown(); }
+                return 0;
+            }
             var window = DesktopHost.LoadWindow();
             try
             {
@@ -105,11 +112,31 @@ namespace Romate.Desktop
                 allowPassword.IsChecked = true;
                 if (passwordSettings.Visibility != Visibility.Visible)
                     throw new InvalidOperationException("Enabling password access did not show its settings.");
-                controller.Receive(new Dictionary<string, object> { { "type", "online" }, { "password", true } });
+                controller.Receive(new Dictionary<string, object> {
+                    { "type", "online" }, { "password", true }, { "fixed", true }, { "temporary", "928374650123" },
+                    { "dashboard", new Dictionary<string, object> {
+                        { "code", "123456789" },
+                        { "devices", new[] {
+                            new Dictionary<string, object> { { "code", "879123456" }, { "name", "测试设备" }, { "online", true } }
+                        } }
+                    } }
+                });
+                if (((TextBlock)window.FindName("DeviceId")).Text != "123456789" ||
+                    ((TextBlock)window.FindName("TemporaryPassword")).Text != "928374650123" ||
+                    ((TextBlock)window.FindName("FixedPasswordState")).Text != "已设置" ||
+                    ((StackPanel)window.FindName("DeviceRows")).Children.Count != 1 ||
+                    ((ScrollViewer)window.FindName("SavedDevices")).Visibility != Visibility.Visible)
+                    throw new InvalidOperationException("The online home must display the current credentials and device list.");
                 Capture(target, Path.Combine(arguments[0], "password-setup.png"));
                 ((Expander)window.FindName("ConnectionSetup")).IsExpanded = false;
                 controller.ShowRunning(true);
                 Capture(target, Path.Combine(arguments[0], "password.png"));
+                if (((Button)window.FindName("StartShare")).Visibility != Visibility.Collapsed ||
+                    ((Border)window.FindName("SetupPanel")).Visibility != Visibility.Collapsed)
+                    throw new InvalidOperationException("The online home exposed the initial setup.");
+                controller.Receive(new Dictionary<string, object> { { "type", "temporary-used" } });
+                if (((TextBlock)window.FindName("TemporaryPassword")).Text != "—")
+                    throw new InvalidOperationException("The consumed password is still visible.");
                 controller.Receive(new Dictionary<string, object> { { "type", "connecting" }, { "password", true } });
                 if (!((TextBlock)window.FindName("SessionText")).Text.Contains("连接密码"))
                     throw new InvalidOperationException("Password authentication was not indicated at the host.");
@@ -121,6 +148,47 @@ namespace Romate.Desktop
                 return 0;
             }
             finally { window.Close(); app.Shutdown(); }
+        }
+
+        private static void TestAutoOnline(string profile, string signal, string certificate)
+        {
+            var token = Environment.GetEnvironmentVariable("ROMATE_DEVICE_TOKEN");
+            if (String.IsNullOrEmpty(token)) throw new InvalidOperationException("Set a dedicated test host token.");
+            for (var attempt = 0; attempt < 2; attempt++)
+            {
+                var view = DesktopHost.LoadWindow();
+                view.ShowActivated = false;
+                view.ShowInTaskbar = false;
+                view.WindowStartupLocation = WindowStartupLocation.Manual;
+                view.Left = -10000;
+                if (attempt == 0)
+                {
+                    ((TextBox)view.FindName("SignalAddress")).Text = signal;
+                    ((TextBox)view.FindName("CertificatePath")).Text = certificate;
+                    ((PasswordBox)view.FindName("DeviceToken")).Password = token;
+                    Environment.SetEnvironmentVariable("ROMATE_DEVICE_TOKEN", null);
+                }
+                new DesktopHost(view, true, profile);
+                try
+                {
+                    view.Show();
+                    WaitForState(view, "在线");
+                    if (((TextBlock)view.FindName("DeviceId")).Text.Length != 9 ||
+                        ((TextBlock)view.FindName("TemporaryPassword")).Text.Length != 12 ||
+                        ((Button)view.FindName("StartShare")).Visibility != Visibility.Collapsed ||
+                        ((Border)view.FindName("SetupPanel")).Visibility != Visibility.Collapsed)
+                        throw new InvalidOperationException("The registered Windows home did not automatically open online.");
+                }
+                finally
+                {
+                    view.Close();
+                    var end = DateTime.UtcNow.AddSeconds(10);
+                    while (view.IsVisible && DateTime.UtcNow < end)
+                        view.Dispatcher.Invoke(new Action(delegate { System.Threading.Thread.Sleep(20); }), DispatcherPriority.ApplicationIdle);
+                    if (view.IsVisible) throw new InvalidOperationException("The automatic host did not close.");
+                }
+            }
+            Console.WriteLine("Registered Windows home automatically went online twice, including after DPAPI profile restore.");
         }
 
         private static void TestHostProcess(Window window, DesktopHost controller)

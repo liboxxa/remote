@@ -6,12 +6,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/liboxxa/romate/internal/rendezvous"
+	bolt "go.etcd.io/bbolt"
 )
 
 func TestAccountDirectoryIsolationAndPersistence(t *testing.T) {
@@ -105,7 +107,8 @@ func TestAccountDirectoryIsolationAndPersistence(t *testing.T) {
 		Token string
 	}
 	request("POST", "/v1/devices", owner, `{"name":"办公 Windows"}`, 201, &registered)
-	if registered.ID == "" || registered.Token == "" || registered.Online {
+	if registered.ID == "" || registered.Token == "" || registered.Online ||
+		!regexp.MustCompile(`^[1-9][0-9]{8}$`).MatchString(registered.Code) {
 		t.Fatal("expected an offline device and a scoped enrollment credential")
 	}
 	list := func(session string, online bool) {
@@ -113,7 +116,7 @@ func TestAccountDirectoryIsolationAndPersistence(t *testing.T) {
 		var result []deviceSummary
 		request("GET", "/v1/devices", session, "", 200, &result)
 		if len(result) != 1 || result[0].ID != registered.ID || result[0].Name != "办公 Windows" ||
-			result[0].Online != online {
+			result[0].Online != online || result[0].Code != registered.Code {
 			t.Fatal("incorrect owner's device list")
 		}
 	}
@@ -125,6 +128,12 @@ func TestAccountDirectoryIsolationAndPersistence(t *testing.T) {
 	}
 	request("DELETE", "/v1/devices/"+registered.ID, other, "", 404, nil)
 	request("GET", "/v1/devices", registered.Token, "", 401, nil)
+	request("GET", rendezvous.HostDashboardPath, owner, "", 401, nil)
+	client := rendezvous.Client{Origin: server.URL, HTTP: server.Client()}
+	dashboard, err := client.Dashboard(context.Background(), registered.Token)
+	if err != nil || dashboard.Code != registered.Code || len(dashboard.Devices) != 0 {
+		t.Fatalf("unexpected host dashboard: %+v %v", dashboard, err)
+	}
 
 	lease, newer := token(16), token(16)
 	request("PUT", rendezvous.PresencePath+lease, registered.Token, "", 204, nil)
@@ -134,7 +143,6 @@ func TestAccountDirectoryIsolationAndPersistence(t *testing.T) {
 	clock.Add(int64(presenceTTL / time.Second))
 	list(owner, false)
 
-	client := rendezvous.Client{Origin: server.URL, HTTP: server.Client()}
 	room := rendezvous.Registration{Host: token(32), Guest: token(32)}
 	if err := client.Register(context.Background(), token(16), owner, room); err == nil {
 		t.Fatal("operator token granted host registration")
@@ -163,11 +171,61 @@ func TestAccountDirectoryIsolationAndPersistence(t *testing.T) {
 	request("DELETE", "/v1/devices/"+registered.ID, owner, "", 204, nil)
 	request("GET", rendezvous.Path+openRoom+"/ice", room.Guest, "", 404, nil)
 	request("PUT", rendezvous.PresencePath+newer, registered.Token, "", 401, nil)
+	request("GET", rendezvous.HostDashboardPath, registered.Token, "", 401, nil)
 	raw, err := json.Marshal(room)
 	if err != nil {
 		t.Fatal(err)
 	}
 	request("PUT", rendezvous.Path+token(16), registered.Token, string(raw), 401, nil)
+}
+
+func TestExistingDevicesReceiveStableNumericCodes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	directory, err := OpenDirectory(path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	device, token, err := directory.addDevice("owner", "Original device")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := directory.db.Update(func(tx *bolt.Tx) error {
+		row := tx.Bucket(devicesBucket).Get([]byte(device.ID))
+		var record deviceRecord
+		if err := json.Unmarshal(row, &record); err != nil {
+			return err
+		}
+		record.Code = ""
+		legacy, err := json.Marshal(record)
+		if err != nil {
+			return err
+		}
+		if err := tx.DeleteBucket(codesBucket); err != nil {
+			return err
+		}
+		return tx.Bucket(devicesBucket).Put([]byte(device.ID), legacy)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := directory.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var code string
+	for range 2 {
+		migrated, err := OpenDirectory(path, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, record, authenticated := migrated.authenticateHost(token)
+		if err := migrated.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if !authenticated || !regexp.MustCompile(`^[1-9][0-9]{8}$`).MatchString(record.Code) ||
+			code != "" && record.Code != code {
+			t.Fatal("migration changed the credential or numeric code")
+		}
+		code = record.Code
+	}
 }
 
 func TestOperatorLoginRateLimits(t *testing.T) {

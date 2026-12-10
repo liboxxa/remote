@@ -25,13 +25,15 @@ final class DirectoryInvite implements AutoCloseable {
     final String room;
     final String proof;
     private final String host;
+    private final boolean pairing;
     private final byte[] seed;
 
-    private DirectoryInvite(String room, String host, byte[] seed, String proof) {
+    private DirectoryInvite(String room, String host, byte[] seed, String proof, boolean pairing) {
         this.room = room;
         this.host = host;
         this.seed = seed;
         this.proof = proof;
+        this.pairing = pairing;
     }
 
     static boolean offersPassword(String registered, String lease, String proof, SharedPreferences bindings)
@@ -39,7 +41,7 @@ final class DirectoryInvite implements AutoCloseable {
         return publication(registered, lease, proof, bindings, DeviceProof.load()).password();
     }
 
-    private record Publication(String host, String key, boolean password) { }
+    private record Publication(String host, String key, boolean password, boolean pairing) { }
 
     private static Publication publication(String registered, String lease, String publication,
                                            SharedPreferences bindings, DeviceProof device) throws Exception {
@@ -48,14 +50,12 @@ final class DirectoryInvite implements AutoCloseable {
             throw new IOException("在线设备信息无效，请刷新列表");
         }
         String host = DeviceProof.sender(publication);
-        if (!device.id.equals(bindings.getString(host, ""))) {
-            throw new IOException("请先用一次性邀请绑定此 Windows 设备");
-        }
+        boolean pairing = !device.id.equals(bindings.getString(host, ""));
         String recipient = DeviceProof.verifySigned(publication, "directory-key", MODE, lease, host, registered);
         boolean password = recipient.endsWith(PASSWORD_MODE);
         String key = password ? recipient.substring(0, recipient.length() - PASSWORD_MODE.length()) : recipient;
         if (!key.matches("[A-Za-z0-9_-]{122}")) throw new IOException("Windows 临时密钥无效");
-        return new Publication(host, key, password);
+        return new Publication(host, key, password && !pairing, pairing);
     }
 
     static DirectoryInvite create(String registered, String lease, String proof, SharedPreferences bindings,
@@ -104,7 +104,8 @@ final class DirectoryInvite implements AutoCloseable {
             byte[] box = Arrays.copyOf(nonce, nonce.length + encrypted.length);
             System.arraycopy(encrypted, 0, box, nonce.length, encrypted.length);
             String envelope = ENCODE.encodeToString(ephemeral.getPublic().getEncoded()) + "\n" + ENCODE.encodeToString(box);
-            return new DirectoryInvite(room, host, seed, device.sign("directory-request", MODE, room, host, envelope));
+            String kind = publication.pairing() ? "directory-pair" : "directory-request";
+            return new DirectoryInvite(room, host, seed, device.sign(kind, MODE, room, host, envelope), publication.pairing());
         } catch (Exception failure) {
             Arrays.fill(seed, (byte) 0);
             throw failure;
@@ -114,7 +115,7 @@ final class DirectoryInvite implements AutoCloseable {
     }
 
     String invitation(String origin, String pin) {
-        return String.join(" ", "romate3", origin, room, ENCODE.encodeToString(seed), pin, host, MODE);
+        return String.join(" ", "romate3", origin, room, ENCODE.encodeToString(seed), pin, host, pairing ? "pair" : MODE);
     }
 
     private static byte[] random(int length) {

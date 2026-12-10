@@ -34,7 +34,10 @@ namespace Romate.Desktop
         private bool running;
         private bool stopping;
         private bool closeAfterStop;
+        private bool resumeAfterStop;
         private bool directoryMode;
+        private bool fixedPassword;
+        private string deviceCode;
         private string invitation;
         private string approvalCode;
         private string sharingScope;
@@ -64,12 +67,19 @@ namespace Romate.Desktop
                 return (Window)XamlReader.Load(stream);
         }
 
-        internal DesktopHost(Window view, bool remember = true)
+        internal DesktopHost(Window view, bool remember = true, string profileDirectory = null)
         {
             window = view;
             rememberSettings = remember;
+            ProfileDirectory = profileDirectory ?? DefaultProfileDirectory;
             Ui<TextBlock>("HostName").Text = Environment.MachineName;
+            Ui<TextBlock>("LocalDeviceName").Text = Environment.MachineName;
             var mode = Ui<ComboBox>("ConnectionMode");
+            if (rememberSettings)
+            {
+                mode.SelectedIndex = 2;
+                Ui<CheckBox>("EnableControl").IsChecked = true;
+            }
             mode.SelectionChanged += delegate { SelectMode(); };
             var addresses = Ui<ComboBox>("LanAddress");
             addresses.ItemsSource = LocalAddresses();
@@ -77,10 +87,23 @@ namespace Romate.Desktop
             Ui<CheckBox>("EnableAudio").IsEnabled = File.Exists(ProgramPath("romate-audio-capture.exe"));
             Ui<CheckBox>("PasswordAccess").Checked += delegate { SelectMode(); };
             Ui<CheckBox>("PasswordAccess").Unchecked += delegate { SelectMode(); };
-            if (rememberSettings) RestoreProfile();
+            if (rememberSettings)
+            {
+                ApplyTrialSignal();
+                RestoreProfile();
+            }
             SelectMode();
+            Ui<Button>("OpenSettings").Click += delegate { OpenSettings(); };
+            Ui<Button>("CloseSettings").Click += delegate { SetSetup(false); };
             Ui<Button>("StartShare").Click += StartShare;
-            Ui<Button>("StopShare").Click += delegate { StopShare(); };
+            Ui<Button>("StopShare").Click += delegate {
+                resumeAfterStop = directoryMode && rememberSettings;
+                StopShare();
+            };
+            Ui<Button>("CopyDeviceId").Click += delegate {
+                if (deviceCode != null) CopyPrivateText(deviceCode, "已复制设备 ID。");
+            };
+            Ui<Button>("EditFixedPassword").Click += delegate { EditFixedPassword(); };
             Ui<Button>("CopyInvitation").Click += delegate { CopyInvitation(); };
             Ui<Button>("SendClipboard").Click += delegate { SendClipboard(); };
             Ui<Button>("CopyRemoteText").Click += delegate {
@@ -95,7 +118,7 @@ namespace Romate.Desktop
             tray = new Dialogs.NotifyIcon { Icon = System.Drawing.SystemIcons.Application, Text = "Romate · 未共享" };
             var trayMenu = new Dialogs.ContextMenuStrip();
             trayMenu.Items.Add("打开 Romate", null, delegate { window.Dispatcher.BeginInvoke(new Action(Activate)); });
-            trayStop = (Dialogs.ToolStripMenuItem)trayMenu.Items.Add("停止共享", null,
+            trayStop = (Dialogs.ToolStripMenuItem)trayMenu.Items.Add("暂停接收连接", null,
                 delegate { window.Dispatcher.BeginInvoke(new Action(StopShare)); });
             trayStop.Enabled = false;
             tray.ContextMenuStrip = trayMenu;
@@ -103,11 +126,102 @@ namespace Romate.Desktop
             tray.Visible = true;
             window.Closed += delegate { tray.Dispose(); trayMenu.Dispose(); };
             ResetSession();
+            if (rememberSettings && ReadyToGoOnline())
+                window.Loaded += delegate { StartShare(null, null); };
         }
 
         private T Ui<T>(string name) where T : FrameworkElement { return (T)window.FindName(name); }
 
         private static string ProgramPath(string file) { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, file); }
+
+        private bool ReadyToGoOnline()
+        {
+            return Ui<ComboBox>("ConnectionMode").SelectedIndex == 2 &&
+                Ui<TextBox>("SignalAddress").Text.Trim().Length != 0 &&
+                (Ui<PasswordBox>("DeviceToken").Password.Trim().Length != 0 ||
+                 !String.IsNullOrEmpty(Environment.GetEnvironmentVariable("ROMATE_DEVICE_TOKEN")));
+        }
+
+        private void SetSetup(bool open)
+        {
+            Ui<Border>("SetupPanel").Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+            Ui<Button>("StartShare").Visibility = open && !running ? Visibility.Visible : Visibility.Collapsed;
+            Ui<TextBlock>("SetupRequired").Visibility = !open && !ReadyToGoOnline() && !running
+                ? Visibility.Visible : Visibility.Collapsed;
+            Ui<Button>("OpenSettings").Content = open ? "返回" : "设置";
+        }
+
+        private void OpenSettings()
+        {
+            if (running)
+            {
+                var button = Ui<Button>("OpenSettings");
+                var menu = new ContextMenu { PlacementTarget = button };
+                var pause = new MenuItem { Header = "暂停接收连接" };
+                pause.Click += delegate { StopShare(); };
+                menu.Items.Add(pause);
+                menu.IsOpen = true;
+                return;
+            }
+            if (ReadyToGoOnline() && Ui<Border>("SetupPanel").Visibility != Visibility.Visible)
+            {
+                var menu = new ContextMenu { PlacementTarget = Ui<Button>("OpenSettings") };
+                var resume = new MenuItem { Header = "恢复接收连接" };
+                resume.Click += delegate { StartShare(null, null); };
+                var setup = new MenuItem { Header = "配置设备" };
+                setup.Click += delegate { SetSetup(true); };
+                menu.Items.Add(resume);
+                menu.Items.Add(setup);
+                menu.IsOpen = true;
+                return;
+            }
+            SetSetup(Ui<Border>("SetupPanel").Visibility != Visibility.Visible);
+        }
+
+        private void EditFixedPassword()
+        {
+            if (!running || stopping || Ui<TextBlock>("StateLabel").Text != "在线") return;
+            var prompt = new Window {
+                Owner = window, Title = "固定密码", Width = 374, SizeToContent = SizeToContent.Height,
+                ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                Background = new SolidColorBrush(Color.FromRgb(248, 250, 252)), FontFamily = window.FontFamily,
+                FontSize = 14, ShowInTaskbar = false
+            };
+            var panel = new StackPanel { Margin = new Thickness(20) };
+            var password = new PasswordBox { MaxLength = 128, MinHeight = 34, Margin = new Thickness(0, 10, 0, 0) };
+            System.Windows.Automation.AutomationProperties.SetName(password, "新固定密码");
+            var hint = new TextBlock { Text = "至少 12 个字符", Foreground = Brushes.DimGray };
+            panel.Children.Add(hint);
+            panel.Children.Add(password);
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
+                Margin = new Thickness(0, 16, 0, 0) };
+            var save = new Button { Content = "保存", IsDefault = true, MinWidth = 72, Padding = new Thickness(9, 5, 9, 5) };
+            var remove = new Button { Content = "关闭固定密码", Margin = new Thickness(0, 0, 8, 0), Padding = save.Padding,
+                Visibility = fixedPassword ? Visibility.Visible : Visibility.Collapsed };
+            bool disable = false;
+            remove.Click += delegate { disable = true; prompt.DialogResult = true; };
+            save.Click += delegate {
+                if (!ValidFixedPassword(password.Password))
+                {
+                    hint.Text = "请输入至少 12 个字符、最多 128 个 UTF-8 字节的密码。";
+                    return;
+                }
+                prompt.DialogResult = true;
+            };
+            actions.Children.Add(remove);
+            actions.Children.Add(save);
+            panel.Children.Add(actions);
+            prompt.Content = panel;
+            prompt.Loaded += delegate { password.Focus(); };
+            if (prompt.ShowDialog() == true && running && !stopping && Ui<TextBlock>("StateLabel").Text == "在线")
+            {
+                Ui<CheckBox>("PasswordAccess").IsChecked = !disable;
+                Ui<PasswordBox>("NewDevicePassword").Password = disable ? "" : password.Password;
+                resumeAfterStop = true;
+                StopShare();
+            }
+            password.Clear();
+        }
 
         private static string[] LocalAddresses()
         {
@@ -178,8 +292,7 @@ namespace Romate.Desktop
             }
             bool passwordAccess = directoryMode && Ui<CheckBox>("PasswordAccess").IsChecked == true;
             string newPassword = passwordAccess ? Ui<PasswordBox>("NewDevicePassword").Password : "";
-            if (newPassword.Length != 0 && (new StringInfo(newPassword).LengthInTextElements < 12 ||
-                Encoding.UTF8.GetByteCount(newPassword) > 128 || Regex.IsMatch(newPassword, @"\p{Cc}")))
+            if (newPassword.Length != 0 && !ValidFixedPassword(newPassword))
                 throw new InvalidOperationException("设备密码至少需要 12 个字符，最多 128 个 UTF-8 字节。");
             return json.Serialize(new {
                 address = address, signal = signal, certificate = certificate, deviceDir = identity,
@@ -188,8 +301,15 @@ namespace Romate.Desktop
                 clipboard = Ui<CheckBox>("EnableClipboard").IsChecked == true,
                 files = Ui<CheckBox>("EnableFiles").IsChecked == true,
                 passwordAccess = passwordAccess,
+                temporaryAccess = directoryMode && rememberSettings,
                 newDevicePassword = newPassword,
             });
+        }
+
+        private static bool ValidFixedPassword(string password)
+        {
+            return Regex.Matches(password, @"[\uD800-\uDBFF][\uDC00-\uDFFF]|[^\uD800-\uDFFF]").Count >= 12 &&
+                Encoding.UTF8.GetByteCount(password) <= 128 && !Regex.IsMatch(password, @"\p{Cc}");
         }
 
         private async void StartShare(object sender, RoutedEventArgs args)
@@ -202,6 +322,7 @@ namespace Romate.Desktop
 
             running = true;
             stopping = false;
+            SetSetup(false);
             Detail("");
             Status("启动中", "正在启动共享", "请稍候，正在准备连接。");
             ShowRunning(true);
@@ -247,6 +368,11 @@ namespace Romate.Desktop
                 ResetSession();
                 ShowRunning(false);
                 if (closeAfterStop) window.Close();
+                else if (resumeAfterStop)
+                {
+                    resumeAfterStop = false;
+                    StartShare(null, null);
+                }
             }
         }
 
@@ -283,9 +409,13 @@ namespace Romate.Desktop
                     break;
                 case "online":
                     Detail("");
-                    Status("在线", "等待连接请求", Flag(data, "password") ?
-                        "已绑定设备可使用密码连接，也可以发起连接申请。" : "请从 Android 的已保存设备列表选择这台电脑。");
+                    UpdateDashboard(data);
+                    Ui<TextBlock>("SetupRequired").Visibility = Visibility.Collapsed;
+                    Status("在线", "", "");
                     SavePendingProfile();
+                    break;
+                case "temporary-used":
+                    Ui<TextBlock>("TemporaryPassword").Text = "—";
                     break;
                 case "request":
                     var code = Text(data, "code");
@@ -298,7 +428,7 @@ namespace Romate.Desktop
                     var audio = Ui<CheckBox>("GrantAudio");
                     var clipboard = Ui<CheckBox>("GrantClipboard");
                     var files = Ui<CheckBox>("GrantFiles");
-                    control.IsChecked = false;
+                    control.IsChecked = rememberSettings && Flag(data, "control");
                     audio.IsChecked = false;
                     clipboard.IsChecked = false;
                     files.IsChecked = false;
@@ -307,7 +437,9 @@ namespace Romate.Desktop
                     clipboard.Visibility = Flag(data, "clipboard") ? Visibility.Visible : Visibility.Collapsed;
                     files.Visibility = Flag(data, "files") ? Visibility.Visible : Visibility.Collapsed;
                     Ui<StackPanel>("SessionOverview").Visibility = Visibility.Collapsed;
+                    Ui<ScrollViewer>("SavedDevices").Visibility = Visibility.Collapsed;
                     Ui<StackPanel>("Approval").Visibility = Visibility.Visible;
+                    if (rememberSettings) Activate();
                     break;
                 case "connecting":
                     Status("连接中", "正在建立连接", Flag(data, "password") ?
@@ -355,6 +487,7 @@ namespace Romate.Desktop
                     break;
                 case "retrying":
                     Status("恢复中", "正在重新上线", "正在连接信令服务。");
+                    Ui<TextBlock>("TemporaryPassword").Text = "—";
                     Detail(Text(data, "text"));
                     break;
                 case "expired":
@@ -364,6 +497,44 @@ namespace Romate.Desktop
                     Detail(Text(data, "text"));
                     break;
             }
+        }
+
+        private void UpdateDashboard(Dictionary<string, object> data)
+        {
+            fixedPassword = Flag(data, "fixed");
+            Ui<TextBlock>("FixedPasswordState").Text = fixedPassword ? "已设置" : "未设置";
+            var temporary = Text(data, "temporary");
+            Ui<TextBlock>("TemporaryPassword").Text = Regex.IsMatch(temporary, @"\A[0-9]{12}\z") ? temporary : "—";
+            object raw;
+            if (!data.TryGetValue("dashboard", out raw)) return;
+            var dashboard = raw as Dictionary<string, object>;
+            if (dashboard == null) return;
+            var code = Text(dashboard, "code");
+            if (!Regex.IsMatch(code, @"\A[1-9][0-9]{8}\z")) return;
+            deviceCode = code;
+            Ui<TextBlock>("DeviceId").Text = code;
+            Ui<Button>("CopyDeviceId").IsEnabled = true;
+            var rows = Ui<StackPanel>("DeviceRows");
+            rows.Children.Clear();
+            object entries;
+            var devices = dashboard.TryGetValue("devices", out entries) ? entries as System.Collections.IEnumerable : null;
+            if (devices != null)
+                foreach (var entry in devices.OfType<Dictionary<string, object>>())
+                {
+                    var name = new TextBlock { Text = Text(entry, "name"), FontWeight = FontWeights.SemiBold,
+                        TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap };
+                    var summary = new TextBlock { Text = Text(entry, "code") + (Flag(entry, "online") ? "  ·  在线" : "  ·  离线"),
+                        Foreground = new SolidColorBrush(Color.FromRgb(80, 92, 108)), FontSize = 12, Margin = new Thickness(0, 3, 0, 0) };
+                    var item = new StackPanel();
+                    item.Children.Add(name);
+                    item.Children.Add(summary);
+                    rows.Children.Add(new Border {
+                        Child = item, BorderBrush = new SolidColorBrush(Color.FromRgb(217, 224, 232)),
+                        BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(7),
+                        Padding = new Thickness(11, 8, 11, 8), Margin = new Thickness(0, 0, 0, 7)
+                    });
+                }
+            Ui<TextBlock>("EmptyDevices").Visibility = rows.Children.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         }
 
         private void Respond(bool approved)
@@ -475,18 +646,16 @@ namespace Romate.Desktop
         internal void ShowRunning(bool nowRunning)
         {
             Ui<StackPanel>("Settings").IsEnabled = !nowRunning;
-            Ui<Button>("StartShare").Visibility = nowRunning ? Visibility.Collapsed : Visibility.Visible;
-            Ui<Button>("StopShare").Visibility = nowRunning ? Visibility.Visible : Visibility.Collapsed;
-            Ui<Button>("StopShare").IsEnabled = nowRunning;
+            SetSetup(!rememberSettings && !nowRunning);
             trayStop.Enabled = nowRunning;
         }
 
         private void ResetSession()
         {
-            var mode = Ui<ComboBox>("ConnectionMode").SelectedIndex;
-            Status("未共享", "开始连接", mode == 2
-                ? "开始共享后，Android 可从已保存设备列表选择这台电脑。"
-                : "开始共享后，将一次性邀请交给 Android，并在这台电脑确认连接。");
+            Ui<TextBlock>("TemporaryPassword").Text = "—";
+            Status(rememberSettings ? "离线" : "未共享", "", "");
+            Ui<TextBlock>("SetupRequired").Visibility = rememberSettings && !ReadyToGoOnline()
+                ? Visibility.Visible : Visibility.Collapsed;
         }
 
         private void Status(string state, string title, string description)
@@ -500,14 +669,26 @@ namespace Romate.Desktop
             Ui<Border>("InvitationBox").Visibility = Visibility.Collapsed;
             Ui<Button>("CopyInvitation").Visibility = Visibility.Collapsed;
             Ui<StackPanel>("Approval").Visibility = Visibility.Collapsed;
-            Ui<StackPanel>("SessionOverview").Visibility = Visibility.Visible;
+            bool showSession = title.Length != 0;
+            Ui<StackPanel>("SessionOverview").Visibility = showSession ? Visibility.Visible : Visibility.Collapsed;
+            Ui<ScrollViewer>("SavedDevices").Visibility = showSession ? Visibility.Collapsed : Visibility.Visible;
+            Ui<Button>("EditFixedPassword").IsEnabled = state == "在线";
+            bool disconnect = state == "连接中" || state == "共享中" || state == "恢复中" && sharingScope != null ||
+                state == "等待连接" || (state == "待确认" && !rememberSettings);
+            var stop = Ui<Button>("StopShare");
+            stop.Visibility = disconnect ? Visibility.Visible : Visibility.Collapsed;
+            stop.IsEnabled = disconnect && !stopping;
             Ui<TextBlock>("StateLabel").Text = state;
             Ui<TextBlock>("PanelTitle").Text = title;
             Ui<TextBlock>("SessionText").Text = description;
             tray.Text = "Romate · " + state;
         }
 
-        private void Detail(string detail) { Ui<TextBlock>("Detail").Text = detail; }
+        private void Detail(string detail)
+        {
+            Ui<TextBlock>("Detail").Text = detail;
+            Ui<TextBlock>("SettingsDetail").Text = detail;
+        }
 
         private void ApplyBackdrop()
         {

@@ -15,13 +15,14 @@
 | P0 | Android 模拟器本地 MediaCodec 解码 | VERIFIED | API 35 的 `c2.goldfish.h264.decoder` 向 Surface 提交 90 帧 |
 | P0 | Android 真机 H.264 硬件解码 | DEFERRED | 当前按用户要求先用模拟器，设备可用后补测 |
 | P0 | 已保存设备输入密码并自动连接 | VERIFIED | Windows 与 Android API 35 隔离模拟器通过新入口验证直连、TURN UDP、错误密码拒绝和关闭密码授权 |
+| P0 | 简化首页与数字设备 ID | VERIFIED | WPF 使用公网信令两次自动上线，模拟器验证数字 ID、首次绑定、临时密码轮换及错误密码拒绝 |
 | P0 | 浏览器内 WebRTC 媒体与数据通道 | VERIFIED | Edge H.264 与 VP8 回环 |
 | P0 | Windows 到 Android 局域网桌面观看 | VERIFIED | DXGI、NVENC、Pion 与 API 35 模拟器，实际 H.264 解码 |
 | P0 | 局域网一次性邀请和主机确认 | VERIFIED | 拒绝错误证书，核对码一致，实时会话可由 Android 退出 |
 | P0 | 局域网键鼠与断线释放 | VERIFIED | 模拟器发送实际点击和文字，强制终止后 Windows 释放鼠标。Go 测试覆盖键盘释放及仅观看拒绝输入 |
 | P1 | 基础 CI | VERIFIED | Windows 与 Android 作业均有通过记录 |
 | P1 | HTTPS 信令与加密 SDP 邀请 | VERIFIED | 本机信令与 Android API 35 模拟器完成授权、视频解码和主动断开 |
-| P1 | STUN 配置与短期 TURN 凭证 | IMPLEMENTED | 本地强制中继的数据通道测试和模拟器观看测试均已通过，实际公网 NAT 和 Coturn 待验收 |
+| P1 | 公网信令与短期 TURN 凭证 | VERIFIED | 独立 HTTPS 204，公网 Coturn UDP、TCP、TLS 中继通过 H.264 RTP 及数据测试，模拟器验证实际 TURN UDP 画面 |
 | P1 | Android 显示直连 UDP、中继 UDP/TCP 与 RTT | VERIFIED | 模拟器在实际视频会话中显示路径、协议和 RTT，TLS 显示随生产端点验收 |
 | P1 | 跨网持久设备身份与本地绑定 | VERIFIED | 模拟器首次绑定、两端重启后的重新认证、Windows 撤销后的拒绝均通过 |
 | P1 | 账号注册登录与在线设备 | VERIFIED | Android 模拟器看到实际 Windows 上线和退出，Go 覆盖账号隔离和租约过期 |

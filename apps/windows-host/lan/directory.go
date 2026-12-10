@@ -4,14 +4,48 @@ import (
 	"context"
 	"crypto/ecdh"
 	"crypto/rand"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"log"
+	"math/big"
 	"net/http"
 	"time"
 
 	"github.com/liboxxa/romate/internal/rendezvous"
+	"golang.org/x/time/rate"
 )
+
+const temporaryPasswordLifetime = 10 * time.Minute
+
+type temporaryPassword struct {
+	value   string
+	expires time.Time
+	limit   *rate.Limiter
+}
+
+func (password *temporaryPassword) refresh(now time.Time) error {
+	if password.value != "" && now.Before(password.expires) {
+		return nil
+	}
+	number, err := rand.Int(rand.Reader, big.NewInt(1_000_000_000_000))
+	if err != nil {
+		return err
+	}
+	password.value = fmt.Sprintf("%012d", number.Int64())
+	password.expires = now.Add(temporaryPasswordLifetime)
+	return nil
+}
+
+func (password *temporaryPassword) consume(candidate []byte, now time.Time) bool {
+	if password == nil || !now.Before(password.expires) || !password.limit.AllowN(now, 1) ||
+		subtle.ConstantTimeCompare(candidate, []byte(password.value)) != 1 {
+		return false
+	}
+	password.value = ""
+	password.expires = time.Time{}
+	return true
+}
 
 func runDirectory(ctx context.Context, client rendezvous.Client, token string, device *hostDevice,
 	sources sessionSources, pattern, enableControl bool, commands <-chan string, report hostEvents) error {
@@ -19,8 +53,12 @@ func runDirectory(ctx context.Context, client rendezvous.Client, token string, d
 		announce(pattern)
 		fmt.Println("Waiting for requests from the online device list. Confirm every sharing session locally.")
 	}
+	var temporary *temporaryPassword
+	if device.temporaryAccess {
+		temporary = &temporaryPassword{limit: rate.NewLimiter(rate.Every(10*time.Second), 6)}
+	}
 	for ctx.Err() == nil {
-		err := directoryRound(ctx, client, token, device, sources, pattern, enableControl, commands, report)
+		err := directoryRound(ctx, client, token, device, temporary, sources, pattern, enableControl, commands, report)
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -44,7 +82,7 @@ func runDirectory(ctx context.Context, client rendezvous.Client, token string, d
 }
 
 func directoryRound(parent context.Context, client rendezvous.Client, token string, device *hostDevice,
-	sources sessionSources, pattern, enableControl bool, commands <-chan string, report hostEvents) error {
+	temporary *temporaryPassword, sources sessionSources, pattern, enableControl bool, commands <-chan string, report hostEvents) error {
 	id, _, _ := rendezvous.SplitDeviceToken(token)
 	lease, err := rendezvous.RandomToken(16)
 	if err != nil {
@@ -58,7 +96,7 @@ func directoryRound(parent context.Context, client rendezvous.Client, token stri
 	if err != nil {
 		return err
 	}
-	passwordMode := device.password != nil
+	passwordMode := device.password != nil || temporary != nil
 	if passwordMode {
 		public += "\n" + rendezvous.DirectoryPasswordMode
 	}
@@ -71,8 +109,25 @@ func directoryRound(parent context.Context, client rendezvous.Client, token stri
 		return err
 	}
 	defer release()
-	report.send(hostEvent{Type: "online", Password: passwordMode})
-	idle, stop := context.WithTimeout(parent, 2*time.Minute)
+	event := hostEvent{Type: "online", Password: passwordMode, Fixed: device.password != nil}
+	wait := 2 * time.Minute
+	if temporary != nil {
+		now := time.Now()
+		if err := temporary.refresh(now); err != nil {
+			return err
+		}
+		event.Temporary = temporary.value
+		wait = min(wait, temporary.expires.Sub(now))
+	}
+	if report != nil {
+		dashboardContext, finish := context.WithTimeout(parent, 3*time.Second)
+		if dashboard, err := client.Dashboard(dashboardContext, token); err == nil {
+			event.Dashboard = &dashboard
+		}
+		finish()
+	}
+	report.send(event)
+	idle, stop := context.WithTimeout(parent, wait)
 	defer stop()
 	var request rendezvous.DirectoryRequest
 	for request.ID == "" {
@@ -84,6 +139,11 @@ func directoryRound(parent context.Context, client rendezvous.Client, token stri
 	stop()
 	guest, envelope, err := rendezvous.VerifyDevice(request.Proof, rendezvous.DirectoryRequestKind,
 		rendezvous.DirectoryMode, request.ID, device.id)
+	pairing := err != nil && temporary != nil
+	if pairing {
+		guest, envelope, err = rendezvous.VerifyDevice(request.Proof, rendezvous.DirectoryPairKind,
+			rendezvous.DirectoryMode, request.ID, device.id)
+	}
 	if err != nil {
 		return client.DirectoryDecide(parent, token, lease, request.ID, false)
 	}
@@ -91,29 +151,39 @@ func directoryRound(parent context.Context, client rendezvous.Client, token stri
 	if err != nil {
 		return err
 	}
-	if !known {
+	if !known && !pairing {
 		return client.DirectoryDecide(parent, token, lease, request.ID, false)
 	}
 	seed, password, err := rendezvous.OpenDirectoryEnvelope(key, envelope,
-		rendezvous.DirectorySeedContext(lease, request.ID, device.id, guest), passwordMode)
+		rendezvous.DirectorySeedContext(lease, request.ID, device.id, guest), passwordMode && !pairing)
 	if err != nil {
 		return client.DirectoryDecide(parent, token, lease, request.ID, false)
 	}
 	defer clear(seed[:])
 	var preapproved *sessionApproval
 	if len(password) != 0 {
-		ok := device.password.matches(password)
+		usedTemporary := temporary.consume(password, time.Now())
+		ok := usedTemporary || device.password != nil && device.password.matches(password)
 		clear(password)
 		if !ok {
 			return client.DirectoryDecide(parent, token, lease, request.ID, false)
+		}
+		if usedTemporary {
+			report.send(hostEvent{Type: "temporary-used"})
 		}
 		preapproved = &sessionApproval{audio: sources.audio != nil, clipboard: sources.clipboard != nil, files: sources.files != nil}
 		if enableControl {
 			preapproved.input = openDesktopInput
 		}
 	}
+	sessionDevice := device
+	if pairing {
+		pair := *device
+		pair.mode = "pair"
+		sessionDevice = &pair
+	}
 	err = runWANRoom(parent, client, token, "", rendezvous.Invitation{ID: request.ID, Seed: seed}, guest,
-		device, sources, pattern, enableControl, commands, preapproved, func(ctx context.Context) error {
+		sessionDevice, sources, pattern, enableControl, commands, preapproved, func(ctx context.Context) error {
 			return client.DirectoryDecide(ctx, token, lease, request.ID, true)
 		}, report)
 	return err
