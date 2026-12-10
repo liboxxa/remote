@@ -24,6 +24,7 @@ import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -32,7 +33,6 @@ import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
-import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -65,9 +65,17 @@ public class ControllerActivity extends Activity {
     private final ExecutorService cancellations = Executors.newSingleThreadExecutor();
     private EditText invitation;
     private TextView status;
+    private TextView metrics;
+    private Button metricsToggle;
+    private Button sessionSettings;
+    private View settingsDrawer;
+    private Button inputKeyboard;
+    private Button inputRightClick;
+    private ConnectionProgress progress;
+    private boolean desktopShown;
+    private boolean showMetrics;
     private TextView mode;
     private View header;
-    private View sessionToolbar;
     private View sessionLayout;
     private LinearLayout.LayoutParams stageLayout;
     private View landing;
@@ -156,13 +164,27 @@ public class ControllerActivity extends Activity {
         mode.setBackground(appearance.shape(SessionAppearance.ACCENT_SURFACE, 0, 8));
         header.addView(mode);
         layout.addView(header, new LinearLayout.LayoutParams(-1, -2));
-        var toolbarScroll = new HorizontalScrollView(this);
-        toolbarScroll.setHorizontalScrollBarEnabled(false);
+        var drawer = new FrameLayout(this);
+        settingsDrawer = drawer;
+        drawer.setVisibility(View.GONE);
+        drawer.setBackgroundColor(0x47000000);
+        drawer.setOnClickListener(view -> openSessionSettings(false));
+        var sidebar = new ScrollView(this);
+        sidebar.setFillViewport(true);
+        sidebar.setBackground(appearance.glass());
+        sidebar.setOnClickListener(view -> { });
+        int drawerWidth = Math.min(appearance.dp(280), getResources().getDisplayMetrics().widthPixels);
+        drawer.addView(sidebar, new FrameLayout.LayoutParams(drawerWidth, -1, Gravity.END));
         var toolbar = new LinearLayout(this);
-        toolbarScroll.addView(toolbar);
-        sessionToolbar = toolbarScroll;
-        sessionToolbar.setVisibility(View.GONE);
-        layout.addView(sessionToolbar, new LinearLayout.LayoutParams(-1, -2));
+        toolbar.setOrientation(LinearLayout.VERTICAL);
+        toolbar.setPadding(appearance.dp(14), appearance.dp(14), appearance.dp(14), appearance.dp(18));
+        sidebar.addView(toolbar, new ScrollView.LayoutParams(-1, -2));
+        var closeSettings = appearance.button("关闭设置", false, false);
+        closeSettings.setOnClickListener(view -> openSessionSettings(false));
+        addSessionAction(toolbar, closeSettings, appearance);
+        exitFullscreen = appearance.button("退出全屏", false, false);
+        exitFullscreen.setOnClickListener(view -> setFullscreen(!fullscreen));
+        addSessionAction(toolbar, exitFullscreen, appearance);
         qualityButton = appearance.button("画质", false, false);
         qualityButton.setOnClickListener(view -> showQuality());
         qualityButton.setVisibility(View.GONE);
@@ -176,13 +198,28 @@ public class ControllerActivity extends Activity {
         controlModeButton.setOnClickListener(view -> showControlMode());
         controlModeButton.setVisibility(View.GONE);
         addSessionAction(toolbar, controlModeButton, appearance);
-        var fullscreenButton = appearance.button("全屏", false, false);
-        fullscreenButton.setOnClickListener(view -> setFullscreen(true));
-        addSessionAction(toolbar, fullscreenButton, appearance);
         displayButton = appearance.button("显示器", false, false);
         displayButton.setVisibility(View.GONE);
         displayButton.setOnClickListener(view -> showDisplays());
         addSessionAction(toolbar, displayButton, appearance);
+        var sessionPreferences = getSharedPreferences("session-view-v1", MODE_PRIVATE);
+        showMetrics = sessionPreferences.getBoolean("show-session-metrics", true);
+        metricsToggle = appearance.button(showMetrics ? "隐藏状态信息" : "显示状态信息", false, false);
+        metricsToggle.setOnClickListener(view -> {
+            showMetrics = !showMetrics;
+            sessionPreferences.edit().putBoolean("show-session-metrics", showMetrics).apply();
+            metricsToggle.setText(showMetrics ? "隐藏状态信息" : "显示状态信息");
+            metrics.setVisibility(showMetrics || recovering || displayWaiting ? View.VISIBLE : View.GONE);
+        });
+        addSessionAction(toolbar, metricsToggle, appearance);
+        inputKeyboard = appearance.button("键盘", false, false);
+        inputKeyboard.setVisibility(View.GONE);
+        inputKeyboard.setOnClickListener(view -> inputTool("keyboard"));
+        addSessionAction(toolbar, inputKeyboard, appearance);
+        inputRightClick = appearance.button("下次点击用右键", false, false);
+        inputRightClick.setVisibility(View.GONE);
+        inputRightClick.setOnClickListener(view -> inputTool("right"));
+        addSessionAction(toolbar, inputRightClick, appearance);
 
         var stage = new FrameLayout(this);
         stageLayout = new LinearLayout.LayoutParams(-1, 0, 1);
@@ -254,12 +291,26 @@ public class ControllerActivity extends Activity {
         files = new FileTransfer(this, receiver, appearance, () -> stop("选择文件超时，会话已结束。"));
         receiver.addJavascriptInterface(files, "RomateFiles");
         stage.addView(receiver, new FrameLayout.LayoutParams(-1, -1));
-        exitFullscreen = appearance.button("退出全屏", false, false);
-        exitFullscreen.setVisibility(View.GONE);
-        exitFullscreen.setOnClickListener(view -> setFullscreen(false));
-        var exitLayout = new FrameLayout.LayoutParams(-2, appearance.dp(48), Gravity.TOP | Gravity.END);
-        exitLayout.setMargins(0, appearance.dp(8), appearance.dp(8), 0);
-        stage.addView(exitFullscreen, exitLayout);
+        progress = new ConnectionProgress(this, appearance, this::disconnectByUser);
+        stage.addView(progress, new FrameLayout.LayoutParams(-1, -1));
+        metrics = appearance.label("", 11, 0xffffffff, false);
+        metrics.setShadowLayer(appearance.dp(2), 0, appearance.dp(1), 0xff12151b);
+        metrics.setVisibility(View.GONE);
+        var metricsLayout = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START);
+        metricsLayout.setMargins(appearance.dp(9), appearance.dp(8), appearance.dp(62), 0);
+        stage.addView(metrics, metricsLayout);
+        sessionSettings = appearance.button("⚙", false, false);
+        sessionSettings.setTextSize(19);
+        sessionSettings.setContentDescription("会话设置");
+        sessionSettings.setMinWidth(0);
+        sessionSettings.setMinimumWidth(0);
+        sessionSettings.setPadding(0, 0, 0, 0);
+        sessionSettings.setVisibility(View.GONE);
+        sessionSettings.setOnClickListener(view -> openSessionSettings(true));
+        var settingsLayout = new FrameLayout.LayoutParams(appearance.dp(44), appearance.dp(44), Gravity.TOP | Gravity.END);
+        settingsLayout.setMargins(0, appearance.dp(7), appearance.dp(7), 0);
+        stage.addView(sessionSettings, settingsLayout);
+        stage.addView(drawer, new FrameLayout.LayoutParams(-1, -1));
 
         var statusBar = new LinearLayout(this);
         footer = statusBar;
@@ -269,9 +320,6 @@ public class ControllerActivity extends Activity {
         statusBar.setBackground(appearance.glass());
         status = appearance.label("先在 Windows 启动 Romate 主机。", 13, SessionAppearance.MUTED, false);
         statusBar.addView(status, new LinearLayout.LayoutParams(-1, -2));
-        var actions = new LinearLayout(this);
-        actions.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        addSpaced(statusBar, actions, appearance.dp(4), -2);
         audioButton = appearance.button("开启声音", false, false);
         audioButton.setVisibility(View.GONE);
         audioButton.setOnClickListener(view -> {
@@ -279,16 +327,16 @@ public class ControllerActivity extends Activity {
             audioButton.setText(playAudio ? "静音" : "开启声音");
             receiver.evaluateJavascript("window.setReceiverAudio(" + generation + "," + playAudio + ")", null);
         });
-        addSessionAction(actions, audioButton, appearance);
+        addSessionAction(toolbar, audioButton, appearance);
         clipboardButton = appearance.button("剪贴板", false, false);
         clipboardButton.setVisibility(View.GONE);
         clipboardButton.setOnClickListener(view -> showClipboard());
-        addSessionAction(actions, clipboardButton, appearance);
-        addSessionAction(actions, files.button(), appearance);
+        addSessionAction(toolbar, clipboardButton, appearance);
+        addSessionAction(toolbar, files.button(), appearance);
         disconnect = appearance.button("断开", false, true);
         disconnect.setVisibility(View.GONE);
         disconnect.setOnClickListener(view -> disconnectByUser());
-        addSessionAction(actions, disconnect, appearance);
+        addSessionAction(toolbar, disconnect, appearance);
         addSpaced(layout, footer, appearance.dp(12), -2);
 
         layout.setFocusableInTouchMode(true);
@@ -305,30 +353,55 @@ public class ControllerActivity extends Activity {
     }
 
     private static void addSessionAction(LinearLayout actions, Button button, SessionAppearance appearance) {
-        button.setMinWidth(appearance.dp(48));
-        button.setMinimumWidth(appearance.dp(48));
-        button.setMaxWidth(appearance.dp(64));
-        button.setPadding(appearance.dp(4), 0, appearance.dp(4), 0);
-        var params = new LinearLayout.LayoutParams(-2, appearance.dp(48));
-        params.setMarginStart(appearance.dp(2));
-        actions.addView(button, params);
+        addSpaced(actions, button, appearance.dp(6), appearance.dp(48));
     }
 
     private void showDesktop() {
+        if (desktopShown) return;
+        desktopShown = true;
+        progress.setVisibility(View.GONE);
         landing.setVisibility(View.GONE);
         receiver.setVisibility(View.VISIBLE);
-        sessionToolbar.setVisibility(fullscreen ? View.GONE : View.VISIBLE);
-        controlModeButton.setVisibility(controlGranted ? View.VISIBLE : View.GONE);
+        sessionSettings.setVisibility(View.VISIBLE);
+        updateInputTools();
         mode.setText(controlGranted ? "键鼠控制" : "仅观看");
+        setFullscreen(true);
+    }
+
+    private void openSessionSettings(boolean open) {
+        settingsDrawer.setVisibility(open ? View.VISIBLE : View.GONE);
+        if (desktopShown) sessionSettings.setVisibility(open ? View.GONE : View.VISIBLE);
+    }
+
+    private void updateInputTools() {
+        String label = controlGranted ? (mouseMode ? "键鼠" : "触屏") : "控制模式";
+        controlModeButton.setText(label);
+        controlModeButton.setContentDescription(controlGranted ? "控制模式 · " + label : "控制模式");
+        controlModeButton.setVisibility(View.VISIBLE);
+        controlModeButton.setEnabled(!recovering && !displayWaiting);
+        inputKeyboard.setVisibility(controlGranted ? View.VISIBLE : View.GONE);
+        inputRightClick.setVisibility(controlGranted ? View.VISIBLE : View.GONE);
+    }
+
+    private void inputTool(String tool) {
+        if (!controlGranted || recovering) return;
+        openSessionSettings(false);
+        receiver.requestFocus();
+        int id = generation;
+        receiver.evaluateJavascript("window.receiverInputTool(" + id + ",'" + tool + "')", active -> {
+            if (generation != id || !"keyboard".equals(tool) || !controlGranted || recovering) return;
+            var im = getSystemService(InputMethodManager.class);
+            if ("true".equals(active)) im.showSoftInput(receiver, InputMethodManager.SHOW_IMPLICIT);
+            else im.hideSoftInputFromWindow(receiver.getWindowToken(), 0);
+        });
     }
 
     private void setFullscreen(boolean enabled) {
         if (fullscreen == enabled || (enabled && receiver.getVisibility() != View.VISIBLE)) return;
         fullscreen = enabled;
         header.setVisibility(enabled ? View.GONE : View.VISIBLE);
-        sessionToolbar.setVisibility(enabled ? View.GONE : View.VISIBLE);
-        footer.setVisibility(enabled ? View.GONE : View.VISIBLE);
-        exitFullscreen.setVisibility(enabled ? View.VISIBLE : View.GONE);
+        footer.setVisibility(View.GONE);
+        exitFullscreen.setText(enabled ? "退出全屏" : "全屏");
         receiver.setClipToOutline(!enabled);
         receiver.evaluateJavascript("window.setReceiverFullscreen(" + generation + "," + enabled + ")", null);
         stageLayout.topMargin = enabled ? 0 : stageMargin;
@@ -347,20 +420,26 @@ public class ControllerActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (fullscreen) setFullscreen(false);
+        if (settingsDrawer.getVisibility() == View.VISIBLE) openSessionSettings(false);
+        else if (fullscreen) setFullscreen(false);
+        else if (current != null) disconnectByUser();
         else super.onBackPressed();
     }
 
     private void showControlMode() {
-        if (!controlGranted || recovering) return;
+        if (recovering || displayWaiting) return;
+        if (!controlGranted) {
+            new AlertDialog.Builder(this).setTitle("本次连接仅观看")
+                    .setMessage("要操作键鼠，请在 Windows Romate 首页启用「键鼠控制」后重连。申请连接时，请主机勾选允许键鼠控制。")
+                    .setPositiveButton("关闭", null).show();
+            return;
+        }
         new AlertDialog.Builder(this).setTitle("控制模式")
                 .setSingleChoiceItems(new String[]{"触屏", "键鼠"}, mouseMode ? 1 : 0, (dialog, option) -> {
                     dialog.dismiss();
                     if (!controlGranted || recovering) return;
                     mouseMode = option == 1;
-                    String label = mouseMode ? "键鼠" : "触屏";
-                    controlModeButton.setText(label);
-                    controlModeButton.setContentDescription("控制模式 · " + label);
+                    updateInputTools();
                     receiver.evaluateJavascript("window.setReceiverMouseMode(" + generation + "," + mouseMode + ")", null);
                 }).setNegativeButton("关闭", null).show();
     }
@@ -370,6 +449,15 @@ public class ControllerActivity extends Activity {
     }
 
     protected void verifiedWindows(String identity) { }
+
+    private void saveWindowsAccess(String host, String grant) {
+        if (grant == null || host == null || !host.matches("[0-9a-f]{64}")) return;
+        try {
+            new AccountVault(this).saveRememberedAccess(host, grant);
+        } catch (Exception unavailable) {
+            Log.w("Romate", "Could not retain Windows access in Android Keystore");
+        }
+    }
 
     protected void disconnectByUser() {
         stop("已断开。");
@@ -388,7 +476,10 @@ public class ControllerActivity extends Activity {
             return;
         }
         invitation.setText("");
-        footer.setVisibility(View.VISIBLE);
+        header.setVisibility(View.GONE);
+        landing.setVisibility(View.GONE);
+        footer.setVisibility(View.GONE);
+        progress.show("正在准备连接…");
         submitted = false;
         connect.setEnabled(false);
         devices.setEnabled(false);
@@ -405,14 +496,16 @@ public class ControllerActivity extends Activity {
             try {
                 String ice = offered.iceServers().toString();
                 boolean canReceiveHighRefresh = canDisplayHighRefresh && supportsAvcDecoder(
-                        120, 14_000_000, MediaCodecInfo.CodecProfileLevel.AVCLevel51, true);
+                        1920, 1080, 120, 14_000_000, MediaCodecInfo.CodecProfileLevel.AVCLevel51, true);
                 boolean canReceiveFullHD = supportsAvcDecoder(
-                        60, 8_000_000, MediaCodecInfo.CodecProfileLevel.AVCLevel42, false);
+                        1920, 1080, 60, 8_000_000, MediaCodecInfo.CodecProfileLevel.AVCLevel42, false);
+                boolean canReceiveUltraHD = supportsAvcDecoder(
+                        3840, 2160, 30, 18_000_000, MediaCodecInfo.CodecProfileLevel.AVCLevel51, false);
                 runOnUiThread(() -> {
                     if (id == generation && current == offered) {
                         receiver.evaluateJavascript("window.connectReceiver(" + id + "," + ice + ","
                                 + (offered instanceof WanOffer) + "," + canReceiveHighRefresh
-                                + "," + canReceiveFullHD + ")", null);
+                                + "," + canReceiveFullHD + "," + canReceiveUltraHD + ")", null);
                     }
                 });
             } catch (Exception failure) {
@@ -447,8 +540,15 @@ public class ControllerActivity extends Activity {
 
     private void stop(String reason) {
         setFullscreen(false);
-        sessionToolbar.setVisibility(View.GONE);
+        desktopShown = false;
+        openSessionSettings(false);
+        sessionSettings.setVisibility(View.GONE);
+        metrics.setVisibility(View.GONE);
+        progress.setVisibility(View.GONE);
+        header.setVisibility(View.VISIBLE);
         controlModeButton.setVisibility(View.GONE);
+        inputKeyboard.setVisibility(View.GONE);
+        inputRightClick.setVisibility(View.GONE);
         mouseMode = false;
         controlModeButton.setText("触屏");
         controlModeButton.setContentDescription("控制模式 · 触屏");
@@ -557,7 +657,7 @@ public class ControllerActivity extends Activity {
         return preferred;
     }
 
-    private static boolean supportsAvcDecoder(int frameRate, int bitRate, int level, boolean hardwareOnly) {
+    private static boolean supportsAvcDecoder(int width, int height, int frameRate, int bitRate, int level, boolean hardwareOnly) {
         for (MediaCodecInfo codec : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
             if (codec.isEncoder() || codec.isAlias() || (hardwareOnly && !codec.isHardwareAccelerated())) continue;
             for (String type : codec.getSupportedTypes()) {
@@ -569,7 +669,7 @@ public class ControllerActivity extends Activity {
                     continue;
                 }
                 var video = capabilities.getVideoCapabilities();
-                if (video == null || !video.areSizeAndRateSupported(1920, 1080, frameRate)
+                if (video == null || !video.areSizeAndRateSupported(width, height, frameRate)
                         || !video.getBitrateRange().contains(bitRate)) continue;
                 for (var profile : capabilities.profileLevels) {
                     if ((profile.profile == MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline
@@ -802,13 +902,7 @@ public class ControllerActivity extends Activity {
                 if (id != generation || !(ControllerActivity.this instanceof DirectorySessionActivity)
                         || !(current instanceof WanOffer wan) || wan.hostIdentity() == null) return;
                 String host = wan.hostIdentity();
-                offerWorker.execute(() -> {
-                    try {
-                        new AccountVault(ControllerActivity.this).saveRememberedAccess(host, grant);
-                    } catch (Exception unavailable) {
-                        Log.w("Romate", "Could not retain Windows access in Android Keystore");
-                    }
-                });
+                offerWorker.execute(() -> saveWindowsAccess(host, grant));
             });
         }
         @JavascriptInterface
@@ -898,6 +992,9 @@ public class ControllerActivity extends Activity {
                         String purpose = offered.pairing() ? " · 绑定设备" : "";
                         update(id, "等待主机确认" + purpose + " · 核对码 " + confirmation);
                         String answer = offered.exchange(sdp);
+                        if (ControllerActivity.this instanceof DirectorySessionActivity && offered instanceof WanOffer wan) {
+                            saveWindowsAccess(wan.hostIdentity(), wan.takeSavedAccess());
+                        }
                         runOnUiThread(() -> {
                             if (id == generation && current != null) {
                                 if (offered instanceof WanOffer wan) verifiedWindows(wan.hostIdentity());
@@ -915,7 +1012,7 @@ public class ControllerActivity extends Activity {
         @JavascriptInterface
         public void updateVideo(int id, int frames, int width, int height, String path, String protocol,
                                 int rttMillis, int decodedFps) {
-            if (frames > 0 && width > 0 && width <= 1920 && height > 0 && height <= 1080) {
+            if (frames > 0 && width > 0 && width <= 3840 && height > 0 && height <= 2160) {
                 String route = "relay".equals(path) ? "中继" : "direct".equals(path) ? "直连" : "";
                 String transport = switch (protocol == null ? "" : protocol) {
                     case "udp" -> " UDP";
@@ -928,8 +1025,14 @@ public class ControllerActivity extends Activity {
                 String pacing = decodedFps >= 0 && decodedFps <= 360 ? " · " + decodedFps + " FPS" : "";
                 runOnUiThread(() -> {
                     if (id == generation && current != null && !displayWaiting) {
-                        status.setText((controlGranted ? "键鼠已授权" : "已连接") + " · H.264 "
-                                + width + "×" + height + " · 已解码 " + frames + " 帧" + pacing + network);
+                        showDesktop();
+                        String description = (controlGranted ? "键鼠已授权" : "已连接") + " · H.264 "
+                                + width + "×" + height + " · 已解码 " + frames + " 帧" + pacing + network;
+                        String fps = decodedFps >= 0 ? decodedFps + " FPS" : "";
+                        String latency = rttMillis >= 0 ? rttMillis + " ms" : "";
+                        metrics.setText(fps.isEmpty() ? latency : latency.isEmpty() ? fps : fps + " · " + latency);
+                        metrics.setContentDescription(description);
+                        metrics.setVisibility(showMetrics ? View.VISIBLE : View.GONE);
                     }
                 });
             }
@@ -999,6 +1102,7 @@ public class ControllerActivity extends Activity {
                 displayLabels = labels;
                 activeDisplay = index;
                 displayWaiting = false;
+                if (desktopShown) updateInputTools();
                 displayButton.setContentDescription("显示器，当前" + labels[index]);
                 displayButton.setVisibility(names.length > 1 ? View.VISIBLE : View.GONE);
                 displayButton.setEnabled(!recovering);
@@ -1006,12 +1110,13 @@ public class ControllerActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void switchingDisplay(int id) {
+        public void switchingDisplay(int id, boolean captureRecovery) {
             runOnUiThread(() -> {
                 if (id != generation || current == null) return;
                 displayWaiting = true;
                 displayButton.setEnabled(false);
-                status.setText("正在切换显示器…");
+                if (desktopShown) updateInputTools();
+                connectionStatus(captureRecovery ? "正在恢复画面…" : "正在切换显示器…");
             });
         }
 
@@ -1032,8 +1137,7 @@ public class ControllerActivity extends Activity {
                     audioButton.setText("重试声音");
                 } else if ("control".equals(message)) {
                     controlGranted = true;
-                    showDesktop();
-                    status.setText("已连接 · 键鼠已授权");
+                    if (desktopShown) updateInputTools();
                 } else if ("connected".equals(message)) {
                     if (recovering) {
                         recovering = false;
@@ -1043,8 +1147,8 @@ public class ControllerActivity extends Activity {
                     fpsButton.setEnabled(true);
                     displayButton.setEnabled(!displayWaiting);
                     if ((independentSettings ? appliedFps : appliedQuality) == 3) setPreferredRefreshRate(highRefreshRate);
-                    showDesktop();
-                    status.setText("已连接 · 观看 Windows 桌面");
+                    if (desktopShown) updateInputTools();
+                    else progress.update("正在接收桌面画面…");
                 } else if ("recovering".equals(message)) {
                     recovering = true;
                     qualityButton.setEnabled(false);
@@ -1053,16 +1157,16 @@ public class ControllerActivity extends Activity {
                     setPreferredRefreshRate(0);
                     setClipboardEpoch("");
                     controlGranted = false;
-                    controlModeButton.setVisibility(View.GONE);
+                    if (desktopShown) updateInputTools();
                     mode.setText("正在恢复");
-                    status.setText("网络暂时中断，正在等待恢复…");
+                    connectionStatus("网络暂时中断，正在等待恢复…");
                 } else if ("control-paused".equals(message)) {
                     controlGranted = false;
-                    controlModeButton.setVisibility(View.GONE);
+                    if (desktopShown) updateInputTools();
                     if (!recovering) mode.setText("仅观看");
                 } else if ("restart-pending".equals(message)) {
                     Log.i("RomateRecovery", "ICE restart started");
-                    status.setText("正在重新协商网络路径…");
+                    connectionStatus("正在重新协商网络路径…");
                 } else if ("restart-accepted".equals(message)) {
                     Log.i("RomateRecovery", "ICE restart answer applied");
                 } else if ("recovery-expired".equals(message)) {
@@ -1078,8 +1182,18 @@ public class ControllerActivity extends Activity {
     private void update(int id, String message) {
         runOnUiThread(() -> {
             if (id == generation && current != null) {
-                status.setText(message);
+                connectionStatus(message);
             }
         });
+    }
+
+    private void connectionStatus(String message) {
+        if (desktopShown) {
+            metrics.setContentDescription(message);
+            metrics.setText(message);
+            metrics.setVisibility(View.VISIBLE);
+        } else {
+            progress.update(message);
+        }
     }
 }

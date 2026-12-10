@@ -7,6 +7,8 @@
 - Windows 桌面自动画质用 `RMA5` 传递静止期间省掉的时间。`nvenc_probe.cpp` 按 DXGI 更新和当前画质决定是否编码，`video_track.go` 保持 RTP 时间戳连续。用 `Test-NvencStream.py --idle` 重放可控的静止、变化和手动档序列。 [画质验收](TEST_PLAN.md#会话内画质)
 - 0.1.5 Android 将默认网络变动交给 WebRTC 状态和心跳判断。`Test-ReceiverRecovery.js` 复现健康链路上的地址列表变动，Go 双端测试覆盖无重传心跳失效时的可靠补发和真正断线时的输入释放。用 `Test-LanEmulator.py --loss-seconds 7` 复测原会话恢复。
 - 0.1.5 `RMA6` 将码率与帧率独立传给编码器，Android 会话工具栏自由设置。`Test-LanEmulator.py --full-hd60 --session-ui` 使用实际桌面和 API 35 模拟器复测两个设置、控制模式和全屏旋转。固定密码重连用 `Test-SavedDeviceEmulator.py --automatic --remembered` 检查换密码撤销。 [测试计划](TEST_PLAN.md)
+- 0.1.6 Android 连接前使用 `ConnectionProgress`，首帧后打开全屏。右侧原生面板放会话操作，左上角保留无背景状态信息。固定密码授权随签名应答提前保存。Windows 首页可切换键鼠权限，保留旧配置中的禁用状态。
+- 运行 `Test-NvencStream.py --uhd` 解析实际 4K H.264 SPS 并测量帧率，设置 `ROMATE_TEST_NVENC` 后运行 `TestNVENCUltraHDWebRTC` 验证该媒体路径。使用 `Test-LanEmulator.py --uhd` 测试 Android 接收端是否能按能力协商解码。
 
 - `apps/windows-host/lan/session.go` 管理媒体和数据通道。`input.go` 校验输入、限制速率、处理指针顺序并跟踪按下状态。`input_windows.go` 使用普通交互桌面的 Win32 SendInput 和可关闭的状态窗口。
 - `ControllerActivity`、`SessionAppearance` 与 `desktop-input.js` 提供 Android 连接页、磨砂会话工具、触屏和键盘输入。Android 原生层负责 TLS 固定，网页加载包内资源。

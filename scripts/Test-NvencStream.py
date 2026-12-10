@@ -193,6 +193,77 @@ def verify_idle(encoder):
             child.terminate()
 
 
+def baseline_h264_size(access_unit):
+    sps = next((nal for nal in re.split(rb"\x00\x00(?:\x00)?\x01", access_unit) if nal and nal[0] & 31 == 7), b"")
+    if len(sps) < 4 or sps[1] != 66 or sps[3] != 51:
+        raise RuntimeError("The UHD keyframe did not include a Baseline Level 5.1 SPS")
+    bits = iter("".join(f"{byte:08b}" for byte in sps[4:].replace(b"\x00\x00\x03", b"\x00\x00")))
+
+    def ue():
+        leading = 0
+        while next(bits) == "0":
+            leading += 1
+        return int("1" + "".join(next(bits) for _ in range(leading)), 2) - 1
+
+    ue()  # SPS ID.
+    ue()  # Frame number size.
+    order = ue()
+    if order == 0:
+        ue()
+    elif order == 1:
+        next(bits)
+        ue()
+        ue()
+        for _ in range(ue()):
+            ue()
+    ue()
+    next(bits)
+    width = (ue() + 1) * 16
+    map_height = (ue() + 1) * 16
+    frame_only = next(bits) == "1"
+    height = map_height if frame_only else 2 * map_height
+    if not frame_only:
+        next(bits)
+    next(bits)
+    if next(bits) == "1":
+        width -= (ue() + ue()) * 2
+        height -= (ue() + ue()) * (2 if frame_only else 4)
+    return width, height
+
+
+def verify_uhd(encoder):
+    environment = {**os.environ, "ROMATE_VIDEO_SETTINGS": "1", "ROMATE_VIDEO_UHD": "1",
+                   "ROMATE_VIDEO_HFR": "1", "ROMATE_VIDEO_FHD": "1"}
+    with subprocess.Popen([str(encoder), "--stream-test-pattern"], env=environment,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+        watchdog = threading.Timer(20, child.terminate)
+        watchdog.start()
+        try:
+            if child.stdout.read(16) != struct.pack("<4sIII", b"RMA6", 3840, 2160, 8):
+                raise RuntimeError("The NVIDIA encoder did not select the negotiated 4K stream")
+
+            def frame():
+                length, fps, gap, rate = struct.unpack("<IIII", child.stdout.read(16))
+                if not 0 < length <= 1024 * 1024 or fps != 2 or gap or rate != 2:
+                    raise RuntimeError("The UHD stream exceeded the negotiated 30 FPS mode")
+                return child.stdout.read(length)
+
+            if baseline_h264_size(frame()) != (3840, 2160):
+                raise RuntimeError("The H.264 stream did not encode at the declared UHD dimensions")
+            child.stdin.write(b"IJ")  # Unsupported high-refresh requests must leave UHD at 30 FPS.
+            child.stdin.flush()
+            started = time.monotonic()
+            for _ in range(90):
+                frame()
+            actual = 90 / (time.monotonic() - started)
+            if not 27 <= actual <= 32:
+                raise RuntimeError(f"4K encoder output paced at {actual:.1f} FPS")
+            print(f"NVENC encoded a 3840x2160 Constrained Baseline Level 5.1 stream at {actual:.1f} FPS.")
+        finally:
+            watchdog.cancel()
+            child.terminate()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Verify requested H.264 keyframes on Windows NVENC hardware")
     parser.add_argument("--encoder", type=Path, default=Path("out/windows/Release/romate-nvenc-probe.exe"))
@@ -200,6 +271,7 @@ if __name__ == "__main__":
     parser.add_argument("--full-hd60", action="store_true", help="also verify live 1920x1080 switching to 60 FPS")
     parser.add_argument("--idle", action="store_true", help="verify static, moving and manual pacing with timestamps")
     parser.add_argument("--independent", action="store_true", help="verify 120 FPS with an independent fixed bitrate")
+    parser.add_argument("--uhd", action="store_true", help="verify the actual 4K 30 FPS H.264 picture dimensions")
     args = parser.parse_args()
     encoder = args.encoder.resolve(strict=True)
     verify(encoder)
@@ -211,3 +283,5 @@ if __name__ == "__main__":
         verify_idle(encoder)
     if args.independent:
         verify_full_resolution(encoder, high_refresh=True, independent=True)
+    if args.uhd:
+        verify_uhd(encoder)

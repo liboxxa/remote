@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -61,5 +63,39 @@ func TestVideoRTPClockContinuesAcrossEncoderSwitch(t *testing.T) {
 	next, err := track.write(media.Sample{Data: idr, Duration: time.Second / 120})
 	if err != nil || next-boundary != 750 {
 		t.Fatalf("new rate timestamp delta = %d, error %v", next-boundary, err)
+	}
+}
+
+func TestCaptureReopensOnlyWithinOriginalGeometry(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		original := captureDisplay{name: "DISPLAY1", primary: true, bounds: screenRect{0, 0, 1920, 1080}}
+		observed := original
+		if changed {
+			observed.bounds.width = 2560
+		}
+		recovery := &sessionRecovery{ctx: ctx, stop: cancel, input: newRemoteInput(ctx),
+			display: &displayState{displays: []captureDisplay{original}, pending: -1,
+				list: func(context.Context) []captureDisplay { return []captureDisplay{observed} }}}
+		attempts, rendered := 0, 0
+		err := recovery.playDisplays(ctx, func(name string) mediaSource {
+			if name != original.name {
+				t.Fatalf("capture reopened the wrong display: %s", name)
+			}
+			return func(_ context.Context, write func(media.Sample) error) error {
+				attempts++
+				if attempts == 1 {
+					return errCaptureUnavailable
+				}
+				return write(media.Sample{})
+			}
+		}, func(media.Sample) (uint32, error) { return 1, nil }, func() { rendered++ })
+		cancel()
+		if changed && (err == nil || errors.Is(err, errCaptureUnavailable) || attempts != 1 || rendered != 0) {
+			t.Fatalf("capture resumed after the display geometry changed: attempts=%d rendered=%d err=%v", attempts, rendered, err)
+		}
+		if !changed && (err != nil || attempts != 2 || rendered != 1 || recovery.display.reopening) {
+			t.Fatalf("capture did not resume on the original display: attempts=%d rendered=%d err=%v", attempts, rendered, err)
+		}
 	}
 }

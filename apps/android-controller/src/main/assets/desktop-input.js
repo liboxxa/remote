@@ -331,6 +331,19 @@ function openDesktopInput(peer, granted, paused, failed) {
 
     return {
         close,
+        useTool(tool) {
+            if (!active) return false;
+            if (tool === 'keyboard') {
+                keyboardButton.click();
+                return !textEntry.hidden;
+            }
+            if (tool === 'right') {
+                right = true;
+                rightButton.setAttribute('aria-pressed', 'true');
+                desktop.focus({ preventScroll: true });
+            }
+            return false;
+        },
         useMouse(enabled) {
             if (mouseMode === enabled) return;
             release();

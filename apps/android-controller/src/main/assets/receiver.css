@@ -25,16 +25,7 @@ video {
     box-shadow: 0 0 0 1px #182233;
     pointer-events: none;
 }
-#control-tools {
-    display: flex;
-    gap: 8px;
-    padding: 4px;
-    margin: 4px 6px 6px;
-    border: 1px solid #d9e0e8;
-    border-radius: 8px;
-    background: #f6f8fb;
-}
-[hidden], #control-tools[hidden] {
+[hidden], #control-tools {
     display: none;
 }
 #control-tools button, #remote-text {
@@ -57,7 +48,6 @@ video {
     resize: none;
     margin: 0 8px 6px;
 }
-.fullscreen #control-tools,
 .fullscreen #remote-text {
     position: fixed;
     bottom: 0;
@@ -65,6 +55,6 @@ video {
     transform: translateX(-50%);
 }
 .fullscreen #remote-text {
-    bottom: 64px;
+    bottom: 0;
     width: min(75%, 420px);
 }

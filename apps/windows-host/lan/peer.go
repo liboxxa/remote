@@ -27,6 +27,8 @@ func receiverVideoModes(offer string) videoModes {
 	}
 	version, _ := description.Attribute("x-romate-quality")
 	tuning, _ := description.Attribute("x-romate-video-settings")
+	ultraHD, _ := description.Attribute("x-romate-uhd")
+	fastDisplay, _ := description.Attribute("x-romate-high-refresh")
 	var modes videoModes
 	for _, track := range description.MediaDescriptions {
 		if track.MediaName.Media != "video" || track.MediaName.Port.Value == 0 {
@@ -50,15 +52,19 @@ func receiverVideoModes(offer string) videoModes {
 				slices.Contains(parameters, "packetization-mode=1") &&
 				slices.Contains(parameters, "level-asymmetry-allowed=1") &&
 				slices.Contains(parameters, "profile-level-id=42e01f") {
-				highRefresh := slices.Contains(parameters, "max-recv-level=e033")
+				level51 := slices.Contains(parameters, "max-recv-level=e033")
+				highRefresh := level51 && (ultraHD != "1" || fastDisplay == "1")
 				if highRefresh {
 					modes |= videoHighRefresh
 				}
-				if version == "4" && (highRefresh || slices.Contains(parameters, "max-recv-level=e02a")) {
+				if version == "4" && (level51 || slices.Contains(parameters, "max-recv-level=e02a")) {
 					modes |= videoFullHD
 				}
 				if tuning == "1" {
 					modes |= videoIndependent
+					if ultraHD == "1" && level51 {
+						modes |= videoUltraHD
+					}
 				}
 			}
 		}

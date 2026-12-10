@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pion/rtp/codecs"
 	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media"
 )
@@ -74,15 +75,35 @@ func TestRMA3RequiresOptIn(t *testing.T) {
 	}
 }
 
+func TestUltraHDCapabilityKeepsDisplayRefreshIndependent(t *testing.T) {
+	offer := "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n" +
+		"a=x-romate-video-settings:1\r\na=x-romate-uhd:1\r\n" +
+		"m=video 9 UDP/TLS/RTP/SAVPF 102\r\na=recvonly\r\na=rtpmap:102 H264/90000\r\n" +
+		"a=fmtp:102 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f;max-recv-level=e033\r\n"
+	if got := receiverVideoModes(offer); got != videoIndependent|videoUltraHD {
+		t.Fatalf("4K decode capability was confused with a high-refresh display: %v", got)
+	}
+	if got := receiverVideoModes(strings.Replace(offer, "e033", "e02a", 1)); got != videoIndependent {
+		t.Fatalf("lower AVC level advertised 4K: %v", got)
+	}
+	if got := receiverVideoModes(strings.Replace(offer, "m=video", "a=x-romate-high-refresh:1\r\nm=video", 1)); got != videoIndependent|videoUltraHD|videoHighRefresh {
+		t.Fatalf("4K and high-refresh display capabilities were not negotiated independently: %v", got)
+	}
+}
+
 func TestNVENCHighRefreshWebRTC(t *testing.T) {
-	testNVENCWebRTC(t, quality120, "e033", "3")
+	testNVENCWebRTC(t, quality120, "e033", "3", false)
 }
 
 func TestNVENCFullHDWebRTC(t *testing.T) {
-	testNVENCWebRTC(t, quality60, "e02a", "4")
+	testNVENCWebRTC(t, quality60, "e02a", "4", false)
 }
 
-func testNVENCWebRTC(t *testing.T, tier int, level, ceiling string) {
+func TestNVENCUltraHDWebRTC(t *testing.T) {
+	testNVENCWebRTC(t, qualityHigh, "e033", "", true)
+}
+
+func testNVENCWebRTC(t *testing.T, tier int, level, ceiling string, ultraHD bool) {
 	t.Helper()
 	executable := os.Getenv("ROMATE_TEST_NVENC")
 	if executable == "" {
@@ -121,11 +142,23 @@ func testNVENCWebRTC(t *testing.T, tier int, level, ceiling string) {
 		arrival   time.Time
 	}
 	frames := make(chan frame, 256)
+	level51 := make(chan struct{}, 1)
 	receiver.OnTrack(func(track *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+		var h264 codecs.H264Packet
 		for {
 			packet, _, err := track.ReadRTP()
 			if err != nil {
 				return
+			}
+			if ultraHD {
+				data, _ := h264.Unmarshal(packet.Payload)
+				sps := bytes.Index(data, []byte{0, 0, 0, 1, 0x67, 0x42})
+				if sps >= 0 && len(data) > sps+7 && data[sps+7] == 51 {
+					select {
+					case level51 <- struct{}{}:
+					default:
+					}
+				}
 			}
 			if packet.Marker {
 				select {
@@ -153,8 +186,11 @@ func testNVENCWebRTC(t *testing.T, tier int, level, ceiling string) {
 	if tier == quality60 {
 		local = strings.Replace(local, "m=video", "a=x-romate-quality:4\r\nm=video", 1)
 	}
+	if ultraHD {
+		local = strings.Replace(local, "m=video", "a=x-romate-uhd:1\r\na=x-romate-video-settings:1\r\nm=video", 1)
+	}
 	option := "--stream-test-pattern"
-	if os.Getenv("ROMATE_TEST_NVENC_DESKTOP") == "1" {
+	if !ultraHD && os.Getenv("ROMATE_TEST_NVENC_DESKTOP") == "1" {
 		option = "--stream"
 	}
 	sources := sessionSources{encoder: processEncoder(executable, os.Stderr, option)}
@@ -182,12 +218,21 @@ func testNVENCWebRTC(t *testing.T, tier int, level, ceiling string) {
 			}
 		}
 	}
-	waitStatus("quality/a/2/" + ceiling)
-	requested := strconv.Itoa(tier)
-	if err := control.SendText("quality/set/" + requested); err != nil {
-		t.Fatal(err)
+	if ultraHD {
+		waitStatus("quality/settings/a/a/2/2/")
+		select {
+		case <-level51:
+		case <-ctx.Done():
+			t.Fatal("the negotiated UHD stream contained no Level 5.1 SPS")
+		}
+	} else {
+		waitStatus("quality/a/2/" + ceiling)
+		requested := strconv.Itoa(tier)
+		if err := control.SendText("quality/set/" + requested); err != nil {
+			t.Fatal(err)
+		}
+		waitStatus("quality/" + requested + "/" + requested + "/" + ceiling)
 	}
-	waitStatus("quality/" + requested + "/" + requested + "/" + ceiling)
 	read := func() frame {
 		t.Helper()
 		select {
@@ -213,6 +258,9 @@ func testNVENCWebRTC(t *testing.T, tier int, level, ceiling string) {
 	want := float64(qualityFPS[tier])
 	if rtpRate < want-0.1 || rtpRate > want+0.1 || arrivalRate < want*0.92 || arrivalRate > want*1.04 {
 		t.Fatalf("the negotiated stream did not sustain %.0f FPS over WebRTC", want)
+	}
+	if ultraHD {
+		return
 	}
 	if err := control.SendText("quality/set/2"); err != nil {
 		t.Fatal(err)

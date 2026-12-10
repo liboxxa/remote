@@ -22,6 +22,12 @@ WINDOW_XML = "/sdcard/romate-verification.xml"
 VIDEO_STATS = re.compile(r"H\.264 (\d+)×(\d+) · 已解码 (\d+) 帧")
 
 
+def open_session_drawer(find_node, tap):
+    entry = find_node(lambda node: node.get("content-desc") == "会话设置" or node.get("text") == "关闭设置")
+    if entry.get("content-desc") == "会话设置":
+        tap(entry)
+
+
 def verify_clipboard(adb, find_node, tap, host_event, host_command, previous_epoch=None):
     epoch = host_event("clipboard-ready")["code"]
     if not re.fullmatch(r"[a-f0-9]{16}", epoch) or epoch == previous_epoch:
@@ -190,14 +196,11 @@ def verify_control(adb, find_node, tap, host, dimensions):
         return tuple(map(int, re.findall(r"\d+", node["bounds"])))
 
     def keyboard_node():
+        open_session_drawer(find_node, tap)
         return find_node(lambda item: item.get("text") == "键盘" or item.get("content-desc") == "键盘")
 
     def video_box():
-        x1, y1, x2, _ = bounds(find_node(lambda item: item.get("class") == "android.webkit.WebView"))
-        _, bottom, _, _ = bounds(keyboard_node())
-        if bottom <= y1:
-            raise RuntimeError("Android WebView contains no active video area")
-        return {"bounds": f"[{x1},{y1}][{x2},{bottom}]"}
+        return find_node(lambda item: item.get("class") == "android.webkit.WebView")
 
     class Rect(Structure):
         _fields_ = [(side, c_long) for side in ("left", "top", "right", "bottom")]
@@ -467,18 +470,34 @@ def verify_session_ui(adb, find_node, tap):
         node = find_node(lambda item: VIDEO_STATS.search(item.get("text", "")))
         return int(VIDEO_STATS.search(node["text"])[3])
 
+    open_session_drawer(find_node, tap)
+    button("退出全屏")
     tap(button("触屏"))
     tap(button("键鼠"))
     tap(button("键鼠"))
     tap(button("触屏"))
+    tap(button("键盘"))
+    find_node(lambda node: node.get("content-desc") == "远程文字输入" or
+              (node.get("class") == "android.widget.EditText" and node.get("focused") == "true"), 12)
+    if "mInputShown=true" in adb("shell", "dumpsys", "input_method"):
+        adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    open_session_drawer(find_node, tap)
+    tap(button("键盘"))
+    open_session_drawer(find_node, tap)
+    tap(button("隐藏状态信息"))
+    tap(button("关闭设置"))
+    try:
+        find_node(lambda item: VIDEO_STATS.search(item.get("text", "")), 3)
+    except RuntimeError:
+        pass
+    else:
+        raise RuntimeError("The session HUD stayed visible after disabling it")
+    open_session_drawer(find_node, tap)
+    tap(button("显示状态信息"))
+    tap(button("关闭设置"))
     before = count()
     rotation = adb("shell", "settings", "get", "system", "user_rotation").strip()
     automatic = adb("shell", "settings", "get", "system", "accelerometer_rotation").strip()
-    tap(button("全屏"))
-    first_fullscreen = find_node(lambda node: node.get("text") in ("退出全屏", "Got it", "知道了", "我知道了"))
-    if first_fullscreen.get("text") != "退出全屏":
-        tap(first_fullscreen)
-    button("退出全屏")
     target = "0" if active_rotation() == "1" else "1"
     try:
         adb("shell", "settings", "put", "system", "accelerometer_rotation", "0")
@@ -486,9 +505,12 @@ def verify_session_ui(adb, find_node, tap):
         time.sleep(2)
         if active_rotation() != target:
             raise RuntimeError("The isolated Android display did not rotate")
-        tap(button("退出全屏"))
         if count() <= before:
             raise RuntimeError("Android stopped decoding when rotating the full-screen session")
+        open_session_drawer(find_node, tap)
+        tap(button("退出全屏"))
+        tap(button("全屏"))
+        tap(button("关闭设置"))
     finally:
         for setting, value in (("user_rotation", rotation), ("accelerometer_rotation", automatic)):
             if value == "null":
@@ -528,6 +550,7 @@ def main():
     parser.add_argument("--expect-path", choices=("direct", "relay"))
     parser.add_argument("--quality", action="store_true", help="verify live NVENC quality changes and Android decode pacing")
     parser.add_argument("--full-hd60", action="store_true", help="verify a full HD desktop stream at 60 then 30 FPS")
+    parser.add_argument("--uhd", action="store_true", help="verify a 3840x2160 test pattern at the receiver")
     parser.add_argument("--session-ui", action="store_true", help="verify input modes and rotation while full-screen")
     parser.add_argument("--displays", action="store_true", help="verify selecting and rendering two displays within one session")
     parser.add_argument("--quality-loss", action="store_true", help="also verify automatic quality under emulator UDP loss")
@@ -595,7 +618,17 @@ def main():
     def nodes():
         if WINDOW_XML not in adb("shell", "uiautomator", "dump", "--compressed", WINDOW_XML):
             return []
-        return list(ET.fromstring(adb("exec-out", "cat", WINDOW_XML)).iter("node"))
+        items = list(ET.fromstring(adb("exec-out", "cat", WINDOW_XML)).iter("node"))
+        if any(item.get("text") in ("Viewing full screen", "正在全屏显示") for item in items):
+            dismiss = next((item for item in items if item.get("text") in ("Got it", "知道了", "我知道了")), None)
+            if dismiss is not None:
+                tap(dismiss.attrib)
+                return []
+        for item in items:
+            description = item.get("content-desc", "")
+            if VIDEO_STATS.search(description):
+                item.set("text", description)
+        return items
 
     def find_node(predicate, timeout=30):
         deadline = time.monotonic() + timeout
@@ -719,6 +752,9 @@ def main():
                 print("Windows rejected the revoked controller before approval.", flush=True)
                 return
             awaiting = find_node(lambda n: n.get("text", "").startswith("等待主机确认"), 15)
+            find_node(lambda n: n.get("text") == "正在连接", 8)
+            if any(node.get("text") == "连接 Windows" for node in nodes()):
+                raise RuntimeError("The home screen remained visible over a pending connection")
             if args.desktop_events:
                 event = host_event("request")
                 request, code = event["text"], event["code"]
@@ -770,8 +806,12 @@ def main():
             if not stats:
                 raise RuntimeError("Android reported malformed decoded video statistics")
             print(f"Android decoded H.264 {stats[1]}x{stats[2]}, frames={stats[3]}.", flush=True)
+            if args.uhd and (int(stats[1]), int(stats[2])) != (3840, 2160):
+                raise RuntimeError("Android did not negotiate a 4K decode path")
             if args.expect_path:
                 print(f"Android confirmed the {args.expect_path} WebRTC path.", flush=True)
+            if args.quality or args.full_hd60 or args.displays or args.clipboard or args.files or args.audio_capture:
+                open_session_drawer(find_node, tap)
             if args.quality:
                 verify_quality(adb, find_node, tap, udp_host if args.quality_loss else None)
             if args.full_hd60:
@@ -802,6 +842,8 @@ def main():
                 if not args.legacy_audio and not args.restart_ports:
                     verify_audio(adb, find_node, tap, host, args.audio_capture, resumed=True)
             if args.control:
+                if args.quality or args.full_hd60 or args.displays or args.clipboard or args.files or args.audio_capture:
+                    tap(find_node(lambda node: node.get("text") == "关闭设置"))
                 verify_control(adb, find_node, tap, host, (int(stats[1]), int(stats[2])))
                 return
             if not allow_control and video["text"].startswith("键鼠已授权"):
@@ -925,6 +967,7 @@ def main():
                 host_command("stop")
                 find_node(lambda n: n.get("text") == "主机会话已结束。", 18)
             else:
+                open_session_drawer(find_node, tap)
                 tap(find_node(lambda n: n.get("text") == "断开" and n.get("enabled") == "true"))
                 find_node(lambda n: n.get("text") == "已断开。", 12)
             if args.clipboard and any(node.attrib.get("text") == "剪贴板" for node in nodes()):

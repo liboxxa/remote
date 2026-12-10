@@ -48,3 +48,26 @@ func TestDesktopIdleGapAdvancesRTPClock(t *testing.T) {
 		t.Fatalf("RTP clock after idle = %d, want 3000 ticks", regular)
 	}
 }
+
+func TestUHDFrameRequiresNegotiatedUHD(t *testing.T) {
+	var pipe bytes.Buffer
+	pipe.WriteString("RMA6")
+	if err := binary.Write(&pipe, binary.LittleEndian, []uint32{3840, 2160, uint32(videoUltraHD), 4, qualityHigh, 0, qualityHigh}); err != nil {
+		t.Fatal(err)
+	}
+	pipe.Write([]byte{0, 0, 1, 0x65})
+	count := 0
+	read := func(_ media.Sample, fps, rate int, modes videoModes) error {
+		if fps != qualityHigh || rate != qualityHigh || modes != videoUltraHD|videoIndependent {
+			t.Fatalf("unexpected UHD frame rate=%d bitrate=%d modes=%v", fps, rate, modes)
+		}
+		count++
+		return nil
+	}
+	if err := readVideoFrames(bytes.NewReader(pipe.Bytes()), videoIndependent, read); err == nil || count != 0 {
+		t.Fatal("unnegotiated UHD frame was accepted")
+	}
+	if err := readVideoFrames(&pipe, videoIndependent|videoUltraHD, read); !errors.Is(err, io.EOF) || count != 1 {
+		t.Fatalf("negotiated UHD frame failed: read %d, %v", count, err)
+	}
+}

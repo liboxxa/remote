@@ -31,6 +31,12 @@ using Microsoft::WRL::ComPtr;
 namespace {
 constexpr unsigned frameCount = 90;
 constexpr auto pixelFormat = NV_ENC_BUFFER_FORMAT_ARGB;
+constexpr int captureUnavailableExit = 42;
+
+class CaptureUnavailable : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
 
 void checkWin(HRESULT status, const char* operation) {
     if (FAILED(status)) {
@@ -43,6 +49,13 @@ void checkNv(NVENCSTATUS status, const char* operation) {
     if (status != NV_ENC_SUCCESS) {
         throw std::runtime_error(std::string(operation) + " NVENCSTATUS=" + std::to_string(status));
     }
+}
+
+void checkCapture(HRESULT status, const char* operation) {
+    if (status == DXGI_ERROR_ACCESS_LOST || status == DXGI_ERROR_NOT_CURRENTLY_AVAILABLE || status == E_ACCESSDENIED) {
+        throw CaptureUnavailable(std::string(operation) + " temporarily unavailable");
+    }
+    checkWin(status, operation);
 }
 
 ComPtr<IDXGIAdapter1> findNvidiaAdapter() {
@@ -84,7 +97,9 @@ constexpr unsigned highRefreshQuality = 3;
 constexpr unsigned fullHDQuality = 4;
 constexpr unsigned fullHDMode = 1;
 constexpr unsigned highRefreshMode = 2;
+constexpr unsigned ultraHDMode = 8;
 constexpr FrameSize fullHDSize{1920, 1080};
+constexpr FrameSize ultraHDSize{3840, 2160};
 using Clock = std::chrono::steady_clock;
 
 struct StreamQuality {
@@ -272,7 +287,7 @@ ComPtr<IDXGIOutputDuplication> openDesktop(const CaptureDisplay& display, ID3D11
     ComPtr<IDXGIOutput1> output;
     checkWin(display.output.As(&output), "IDXGIOutput1");
     ComPtr<IDXGIOutputDuplication> duplication;
-    checkWin(output->DuplicateOutput(device, &duplication), "DuplicateOutput");
+    checkCapture(output->DuplicateOutput(device, &duplication), "DuplicateOutput");
     return duplication;
 }
 
@@ -302,7 +317,7 @@ bool copyDesktopFrame(IDXGIOutputDuplication* duplication, ID3D11DeviceContext* 
     if (status == DXGI_ERROR_WAIT_TIMEOUT) {
         return false;
     }
-    checkWin(status, "AcquireNextFrame");
+    checkCapture(status, "AcquireNextFrame");
     const DesktopFrame frame{duplication};
     if (info.LastPresentTime.QuadPart == 0) {
         return false;
@@ -346,6 +361,12 @@ void applyRate(NV_ENC_CONFIG& config, Quality quality) {
     rate.maxBitRate = quality.bitrate;
     rate.vbvBufferSize = quality.bitrate * 2 / quality.fps;
     rate.vbvInitialDelay = rate.vbvBufferSize;
+}
+
+Quality streamQuality(unsigned modes, unsigned rate, unsigned fps) {
+    constexpr std::array ultraHDBitrate{4'000'000u, 9'000'000u, 18'000'000u};
+    const auto bitrate = (modes & ultraHDMode) && rate <= defaultQuality ? ultraHDBitrate[rate] : qualities[rate].bitrate;
+    return {bitrate, qualities[fps].fps};
 }
 
 bool reconfigure(NvSession& session, Quality quality) {
@@ -396,7 +417,7 @@ void openSession(NvSession& session, HMODULE library, ID3D11Device* device) {
     checkNv(session.api.nvEncOpenEncodeSessionEx(&open, &session.encoder), "open session");
 }
 
-bool supportsFullHD(NvSession& session, unsigned fps, NV_ENC_LEVEL level) {
+bool supportsFormat(NvSession& session, FrameSize profile, unsigned fps, NV_ENC_LEVEL level) {
     const auto cap = [&session](NV_ENC_CAPS query) {
         NV_ENC_CAPS_PARAM params{};
         params.version = NV_ENC_CAPS_PARAM_VER;
@@ -405,10 +426,10 @@ bool supportsFullHD(NvSession& session, unsigned fps, NV_ENC_LEVEL level) {
         return session.api.nvEncGetEncodeCaps(session.encoder, NV_ENC_CODEC_H264_GUID, &params, &value)
             == NV_ENC_SUCCESS ? value : 0;
     };
-    const auto blocksPerSecond = (fullHDSize.width + 15) / 16 * ((fullHDSize.height + 15) / 16) * fps;
+    const auto blocksPerSecond = (profile.width + 15) / 16 * ((profile.height + 15) / 16) * fps;
     return cap(NV_ENC_CAPS_LEVEL_MAX) >= level &&
-        cap(NV_ENC_CAPS_WIDTH_MAX) >= static_cast<int>(fullHDSize.width) &&
-        cap(NV_ENC_CAPS_HEIGHT_MAX) >= static_cast<int>(fullHDSize.height) &&
+        cap(NV_ENC_CAPS_WIDTH_MAX) >= static_cast<int>(profile.width) &&
+        cap(NV_ENC_CAPS_HEIGHT_MAX) >= static_cast<int>(profile.height) &&
         cap(NV_ENC_CAPS_MB_PER_SEC_MAX) >= static_cast<int>(blocksPerSecond) &&
         cap(NV_ENC_CAPS_SUPPORT_DYN_BITRATE_CHANGE) != 0;
 }
@@ -430,9 +451,9 @@ void initializeEncoder(NvSession& session, FrameSize size, bool streaming, unsig
         config.profileGUID = NV_ENC_H264_PROFILE_BASELINE_GUID;
         config.gopLength = modes & highRefreshMode ? 240 : modes & fullHDMode ? 120 : 60;
         config.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;
-        applyRate(config, qualities[defaultQuality]);
+        applyRate(config, streamQuality(modes, defaultQuality, defaultQuality));
         auto& h264 = config.encodeCodecConfig.h264Config;
-        h264.level = modes & highRefreshMode ? NV_ENC_LEVEL_H264_51 :
+        h264.level = modes & (highRefreshMode | ultraHDMode) ? NV_ENC_LEVEL_H264_51 :
             modes & fullHDMode ? NV_ENC_LEVEL_H264_42 : NV_ENC_LEVEL_H264_31;
         h264.idrPeriod = config.gopLength;
         h264.repeatSPSPPS = 1;
@@ -545,9 +566,11 @@ void runProbe(Mode mode, std::string_view displayName) {
     const bool fullHDRequested = requestedMode(L"ROMATE_VIDEO_FHD");
     const bool idlePacing = (desktop || idlePattern) && requestedMode(L"ROMATE_VIDEO_IDLE");
     const bool independent = requestedMode(L"ROMATE_VIDEO_SETTINGS");
+    const bool ultraHDRequested = independent && requestedMode(L"ROMATE_VIDEO_UHD");
     NvSession session;
     openSession(session, library.get(), device.Get());
-    FrameSize desktopSize = highRefreshRequested || fullHDRequested ? fullHDSize : FrameSize{320, 180};
+    FrameSize desktopSize = ultraHDRequested ? ultraHDSize :
+        highRefreshRequested || fullHDRequested ? fullHDSize : FrameSize{320, 180};
     auto captureSize = desktopSize;
     unsigned rotation = 0;
     if (desktop) {
@@ -562,15 +585,20 @@ void runProbe(Mode mode, std::string_view displayName) {
     }
 
     unsigned modes = 0;
-    if (highRefreshRequested && (!desktop || desktopRefresh >= 119) &&
-        supportsFullHD(session, qualities[highRefreshQuality].fps, NV_ENC_LEVEL_H264_51)) {
-        modes |= highRefreshMode;
+    if (ultraHDRequested && desktopSize.width >= ultraHDSize.width && desktopSize.height >= ultraHDSize.height &&
+        supportsFormat(session, ultraHDSize, 30, NV_ENC_LEVEL_H264_51)) {
+        modes = ultraHDMode;
+    } else {
+        if (highRefreshRequested && (!desktop || desktopRefresh >= 119) &&
+            supportsFormat(session, fullHDSize, qualities[highRefreshQuality].fps, NV_ENC_LEVEL_H264_51)) {
+            modes |= highRefreshMode;
+        }
+        if (fullHDRequested && (!desktop || desktopRefresh >= 59) &&
+            supportsFormat(session, fullHDSize, qualities[fullHDQuality].fps, NV_ENC_LEVEL_H264_42)) {
+            modes |= fullHDMode;
+        }
     }
-    if (fullHDRequested && (!desktop || desktopRefresh >= 59) &&
-        supportsFullHD(session, qualities[fullHDQuality].fps, NV_ENC_LEVEL_H264_42)) {
-        modes |= fullHDMode;
-    }
-    const FrameSize limit = modes ? fullHDSize : FrameSize{1280, 720};
+    const FrameSize limit = modes & ultraHDMode ? ultraHDSize : modes ? fullHDSize : FrameSize{1280, 720};
     const FrameSize size = streaming ? fitStream(desktopSize, limit) : desktopSize;
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width = size.width;
@@ -631,7 +659,7 @@ void runProbe(Mode mode, std::string_view displayName) {
             readCommands(commands, modes, independent, requested, forceIdr, automatic);
             if (requested != attempted) {
                 attempted = requested;
-                if (requested != applied && reconfigure(session, {qualities[requested.rate].bitrate, qualities[requested.fps].fps})) {
+                if (requested != applied && reconfigure(session, streamQuality(modes, requested.rate, requested.fps))) {
                     applied = requested;
                     forceIdr = true;
                 }
@@ -743,6 +771,9 @@ int main(int argc, char* argv[]) {
     try {
         if (list) listDisplays();
         else runProbe(mode, display);
+    } catch (const CaptureUnavailable& error) {
+        std::cerr << error.what() << '\n';
+        return captureUnavailableExit;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

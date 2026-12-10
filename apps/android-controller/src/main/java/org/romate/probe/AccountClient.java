@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 final class AccountClient {
     private final URI origin;
@@ -129,8 +130,11 @@ final class AccountClient {
         throw new IOException("设备已从列表中移除。");
     }
 
-    String connectDevice(String id, SharedPreferences bindings, byte[] password, String expectedHost) throws Exception {
+    String connectDevice(String id, SharedPreferences bindings, byte[] password, String expectedHost,
+                         BooleanSupplier cancelled) throws Exception {
+        if (cancelled.getAsBoolean()) throw new IOException("连接已取消");
         var device = onlineDevice(id);
+        if (cancelled.getAsBoolean()) throw new IOException("连接已取消");
         String lease = device.optString("lease");
         String proof = device.getString("proof");
         if (!expectedHost.equals(DeviceProof.sender(proof))) throw new IOException("设备身份已变化，请重新选择。");
@@ -149,8 +153,9 @@ final class AccountClient {
             }
             try {
                 long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(35);
-                while (System.nanoTime() < deadline && !Thread.currentThread().isInterrupted()) {
+                while (!cancelled.getAsBoolean() && System.nanoTime() < deadline && !Thread.currentThread().isInterrupted()) {
                     var reply = http.send(origin.resolve(operation), "GET", requestSession, null, null, 6000, 256);
+                    if (cancelled.getAsBoolean()) throw new IOException("连接已取消");
                     if (reply.status == 200) {
                         if (!new JSONObject(reply.utf8()).getBoolean("ready")) {
                             if (password != null) throw new PasswordRejected();

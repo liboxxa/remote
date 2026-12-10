@@ -217,6 +217,10 @@ func runWANRoom(parent context.Context, client rendezvous.Client, enrollment, pi
 		<-closed
 	}()
 	if device != nil {
+		if approval.rememberedAccess != "" && offersSavedAccess(description) {
+			// Keep the grant inside the signed, encrypted answer. A data channel may never open.
+			answer += "a=x-romate-saved-access:" + approval.rememberedAccess + "\r\n"
+		}
 		answer, err = rendezvous.SignDevice(device.key, "answer/"+rendezvous.SHA256Hex([]byte(description)),
 			device.mode, invitation.ID, controllerID, answer)
 		if err != nil {
@@ -253,6 +257,15 @@ func runWANRoom(parent context.Context, client rendezvous.Client, enrollment, pi
 		<-closed
 	}
 	return nil
+}
+
+func offersSavedAccess(description string) bool {
+	for line := range strings.SplitSeq(description, "\n") {
+		if strings.TrimSuffix(line, "\r") == "a=x-romate-saved-access:1" {
+			return true
+		}
+	}
+	return false
 }
 
 func maintainPresence(parent context.Context, client rendezvous.Client, token, lease, proof string) (func(), error) {

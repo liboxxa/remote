@@ -95,3 +95,7 @@ Windows 11 与 NVIDIA RTX 4070 Laptop GPU 对变化的 1920×1080 D3D11 测试�
 ## 2026-12-10 静止桌面
 
 RTX 4070 Laptop GPU 在 320×180 D3D11 合成流中使用自动画质，静止期间编码 3.8 FPS，改用 30 FPS 手动档后输出 29.9 FPS。恢复自动模式并再次改变画面后达到 30.1 FPS。编码器在静止过程中收到关键帧命令，46.2 毫秒后输出 IDR、SPS 和 PPS。静态合成图案的 H.264 码流分别为 2.5 与 2.6 kbit/s，未含 RTP、DTLS、转发协议和链路开销。真实桌面的 WebRTC 环回输出 60.0 及 119.9 个访问单元每秒。 [验收步骤](TEST_PLAN.md#会话内画质)
+
+## 2026-12-10 4K 编码和传输
+
+Windows 11 与 RTX 4070 Laptop GPU 以 H.264 Constrained Baseline Level 5.1 编码 3840×2160 的 D3D11 测试纹理。解析 SPS 确认实际图像尺寸，90 个访问单元的输出速度为 30.0 FPS。经过 Pion 双端 WebRTC 后实收 29.9 个访问单元每秒，RTP 时间戳节拍为 30.00 FPS。Android API 35 模拟器用 0.1.6 APK 在直连会话内解码 3840×2160。Android 真机解码与高分辨率物理桌面仍待测量。 [验收步骤](TEST_PLAN.md#最高-120-fps)

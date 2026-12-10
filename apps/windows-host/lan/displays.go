@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"regexp"
@@ -70,6 +71,7 @@ func readDisplays(output string) []captureDisplay {
 // The session lock protects the capture cursor and the rendered-frame acknowledgement.
 type displayState struct {
 	displays    []captureDisplay
+	list        func(context.Context) []captureDisplay
 	client      *webrtc.DataChannel
 	stopCapture context.CancelFunc
 	active      int
@@ -77,6 +79,7 @@ type displayState struct {
 	ready       bool
 	started     time.Time
 	marker      string
+	reopening   bool
 }
 
 func (d *displayState) catalog() bool {
@@ -117,7 +120,7 @@ func (s *sessionRecovery) displayMessage(channel *webrtc.DataChannel, command st
 				s.stop()
 				return
 			}
-			d.marker, d.started = "", time.Time{}
+			d.marker, d.started, d.reopening = "", time.Time{}, false
 			if s.suspended.IsZero() && s.connected {
 				s.syncInput()
 			}
@@ -155,10 +158,19 @@ func (s *sessionRecovery) playDisplays(ctx context.Context, makeSource func(stri
 			d.active, d.pending = d.pending, -1
 		}
 		display := d.displays[d.active]
+		reopening := d.reopening
 		capture, stop := context.WithCancel(ctx)
 		d.stopCapture = stop
 		s.mu.Unlock()
 		s.input.setDisplay(display)
+		if reopening && d.list != nil {
+			for _, present := range d.list(capture) {
+				if present.name == display.name && present.bounds != display.bounds {
+					stop()
+					return errors.New("display geometry changed while recovering capture; reconnect to verify the new screen")
+				}
+			}
+		}
 		first := true
 		err := makeSource(display.name)(capture, func(sample media.Sample) error {
 			stamp, err := write(sample)
@@ -172,9 +184,13 @@ func (s *sessionRecovery) playDisplays(ctx context.Context, makeSource func(stri
 				d.catalog()
 			} else if d.pending < 0 {
 				d.ready = true
-				d.marker = fmt.Sprintf("%08x", stamp)
-				if !d.send("display/frame/" + d.marker) {
-					s.stop()
+				if d.client == nil && s.controls == nil {
+					d.started, d.reopening = time.Time{}, false
+				} else {
+					d.marker = fmt.Sprintf("%08x", stamp)
+					if !d.send("display/frame/" + d.marker) {
+						s.stop()
+					}
 				}
 			}
 			s.mu.Unlock()
@@ -186,11 +202,50 @@ func (s *sessionRecovery) playDisplays(ctx context.Context, makeSource func(stri
 		switching := d.pending >= 0
 		d.stopCapture = nil
 		s.mu.Unlock()
-		if !switching {
+		if switching {
+			continue
+		}
+		if !errors.Is(err, errCaptureUnavailable) || !s.reopenCapture() {
 			return err
+		}
+		timer := time.NewTimer(400 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
 		}
 	}
 	return ctx.Err()
+}
+
+func (s *sessionRecovery) reopenCapture() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d := s.display
+	if s.ctx.Err() != nil || (d.client == nil && s.controls != nil) {
+		return false
+	}
+	if d.started.IsZero() {
+		d.started = time.Now()
+	}
+	if s.input.suspend() != nil {
+		return false
+	}
+	if !d.reopening {
+		if d.client != nil {
+			if !d.send("display/wait") {
+				return false
+			}
+			d.send("display/recover")
+		}
+		if s.controls != nil {
+			s.send(s.controls, "paused")
+		}
+	}
+	s.pendingSync = ""
+	d.marker, d.ready, d.reopening = "", false, true
+	return true
 }
 
 func desktopAxis(point uint16, origin, pixels, minimum, span int32) int32 {

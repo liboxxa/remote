@@ -246,6 +246,9 @@ func (s *sessionRecovery) resume() {
 		return
 	}
 	s.suspended = time.Time{}
+	if s.quality != nil {
+		s.quality.requestKeyframe(s.lastReply)
+	}
 	if s.audio != nil {
 		s.audio.setPaused(false)
 	}

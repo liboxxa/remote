@@ -10,9 +10,11 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 import javax.net.ssl.SSLException;
 
 final class WanOffer implements SessionOffer {
+    private static final Pattern SAVED_ACCESS = Pattern.compile("(?m)^a=x-romate-saved-access:(rg1-[A-Za-z0-9_-]{43})\\r?\\n");
     private final URI path;
     private final RendezvousCrypto crypto;
     private final SignalHttp http;
@@ -22,6 +24,7 @@ final class WanOffer implements SessionOffer {
     private final String mode;
     private DeviceProof device;
     private volatile RendezvousCrypto restart;
+    private String savedAccess;
 
     WanOffer(String invitation, SharedPreferences bindings) {
         String[] fields = invitation.trim().split("\\s+");
@@ -125,6 +128,12 @@ final class WanOffer implements SessionOffer {
 
     String hostIdentity() { return host; }
 
+    String takeSavedAccess() {
+        var grant = savedAccess;
+        savedAccess = null;
+        return grant;
+    }
+
     @Override
     public String comparisonCode(String sdp) {
         if (device == null) return SessionOffer.confirmation(sdp);
@@ -151,6 +160,11 @@ final class WanOffer implements SessionOffer {
                     description = device.verify(description, mode, room, host, sdp);
                     if (pairing() && !http.cancelled() && !bindings.edit().putString(host, device.id).commit()) {
                         throw new IOException("无法保存 Windows 设备绑定");
+                    }
+                    var grant = SAVED_ACCESS.matcher(description);
+                    if (grant.find()) {
+                        savedAccess = grant.group(1);
+                        description = description.substring(0, grant.start()) + description.substring(grant.end());
                     }
                 }
                 return description;

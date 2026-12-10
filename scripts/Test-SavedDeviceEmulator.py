@@ -80,7 +80,16 @@ class Emulator:
         while time.monotonic() < until:
             try:
                 self.run("shell", "uiautomator", "dump", "--compressed", WINDOW)
-                for node in ET.fromstring(self.run("exec-out", "cat", WINDOW)).iter("node"):
+                nodes = list(ET.fromstring(self.run("exec-out", "cat", WINDOW)).iter("node"))
+                if any(node.get("text") in ("Viewing full screen", "正在全屏显示") for node in nodes):
+                    confirm = next((node for node in nodes if node.get("text") in ("Got it", "知道了", "我知道了")), None)
+                    if confirm is not None:
+                        self.tap(confirm.attrib)
+                        continue
+                for node in nodes:
+                    description = node.get("content-desc", "")
+                    if "已解码" in description:
+                        node.set("text", description)
                     if predicate(node.attrib):
                         return node.attrib
             except (RuntimeError, ET.ParseError):
@@ -93,6 +102,11 @@ class Emulator:
         self.run("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
 
     def button(self, text):
+        if text == "断开":
+            entry = self.find(lambda node: node.get("content-desc") == "会话设置"
+                              or node.get("text") == "关闭设置", "session settings")
+            if entry.get("content-desc") == "会话设置":
+                self.tap(entry)
         self.tap(self.find(lambda node: node.get("text") == text and node.get("enabled") == "true", text))
 
     def fill(self, hint, value):

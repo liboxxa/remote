@@ -129,6 +129,7 @@ namespace Romate.Desktop
                 if (deviceCode != null) CopyPrivateText(deviceCode, "已复制设备 ID。");
             };
             Ui<Button>("EditFixedPassword").Click += delegate { EditFixedPassword(); };
+            Ui<Button>("EditControlAccess").Click += delegate { EditControlAccess(); };
             Ui<Button>("CopyInvitation").Click += delegate { CopyInvitation(); };
             Ui<Button>("SendClipboard").Click += delegate { SendClipboard(); };
             Ui<Button>("CopyRemoteText").Click += delegate {
@@ -245,6 +246,19 @@ namespace Romate.Desktop
                 StopShare();
             }
             password.Clear();
+        }
+
+        private void EditControlAccess()
+        {
+            if (!running || stopping || Ui<TextBlock>("StateLabel").Text != "在线") return;
+            bool allow = Ui<CheckBox>("EnableControl").IsChecked != true;
+            if (allow && MessageBox.Show(window,
+                "允许通过设备密码验证的设备控制键盘和鼠标。通过申请连接的设备仍需你单独批准。",
+                "启用键鼠控制", MessageBoxButton.OKCancel, MessageBoxImage.Information) != MessageBoxResult.OK) return;
+            if (!running || stopping || Ui<TextBlock>("StateLabel").Text != "在线") return;
+            Ui<CheckBox>("EnableControl").IsChecked = allow;
+            resumeAfterStop = true;
+            StopShare();
         }
 
         private static string[] LocalAddresses()
@@ -717,6 +731,10 @@ namespace Romate.Desktop
             Ui<StackPanel>("SessionOverview").Visibility = showSession ? Visibility.Visible : Visibility.Collapsed;
             Ui<ScrollViewer>("SavedDevices").Visibility = showSession ? Visibility.Collapsed : Visibility.Visible;
             Ui<Button>("EditFixedPassword").IsEnabled = state == "在线";
+            bool control = Ui<CheckBox>("EnableControl").IsChecked == true;
+            Ui<Button>("EditControlAccess").IsEnabled = state == "在线";
+            Ui<Button>("EditControlAccess").Content = control ? "关闭" : "启用";
+            Ui<TextBlock>("ControlAccessState").Text = control ? "已开启" : "仅观看";
             bool disconnect = state == "连接中" || state == "共享中" || state == "恢复中" && sharingScope != null ||
                 state == "等待连接" || (state == "待确认" && !rememberSettings);
             var stop = Ui<Button>("StopShare");

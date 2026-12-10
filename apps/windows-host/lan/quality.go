@@ -24,6 +24,7 @@ const (
 	videoFullHD videoModes = 1 << iota
 	videoHighRefresh
 	videoIndependent
+	videoUltraHD
 )
 
 func (m videoModes) supports(tier uint32) bool {

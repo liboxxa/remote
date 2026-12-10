@@ -48,7 +48,7 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 	recovery := &sessionRecovery{ctx: lifetime, stop: stop, input: input, restart: restart, report: report}
 	if sources.displays != nil {
 		if displays := sources.displays(request); len(displays) != 0 {
-			recovery.display = &displayState{displays: displays, pending: -1}
+			recovery.display = &displayState{displays: displays, list: sources.displays, pending: -1}
 		}
 	}
 	var keyframe func(time.Time)
@@ -130,7 +130,7 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 			return session.ReadyState() == webrtc.DataChannelStateOpen && session.BufferedAmount() < 1024 &&
 				session.SendText(message) == nil
 		}
-		if sources.rememberedAccess != "" {
+		if sources.rememberedAccess != "" && !offersSavedAccess(offerSDP) {
 			status("remember/" + sources.rememberedAccess)
 		}
 		if sources.encoder != nil {

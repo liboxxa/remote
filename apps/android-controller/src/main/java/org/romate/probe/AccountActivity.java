@@ -35,6 +35,7 @@ import java.util.Properties;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 public final class AccountActivity extends Activity {
@@ -54,6 +55,9 @@ public final class AccountActivity extends Activity {
     private AccountClient account;
     private AccountVault vault;
     private AlertDialog passwordPrompt;
+    private View home;
+    private ConnectionProgress progress;
+    private AtomicBoolean connecting;
     private boolean busy;
     private String lastSnapshot;
     private JSONArray currentDevices = new JSONArray();
@@ -66,6 +70,7 @@ public final class AccountActivity extends Activity {
         var root = new FrameLayout(this);
         root.addView(appearance.backdrop(), new FrameLayout.LayoutParams(-1, -1));
         var scroll = new ScrollView(this);
+        home = scroll;
         scroll.setFillViewport(true);
         scroll.setOnApplyWindowInsetsListener((view, insets) -> {
             var space = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
@@ -99,6 +104,8 @@ public final class AccountActivity extends Activity {
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         content.addView(status, new LinearLayout.LayoutParams(width, -2));
         root.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
+        progress = new ConnectionProgress(this, appearance, this::cancelConnection);
+        root.addView(progress, new FrameLayout.LayoutParams(-1, -1));
         setContentView(root);
         appearance.lightBars(getWindow());
         vault = new AccountVault(this);
@@ -372,7 +379,7 @@ public final class AccountActivity extends Activity {
             if (choice.grant() != null) connectDevice(current, id, choice.grant(), choice.host(), name);
             else if (choice.password()) showPasswordPrompt(current, id, name, choice.host(), false);
             else showApprovalPrompt(current, id, name, choice.host());
-        }, !current.direct());
+        }, !current.direct(), "正在查找设备…", new AtomicBoolean());
     }
 
     private record ConnectionChoice(boolean password, String host, byte[] grant) { }
@@ -404,7 +411,7 @@ public final class AccountActivity extends Activity {
         panel.addView(input, new LinearLayout.LayoutParams(-1, appearance.dp(52)));
         var builder = new AlertDialog.Builder(this).setTitle(name).setView(panel)
                 .setNegativeButton("取消", null).setNeutralButton("申请连接", null).setPositiveButton("连接", null);
-        if (expired) builder.setMessage("已保存的授权失效，请重新输入固定密码。");
+        builder.setMessage(expired ? "已保存的授权失效，请重新输入固定密码。" : "使用固定密码连接后，下次可直接连接。");
         var prompt = builder.create();
         passwordPrompt = prompt;
         prompt.setOnDismissListener(ignored -> {
@@ -469,11 +476,11 @@ public final class AccountActivity extends Activity {
     }
 
     private void connectDevice(AccountClient current, String id, byte[] password, String expectedHost, String savedDeviceName) {
-        status.setText("正在请求 Windows…");
         var preferences = getSharedPreferences("bound-windows-v1", MODE_PRIVATE);
+        var cancelled = new AtomicBoolean();
         work(() -> {
             try {
-                return current.connectDevice(id, preferences, password, expectedHost);
+                return current.connectDevice(id, preferences, password, expectedHost, cancelled::get);
             } catch (AccountClient.PasswordRejected rejected) {
                 if (savedDeviceName == null) throw rejected;
                 vault.forgetRememberedAccess(expectedHost);
@@ -489,7 +496,7 @@ public final class AccountActivity extends Activity {
                         .putExtra(DirectorySessionActivity.INVITATION, invitation)
                         .putExtra(DirectorySessionActivity.DEVICE_CODE, current.direct() ? id : ""));
             }
-        }, !current.direct());
+        }, !current.direct(), password == null ? "等待 Windows 确认…" : "正在请求 Windows…", cancelled);
     }
 
     private void confirmRemoval(String id, String name) {
@@ -567,20 +574,32 @@ public final class AccountActivity extends Activity {
     }
 
     private <T> void work(Callable<T> request, Consumer<T> finished, boolean authenticated) {
+        work(request, finished, authenticated, "", null);
+    }
+
+    private <T> void work(Callable<T> request, Consumer<T> finished, boolean authenticated,
+                          String waiting, AtomicBoolean cancel) {
         if (busy) return;
         busy = true;
+        if (cancel != null) {
+            connecting = cancel;
+            home.setVisibility(View.GONE);
+            progress.show(waiting);
+        }
         worker.execute(() -> {
             try {
                 T value = request.call();
                 runOnUiThread(() -> {
-                    if (isDestroyed() || isFinishing()) return;
+                    if (isDestroyed() || isFinishing() || (cancel != null && cancel.get())) return;
+                    if (cancel != null) restoreHome();
                     busy = false;
                     status.setText("");
                     finished.accept(value);
                 });
             } catch (Exception failure) {
                 runOnUiThread(() -> {
-                    if (isDestroyed() || isFinishing()) return;
+                    if (isDestroyed() || isFinishing() || (cancel != null && cancel.get())) return;
+                    if (cancel != null) restoreHome();
                     busy = false;
                     if (authenticated && failure instanceof AccountClient.Failure rejected && rejected.status == 401) {
                         account = null;
@@ -593,6 +612,26 @@ public final class AccountActivity extends Activity {
                 });
             }
         });
+    }
+
+    private void restoreHome() {
+        connecting = null;
+        progress.setVisibility(View.GONE);
+        home.setVisibility(View.VISIBLE);
+    }
+
+    private void cancelConnection() {
+        if (connecting == null) return;
+        connecting.set(true);
+        restoreHome();
+        busy = false;
+        status.setText("连接已取消。");
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (connecting != null) cancelConnection();
+        else super.onBackPressed();
     }
 
     @Override
@@ -609,6 +648,7 @@ public final class AccountActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (connecting != null) connecting.set(true);
         worker.shutdownNow();
         super.onDestroy();
     }

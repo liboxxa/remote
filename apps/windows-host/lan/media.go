@@ -13,9 +13,12 @@ import (
 )
 
 const (
-	frameDuration = time.Second / 30
-	maxFrameBytes = 1024 * 1024
+	frameDuration          = time.Second / 30
+	maxFrameBytes          = 1024 * 1024
+	captureUnavailableExit = 42
 )
+
+var errCaptureUnavailable = errors.New("desktop capture temporarily unavailable")
 
 type mediaSource func(context.Context, func(media.Sample) error) error
 type videoEncoder func(videoModes, *videoQuality, func(string) bool) mediaSource
@@ -127,6 +130,11 @@ func processMedia(executable string, diagnostics io.Writer, commands bool, modes
 			} else {
 				process.Env = append(process.Env, "ROMATE_VIDEO_SETTINGS=0")
 			}
+			uhd := "0"
+			if modes&videoUltraHD != 0 {
+				uhd = "1"
+			}
+			process.Env = append(process.Env, "ROMATE_VIDEO_UHD="+uhd)
 			input, err = process.StdinPipe()
 			if err != nil {
 				return err
@@ -141,6 +149,10 @@ func processMedia(executable string, diagnostics io.Writer, commands bool, modes
 		waitErr := process.Wait()
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		var exited *exec.ExitError
+		if commands && errors.Is(readErr, io.EOF) && errors.As(waitErr, &exited) && exited.ExitCode() == captureUnavailableExit {
+			return errCaptureUnavailable
 		}
 		if errors.Is(readErr, io.EOF) && waitErr != nil {
 			return fmt.Errorf("encoder process exited: %w", waitErr)
@@ -174,7 +186,8 @@ func readVideoFrames(input io.Reader, offered videoModes, write func(media.Sampl
 			return fmt.Errorf("read media capabilities: %w", err)
 		}
 		modes = videoModes(binary.LittleEndian.Uint32(options[:]))
-		if modes & ^(videoFullHD|videoHighRefresh) != 0 {
+		if modes & ^(videoFullHD|videoHighRefresh|videoUltraHD) != 0 ||
+			(modes&videoUltraHD != 0 && (version != "RMA6" || modes&(videoFullHD|videoHighRefresh) != 0)) {
 			return errors.New("invalid encoder capability flags")
 		}
 		if version == "RMA6" {
@@ -191,6 +204,9 @@ func readVideoFrames(input io.Reader, offered videoModes, write func(media.Sampl
 	}
 	if modes&(videoFullHD|videoHighRefresh) != 0 {
 		maxWidth, maxHeight = 1920, 1080
+	}
+	if modes&videoUltraHD != 0 {
+		maxWidth, maxHeight = 3840, 2160
 	}
 	if width < 2 || width > maxWidth ||
 		width%2 != 0 || height < 2 || height > maxHeight || height%2 != 0 {

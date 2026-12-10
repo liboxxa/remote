@@ -54,6 +54,10 @@ window.setReceiverMouseMode = function (id, enabled) {
     if (session?.id === id && typeof enabled === 'boolean') session.input.useMouse(enabled);
 };
 
+window.receiverInputTool = function (id, tool) {
+    return session?.id === id && session.input.useTool(tool);
+};
+
 window.setReceiverFullscreen = function (id, enabled) {
     if (session?.id === id && typeof enabled === 'boolean') document.body.classList.toggle('fullscreen', enabled);
 };
@@ -86,10 +90,10 @@ window.selectReceiverDisplay = function (id, name) {
 };
 
 function handleDisplayMessage(receiver, data) {
-    if (data === 'display/wait') {
+    if (data === 'display/wait' || data === 'display/recover') {
         receiver.displayWaiting = true;
         receiver.input.display(false);
-        RomateLink.switchingDisplay(receiver.id);
+        RomateLink.switchingDisplay(receiver.id, data === 'display/recover');
         return;
     }
     if (data.startsWith('display/list/')) {
@@ -411,9 +415,9 @@ function sameSessionRestart(before, after) {
             next.every(value => value && !previous.includes(value)));
 }
 
-function describeReceiver(sdp, highRefresh, fullHD) {
-    if (!highRefresh && !fullHD) return sdp;
-    const receiveLevel = highRefresh ? 'e033' : 'e02a';
+function describeReceiver(sdp, highRefresh, fullHD, ultraHD) {
+    if (!highRefresh && !fullHD && !ultraHD) return sdp;
+    const receiveLevel = highRefresh || ultraHD ? 'e033' : 'e02a';
     return sdp.replace(/^a=fmtp:\d+ [^\r\n]+/gm, line => {
         const parameters = line.slice(line.indexOf(' ') + 1).toLowerCase().split(';').map(value => value.trim());
         return parameters.includes('profile-level-id=42e01f') &&
@@ -422,7 +426,8 @@ function describeReceiver(sdp, highRefresh, fullHD) {
     });
 }
 
-window.connectReceiver = async function (id, iceServers = [], signalRestart = false, highRefresh = false, fullHD = false) {
+window.connectReceiver = async function (id, iceServers = [], signalRestart = false, highRefresh = false,
+                                         fullHD = false, ultraHD = false) {
     window.stopReceiver();
     try {
         const peer = new RTCPeerConnection({ iceServers });
@@ -442,7 +447,7 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
             audioOnDemand: false, audioSequence: 0, sentAudioSequence: 0,
             qualityMode: '', qualityTiers: '', qualitySample: null, pendingQuality: null, videoSettings: null, videoSample: null,
             displays: [], displayActive: '', displayWaiting: false,
-            highRefresh, fullHD
+            highRefresh, fullHD, ultraHD
         };
         receiver.files = new ReceiverFiles(id, peer, () => session === receiver && !receiver.recovering &&
             peer.connectionState === 'connected');
@@ -474,10 +479,10 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
             } else if (data.startsWith('display/')) {
                 handleDisplayMessage(receiver, data);
             } else if (/^quality\/settings\/[a01234]\/[a01234]\/[01234]\/[01234]\/3?4?$/.test(data)) {
-                const [, , rate, fps, appliedRate, appliedFps, tiers] = data.split('/');
+                const [, , rate, fps, appliedRate, appliedFps, advertised] = data.split('/');
+                const tiers = advertised.replace('3', highRefresh ? '3' : '').replace('4', fullHD ? '4' : '');
                 const options = 'a012' + tiers;
-                if ((tiers.includes('3') && !receiver.highRefresh) || (tiers.includes('4') && !receiver.fullHD) ||
-                    ![rate, fps, appliedRate, appliedFps].every(option => options.includes(option))) return;
+                if (![rate, fps, appliedRate, appliedFps].every(option => options.includes(option))) return;
                 if (receiver.videoSettings?.rate !== rate || receiver.videoSettings?.fps !== fps) receiver.qualitySample = null;
                 receiver.videoSettings = { rate, fps };
                 receiver.qualityTiers = tiers;
@@ -486,9 +491,9 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
                     !options.includes(pending.rate) || !options.includes(pending.fps))) receiver.pendingQuality = null;
                 RomateLink.updateVideoSettings(id, rate, fps, Number(appliedRate), Number(appliedFps), tiers);
             } else if (/^quality\/[a01234]\/[01234](?:\/(?:3|4|34))?$/.test(data)) {
-                const [, mode, applied, tiers = ''] = data.split('/');
-                if ((tiers.includes('3') && !receiver.highRefresh) || (tiers.includes('4') && !receiver.fullHD) ||
-                    !('a012' + tiers).includes(mode) || !('012' + tiers).includes(applied)) return;
+                const [, mode, applied, advertised = ''] = data.split('/');
+                const tiers = advertised.replace('3', highRefresh ? '3' : '').replace('4', fullHD ? '4' : '');
+                if (!('a012' + tiers).includes(mode) || !('012' + tiers).includes(applied)) return;
                 if (receiver.qualityMode !== mode) receiver.qualitySample = null;
                 receiver.qualityMode = mode;
                 receiver.qualityTiers = tiers;
@@ -537,7 +542,7 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
             if (peer.connectionState === 'connected') {
                 if (!receiver.recovering) RomateLink.report(id, 'connected');
                 receiver.files.ready();
-                if (!receiver.metrics) receiver.metrics = setInterval(() => reportStats(receiver), 1000);
+                if (!receiver.metrics) receiver.metrics = setInterval(() => reportStats(receiver), 1350);
             } else if (peer.connectionState === 'disconnected' && receiver.supported) {
                 holdReceiver(receiver);
             } else if (peer.connectionState === 'failed' && receiver.canRestart && receiver.metrics) {
@@ -549,8 +554,10 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
         await peer.setLocalDescription(await peer.createOffer());
         const offer = await localOffer(peer, iceServers.length ? 15000 : 8000);
         if (session?.id === id) {
-            const description = describeReceiver(offer.sdp, highRefresh, fullHD)
-                .replace(/^m=/m, 'a=x-romate-audio-control:1\r\na=x-romate-video-settings:1\r\n' +
+            const description = describeReceiver(offer.sdp, highRefresh, fullHD, ultraHD)
+                .replace(/^m=/m, 'a=x-romate-audio-control:1\r\na=x-romate-video-settings:1\r\na=x-romate-saved-access:1\r\n' +
+                    (ultraHD ? 'a=x-romate-uhd:1\r\n' : '') +
+                    (highRefresh ? 'a=x-romate-high-refresh:1\r\n' : '') +
                     (fullHD ? 'a=x-romate-quality:4\r\n' : '') + 'm=');
             RomateLink.sendOffer(id, description);
         }
@@ -595,7 +602,7 @@ window.createReceiverRestart = async function (id, round, iceServers) {
         await peer.setLocalDescription(offer);
         const complete = await localOffer(peer, iceServers.length ? 10000 : 7000);
         if (session === receiver) RomateLink.sendRestart(id, round,
-            describeReceiver(complete.sdp, receiver.highRefresh, receiver.fullHD));
+            describeReceiver(complete.sdp, receiver.highRefresh, receiver.fullHD, receiver.ultraHD));
     } catch (error) {
         if (session === receiver) RomateLink.report(id, error.message);
     }

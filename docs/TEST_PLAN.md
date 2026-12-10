@@ -101,9 +101,13 @@ python scripts/Test-SavedDeviceEmulator.py --signal https://192.168.1.30:4852 --
 
 用同一版本的两端运行 `Test-LanEmulator.py --desktop --full-hd60 --session-ui`，在 60 FPS 下调节画质，核对刷帧设置不变，再切至 30 FPS 并核对原画质保留。通过本机授权后切换输入模式和全屏，横竖屏切换后检查同一连接继续解码。
 
+`--session-ui` 同时检查独立加载页、首帧后自动全屏、右侧设置面板、左上角状态信息开关和侧栏打开虚拟键盘。固定密码续用测试应使用新版 Windows 与新版 APK，该组合在完成签名应答校验后就保存授权。
+
 追加 `Test-NvencStream.py --full-hd60` 检查 1080p60 的码流和帧节拍。运行 Go 用例 `TestNVENCFullHDWebRTC` 检查 WebRTC 环回，再用 `Test-LanEmulator.py --full-hd60` 观察真实桌面的 Android 解码帧率和切回清晰档后的变化。
 
 ### 会话内显示器切换
+
+运行 Go 用例 `TestCaptureReopensOnlyWithinOriginalGeometry`，复现一次暂时性的捕获失败，检查重开原显示器及拒绝已改变坐标的显示器。真实显示模式变化中断后，观察状态提示和恢复时的输入同步。
 
 Windows 用 `romate-nvenc-probe.exe --list-displays` 核对 NVIDIA 输出的名称、物理位置和宽高。至少连接一块副屏，分别放在主屏右边和左边。通过 `Test-LanEmulator.py --listen <Windows私有地址:端口> --desktop --displays` 检查 Android 当前屏幕随选择更新、同一会话持续解码并切回主屏。用 Windows 专用测试窗口复验副屏的点击、按住鼠标时切屏及断开后释放。追加竖屏和不同 DPI 布局以检查画面与指针匹配。
 
