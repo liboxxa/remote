@@ -19,7 +19,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build out/windows --config Release
       - name: Encode and decode test fixture
-        run: ./scripts/Test-WindowsProbe.ps1
+        run: |
+          ./scripts/Test-WindowsProbe.ps1
+          python scripts/Test-NvencStream.py --software
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Check WebRTC probe syntax
         run: |
           node --check benchmarks/webrtc/serve.mjs

@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "desktop_scaler.h"
+#include "software_h264.h"
 
 using Microsoft::WRL::ComPtr;
 
@@ -106,6 +107,11 @@ constexpr FrameSize fullHDSize{1920, 1080};
 constexpr FrameSize quadHDSize{2560, 1440};
 constexpr FrameSize ultraHDSize{3840, 2160};
 using Clock = std::chrono::steady_clock;
+
+bool enabled(const wchar_t* name) {
+    wchar_t preference[2]{};
+    return GetEnvironmentVariableW(name, preference, 2) == 1 && preference[0] == L'1';
+}
 
 struct StreamQuality {
     unsigned rate = defaultQuality;
@@ -197,13 +203,13 @@ void beginStream(FrameSize size, bool adaptive, unsigned modes, bool idlePacing,
     }
 }
 
-void writeAccessUnit(const NV_ENC_LOCK_BITSTREAM& packet, std::optional<unsigned> quality,
+void writeAccessUnit(const void* data, std::uint32_t bytes, std::optional<unsigned> quality,
                      std::optional<std::uint32_t> idleGapMicros, std::optional<unsigned> appliedRate,
                      std::optional<unsigned> resolution, FrameSize size) {
-    if (packet.bitstreamSizeInBytes > 1024 * 1024) {
+    if (!bytes || bytes > 1024 * 1024) {
         throw std::runtime_error("Encoded frame exceeds stream limit");
     }
-    writeWord(packet.bitstreamSizeInBytes);
+    writeWord(bytes);
     if (quality) {
         writeWord(*quality);
     }
@@ -218,7 +224,7 @@ void writeAccessUnit(const NV_ENC_LOCK_BITSTREAM& packet, std::optional<unsigned
         writeWord(size.width);
         writeWord(size.height);
     }
-    std::cout.write(static_cast<const char*>(packet.bitstreamBufferPtr), packet.bitstreamSizeInBytes);
+    std::cout.write(static_cast<const char*>(data), bytes);
     std::cout.flush();
     if (!std::cout) {
         throw std::runtime_error("Media stream closed");
@@ -231,6 +237,7 @@ struct CaptureDisplay {
     DXGI_OUTPUT_DESC description;
     std::string name;
     bool primary;
+    bool nvidia;
 };
 
 std::vector<CaptureDisplay> captureDisplays() {
@@ -247,7 +254,7 @@ std::vector<CaptureDisplay> captureDisplays() {
         checkWin(status, "EnumAdapters1");
         DXGI_ADAPTER_DESC1 info{};
         checkWin(adapter->GetDesc1(&info), "GetDesc1");
-        if (info.VendorId != 0x10de || (info.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0) {
+        if ((info.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0) {
             continue;
         }
         for (UINT number = 0; ; ++number) {
@@ -270,7 +277,8 @@ std::vector<CaptureDisplay> captureDisplays() {
                 for (const auto digit : name.substr(prefix.size())) {
                     localName.push_back(static_cast<char>(digit));
                 }
-                displays.push_back({adapter, output, description, localName, description.Monitor == primary});
+                displays.push_back({adapter, output, description, localName, description.Monitor == primary,
+                                    info.VendorId == 0x10de});
             }
         }
     }
@@ -287,7 +295,7 @@ CaptureDisplay selectDisplay(std::string_view name) {
         return display.name == name;
     });
     if (match == displays.end()) {
-        throw std::runtime_error("The requested display is unavailable on an NVIDIA adapter");
+        throw std::runtime_error("The requested display is unavailable");
     }
     return *match;
 }
@@ -578,35 +586,36 @@ PacketResult encode(NvSession& session, unsigned frame, FrameSize size, unsigned
         throw std::runtime_error("NVENC returned an empty packet or unexpected timestamp");
     }
     if (streaming) {
-        writeAccessUnit(bitstream, quality, idleGapMicros, appliedRate, resolution, size);
+        writeAccessUnit(bitstream.bitstreamBufferPtr, bitstream.bitstreamSizeInBytes,
+                        quality, idleGapMicros, appliedRate, resolution, size);
     }
     return {bitstream.bitstreamSizeInBytes, bitstream.pictureType == NV_ENC_PIC_TYPE_IDR};
 }
 
-void runProbe(Mode mode, std::string_view displayName) {
+void runProbe(Mode mode, std::string_view displayName, bool software, bool& wroteHeader) {
     const bool desktop = mode == Mode::desktopProbe || mode == Mode::desktopStream;
     const bool idlePattern = mode == Mode::idlePatternStream;
     const bool streaming = mode == Mode::patternStream || mode == Mode::desktopStream || idlePattern;
     const auto commands = streaming ? qualityPipe() : nullptr;
+    const auto display = desktop ? std::optional{selectDisplay(displayName)} : std::nullopt;
+    if (!software && display && !display->nvidia) {
+        throw std::runtime_error("The requested display is not on an NVIDIA adapter");
+    }
     const auto library = std::unique_ptr<std::remove_pointer_t<HMODULE>, decltype(&FreeLibrary)>(
-        LoadLibraryExW(L"nvEncodeAPI64.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32), &FreeLibrary);
-    if (!library) {
+        software ? nullptr : LoadLibraryExW(L"nvEncodeAPI64.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32), &FreeLibrary);
+    if (!software && !library) {
         throw std::runtime_error("NVENC driver DLL unavailable in System32");
     }
-    const auto display = desktop ? std::optional{selectDisplay(displayName)} : std::nullopt;
-    auto adapter = display ? display->adapter : findNvidiaAdapter();
+    auto adapter = display ? display->adapter : software ? nullptr : findNvidiaAdapter();
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
-    checkWin(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+    checkWin(D3D11CreateDevice(adapter.Get(), adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_WARP, nullptr,
                               D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
                               &device, nullptr, &context), "create D3D11 device");
 
     ComPtr<IDXGIOutputDuplication> duplication;
     DWORD desktopRefresh = 0;
-    const auto requestedMode = [commands](const wchar_t* name) {
-        wchar_t preference[2]{};
-        return commands && GetEnvironmentVariableW(name, preference, 2) == 1 && preference[0] == L'1';
-    };
+    const auto requestedMode = [commands](const wchar_t* name) { return commands && enabled(name); };
     const bool highRefreshRequested = requestedMode(L"ROMATE_VIDEO_HFR");
     const bool fullHDRequested = requestedMode(L"ROMATE_VIDEO_FHD");
     const bool idlePacing = (desktop || idlePattern) && requestedMode(L"ROMATE_VIDEO_IDLE");
@@ -618,7 +627,7 @@ void runProbe(Mode mode, std::string_view displayName) {
     ComPtr<ID3D11Texture2D> desktopCopy;
     std::array<EncodeSurface, 3> surfaces;
     NvSession session;
-    openSession(session, library.get(), device.Get());
+    if (!software) openSession(session, library.get(), device.Get());
     FrameSize desktopSize = ultraHDRequested ? ultraHDSize : quadHDRequested ? quadHDSize :
         highRefreshRequested || fullHDRequested ? fullHDSize :
         resizeRequested ? FrameSize{1280, 720} : FrameSize{320, 180};
@@ -637,9 +646,9 @@ void runProbe(Mode mode, std::string_view displayName) {
 
     unsigned modes = 0;
     const bool supports60Hz = !desktop || desktopRefresh >= 59;
-    const bool supports120 = highRefreshRequested && (!desktop || desktopRefresh >= 119) &&
+    const bool supports120 = !software && highRefreshRequested && (!desktop || desktopRefresh >= 119) &&
         supportsFormat(session, fullHDSize, qualities[highRefreshQuality].fps, NV_ENC_LEVEL_H264_51);
-    if (ultraHDRequested && desktopSize.width >= ultraHDSize.width && desktopSize.height >= ultraHDSize.height &&
+    if (!software && ultraHDRequested && desktopSize.width >= ultraHDSize.width && desktopSize.height >= ultraHDSize.height &&
         supportsFormat(session, ultraHDSize, 30, NV_ENC_LEVEL_H264_51)) {
         modes = ultraHDMode;
         // GeForce 4070 Laptop 实测可持续编码 4K60，但宏块吞吐量查询仍返回 Level 5.1 的上限。
@@ -647,14 +656,14 @@ void runProbe(Mode mode, std::string_view displayName) {
         if (ultraHD60Requested && supports60Hz && encoderCap(session, NV_ENC_CAPS_LEVEL_MAX) >= NV_ENC_LEVEL_H264_52) {
             modes |= ultraHD60Mode;
         }
-    } else if (!supports120 && quadHDRequested && supports60Hz && desktopSize.width >= quadHDSize.width &&
+    } else if (!software && !supports120 && quadHDRequested && supports60Hz && desktopSize.width >= quadHDSize.width &&
         desktopSize.height >= quadHDSize.height && supportsFormat(session, quadHDSize, 60, NV_ENC_LEVEL_H264_51)) {
         modes = quadHDMode;
     } else {
         if (supports120) {
             modes |= highRefreshMode;
         }
-        if (fullHDRequested && supports60Hz &&
+        if (!software && fullHDRequested && supports60Hz &&
             supportsFormat(session, fullHDSize, qualities[fullHDQuality].fps, NV_ENC_LEVEL_H264_42)) {
             modes |= fullHDMode;
         }
@@ -663,7 +672,7 @@ void runProbe(Mode mode, std::string_view displayName) {
         modes ? fullHDSize : FrameSize{1280, 720};
     const FrameSize size = streaming ? fitStream(desktopSize, limit) : desktopSize;
     const auto smallest = scaledStream(size, 0);
-    const bool resize = resizeRequested && encoderCap(session, NV_ENC_CAPS_SUPPORT_DYN_RES_CHANGE) != 0 &&
+    const bool resize = !software && resizeRequested && encoderCap(session, NV_ENC_CAPS_SUPPORT_DYN_RES_CHANGE) != 0 &&
         smallest.width >= static_cast<UINT>(std::max(2, encoderCap(session, NV_ENC_CAPS_WIDTH_MIN))) &&
         smallest.height >= static_cast<UINT>(std::max(2, encoderCap(session, NV_ENC_CAPS_HEIGHT_MIN)));
     D3D11_TEXTURE2D_DESC desc{};
@@ -681,8 +690,14 @@ void runProbe(Mode mode, std::string_view displayName) {
         desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         checkWin(device->CreateTexture2D(&desc, nullptr, &desktopCopy), "create full-size GPU texture");
     }
-    initializeEncoder(session, size, streaming, modes, resize);
-    createBitstream(session);
+    std::optional<SoftwareH264> fallback;
+    if (software) {
+        const auto quality = qualities[defaultQuality];
+        fallback.emplace(device.Get(), size.width, size.height, quality.bitrate, quality.fps);
+    } else {
+        initializeEncoder(session, size, streaming, modes, resize);
+        createBitstream(session);
+    }
     for (unsigned tier = resize ? 0 : 2; tier <= 2; ++tier) {
         auto& target = surfaces[tier];
         target.size = scaledStream(size, tier);
@@ -695,7 +710,7 @@ void runProbe(Mode mode, std::string_view displayName) {
         } else if (!desktop) {
             checkWin(device->CreateRenderTargetView(target.texture.Get(), nullptr, &target.view), "create pattern target");
         }
-        session.resources[tier] = registerTexture(session, target.texture.Get(), target.size);
+        if (!software) session.resources[tier] = registerTexture(session, target.texture.Get(), target.size);
     }
     if (desktop && !desktopCopy) desktopCopy = surfaces[2].texture;
 
@@ -705,6 +720,8 @@ void runProbe(Mode mode, std::string_view displayName) {
     const auto start = Clock::now();
     const auto deadline = start + std::chrono::seconds(5);
     if (streaming) {
+        if (software) std::cerr << "Video encoder: Windows Media Foundation (software)\n";
+        wroteHeader = true;
         beginStream(size, commands != nullptr, modes, idlePacing, independent, resize);
     }
     const auto timer = std::unique_ptr<std::remove_pointer_t<HANDLE>, decltype(&CloseHandle)>(
@@ -730,7 +747,8 @@ void runProbe(Mode mode, std::string_view displayName) {
             if (requested != attempted) {
                 attempted = requested;
                 const Quality quality = streamQuality(modes, requested.rate, requested.fps);
-                if (requested != applied && reconfigure(session, quality, surfaces[requested.resolution].size)) {
+                if (requested != applied && (software ? fallback->changeRate(quality.bitrate, quality.fps) :
+                    reconfigure(session, quality, surfaces[requested.resolution].size))) {
                     resized = requested.resolution != applied.resolution;
                     applied = requested;
                     forceIdr = true;
@@ -784,11 +802,20 @@ void runProbe(Mode mode, std::string_view displayName) {
         skipped = false;
         lastEncoded = now;
         lastInterval = frameInterval;
-        context->Flush();
-        const auto packet = encode(session, frames, surface.size, applied.resolution, streaming,
-                                   commands ? std::optional{applied.fps} : std::nullopt, forceIdr, idleGapMicros,
-                                   independent ? std::optional{applied.rate} : std::nullopt,
-                                   resize ? std::optional{applied.resolution} : std::nullopt);
+        const auto fpsTier = commands ? std::optional{applied.fps} : std::nullopt;
+        const auto rateTier = independent ? std::optional{applied.rate} : std::nullopt;
+        PacketResult packet;
+        if (software) {
+            const auto frame = fallback->encode(context.Get(), surface.texture.Get(), forceIdr);
+            const auto length = static_cast<std::uint32_t>(frame.bytes.size());
+            writeAccessUnit(frame.bytes.data(), length, fpsTier, idleGapMicros, rateTier, std::nullopt, surface.size);
+            packet = {length, frame.idr};
+        } else {
+            context->Flush();
+            packet = encode(session, frames, surface.size, applied.resolution, streaming,
+                            fpsTier, forceIdr, idleGapMicros, rateTier,
+                            resize ? std::optional{applied.resolution} : std::nullopt);
+        }
         if (packet.idr) {
             nextIdr = Clock::now() + std::chrono::seconds(2);
         }
@@ -843,8 +870,22 @@ int main(int argc, char* argv[]) {
         return 2;
     }
     try {
-        if (list) listDisplays();
-        else runProbe(mode, display);
+        if (list) {
+            listDisplays();
+        } else {
+            bool wroteHeader = false;
+            const bool software = (mode == Mode::desktopStream || mode == Mode::patternStream ||
+                mode == Mode::idlePatternStream) && enabled(L"ROMATE_VIDEO_SOFTWARE");
+            try {
+                runProbe(mode, display, software, wroteHeader);
+            } catch (const CaptureUnavailable&) {
+                throw;
+            } catch (const std::exception& error) {
+                if (mode != Mode::desktopStream || software || wroteHeader) throw;
+                std::cerr << "NVENC unavailable, trying software H.264: " << error.what() << '\n';
+                runProbe(mode, display, true, wroteHeader);
+            }
+        }
     } catch (const CaptureUnavailable& error) {
         std::cerr << error.what() << '\n';
         return captureUnavailableExit;

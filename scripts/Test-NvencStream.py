@@ -51,6 +51,51 @@ def verify(encoder):
             child.terminate()
 
 
+def verify_software(encoder):
+    environment = {**os.environ, "ROMATE_VIDEO_SOFTWARE": "1", "ROMATE_VIDEO_FHD": "1",
+                   "ROMATE_VIDEO_SETTINGS": "1", "ROMATE_VIDEO_RESOLUTION": "1"}
+    with subprocess.Popen([str(encoder), "--stream-test-pattern"], env=environment,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+        watchdog = threading.Timer(15, child.terminate)
+        watchdog.start()
+        try:
+            if child.stdout.read(16) != struct.pack("<4sIII", b"RMA6", 1280, 720, 0):
+                raise RuntimeError("The software encoder did not advertise its 720p limit")
+
+            def read_frame():
+                header = child.stdout.read(16)
+                if len(header) != 16:
+                    raise RuntimeError("The software encoder stopped before the frame header")
+                length, fps, gap, rate = struct.unpack("<4I", header)
+                if not 0 < length <= 1024 * 1024 or gap:
+                    raise RuntimeError("Invalid software H.264 frame")
+                data = child.stdout.read(length)
+                if len(data) != length:
+                    raise RuntimeError("Truncated software H.264 access unit")
+                return fps, rate, data
+
+            def keyframe(data):
+                nals = {match[1][0] & 31 for match in re.finditer(rb"\x00\x00(?:\x00)?\x01(.)", data, re.S)}
+                return {5, 7, 8} <= nals and baseline_h264_size(data, level=31) == (1280, 720)
+
+            fps, rate, data = read_frame()
+            if (fps, rate) != (2, 2) or not keyframe(data):
+                raise RuntimeError("The initial software frame did not contain the expected H.264 picture and parameter sets")
+            for _ in range(4):
+                read_frame()
+            child.stdin.write(b"AFi")
+            child.stdin.flush()
+            for _ in range(8):
+                fps, rate, data = read_frame()
+                if (fps, rate) == (0, 0) and keyframe(data):
+                    print("Software H.264 delivered 720p with SPS/PPS and changed to 15 FPS and 1 Mbps on the same stream.")
+                    return
+            raise RuntimeError("Software H.264 did not acknowledge the requested quality with an IDR")
+        finally:
+            watchdog.cancel()
+            child.terminate()
+
+
 def verify_full_resolution(encoder, high_refresh, independent=False):
     fps = 120 if high_refresh else 60
     selected = 3 if high_refresh else 4
@@ -365,9 +410,13 @@ if __name__ == "__main__":
     parser.add_argument("--resolution", action="store_true", help="verify live H.264 resolution changes and keyframes")
     parser.add_argument("--qhd60", action="store_true", help="verify native 1440p encoding at 60 FPS")
     parser.add_argument("--uhd60", action="store_true", help="verify native 4K encoding at 60 FPS")
+    parser.add_argument("--software", action="store_true", help="verify the Windows Media Foundation software path")
     args = parser.parse_args()
     encoder = args.encoder.resolve(strict=True)
-    verify(encoder)
+    if args.software:
+        verify_software(encoder)
+    else:
+        verify(encoder)
     if args.full_hd60:
         verify_full_resolution(encoder, high_refresh=False)
     if args.high_refresh:

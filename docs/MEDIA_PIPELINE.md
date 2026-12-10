@@ -1,6 +1,6 @@
 # 媒体链路
 
-正式实时路径从 DXGI 获取 D3D11 桌面纹理，使用 NVENC 编码 H.264 后通过 WebRTC 发送。Android WebView 使用系统解码组件。通过时间戳和队列长度定位各阶段延迟。后续评估脏区、GPU 零拷贝、HEVC 和 AV1。
+实时路径从 DXGI 获取 D3D11 桌面纹理，优先使用 NVENC 编码 H.264，经 WebRTC 发送。选中显示器位于其他 GPU 或 NVENC 初始化失败时，Windows 自动尝试系统 H.264 软件编码。Android WebView 使用系统解码组件。通过时间戳和队列长度定位各阶段延迟。后续评估脏区、GPU 零拷贝、HEVC 和 AV1。
 
 锁屏、显示模式变化、设备丢失、旋转及 DPI 均进入真实设备测试。 [DXGI](https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/desktop-dup-api) · [MediaCodec](https://developer.android.com/reference/android/media/MediaCodec)
 
@@ -10,6 +10,8 @@ Windows 探针已验证 DXGI 桌面纹理通过 D3D11 GPU 内复制进入 NVENC 
 ## 局域网实时路径
 
 Windows 使用 DXGI 获得选中显示器的纹理。D3D11 在 GPU 上按原始比例缩放。普通会话上限为 1280×720，NVENC 使用 H.264 Constrained Baseline Level 3.1。全高清会话上限为 1920×1080，60 FPS 用 Level 4.2，支持 120 FPS 的会话用 Level 5.1。Windows 的 Pion 进程通过本地管道逐帧读取 Annex B，封装为加密 WebRTC 视频。Android WebView 报告实际尺寸、解码帧数和近一秒的解码帧率。
+
+软件编码仍用 D3D11 缩放，回读缩放后尺寸的纹理并转换为 NV12，再使用 Media Foundation 的同步 H.264 MFT。输出为 Constrained Baseline Level 3.1，最高 1280×720，提供 15、24 和 30 FPS，支持独立码率、按请求生成关键帧和静止降帧。每次启动桌面编码进程时选定编码器，管道写出流头后保持原编码器与协商参数。DXGI 暂时不可用仍按原捕获恢复路径处理。 [Microsoft H.264 编码器文档](https://learn.microsoft.com/en-us/windows/win32/medfound/h-264-video-encoder)
 
 Android 的画质菜单提供自动、流畅、均衡和清晰。三个手动档的编码目标分别为 1.0 Mbps / 15 FPS、2.2 Mbps / 24 FPS 和 4.0 Mbps / 30 FPS。切换时 NVENC 在同一编码会话重设目标，并生成 IDR。主机根据实际生效档更新 RTP 时间戳节拍并回报给 Android。 [NVENC 编程指南](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.0/nvenc-video-encoder-api-prog-guide/) · [画质协议](PROTOCOL.md#会话内画质)
 

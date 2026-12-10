@@ -11,6 +11,7 @@
 | P0 | Windows DXGI 桌面帧采集 | VERIFIED | Windows 11 交互桌面实际采集 |
 | P0 | Windows 软件 H.264 编解码 | VERIFIED | 实测 90 帧，校验尺寸、时间戳和错误路径 |
 | P0 | Windows GPU H.264 编码 | VERIFIED | NVIDIA NVENC 实测 D3D11 图案和 DXGI 桌面帧 |
+| P0 | Windows 实时 H.264 软件回退 | IMPLEMENTED | 模拟 NVENC 初始化失败后，实际 Windows 桌面经 WebRTC 到 API 35 模拟器解码 1152×720，完成调档和断开。Intel 与 AMD 实体设备待兼容性验收 |
 | P0 | Android 验证 APK | VERIFIED | 离线构建、签名、manifest 检查及模拟器安装与启动 |
 | P1 | Android 验证包覆盖更新 | VERIFIED | 并发构建签名一致，API 35 模拟器覆盖安装后保留账号及 Windows 绑定 |
 | P1 | Windows 当前用户 MSI | VERIFIED | 隔离安装、升级、拒绝降级、开始菜单、配置保留、已安装主机启动和卸载 |
@@ -42,7 +43,7 @@
 | P1 | 双向文件传输 | DEFERRED | 按用户要求后置产品验收，已有逐文件授权、进度和取消的实验实现 |
 | P1 | 会话内码率和帧率调节 | VERIFIED | Windows NVENC 与 API 35 模拟器实测三档切换及 22% 随机丢包下自动降档和回升 |
 | P1 | 会话内动态分辨率 | VERIFIED | Windows NVENC 与 API 35 模拟器实测 1080p、1440p、4K 切换，实际桌面在模拟丢包下自动降档和恢复，双端 Pion 验证输入释放及呈现回执 |
-| P1 | 会话内选择 NVIDIA 显示器 | IMPLEMENTED | 单块实体屏枚举与采集，以及 Windows + API 35 模拟器对同分辨率双测试屏的切换及切回通过。实体副屏和竖屏待验收 |
+| P1 | 会话内选择显示器 | IMPLEMENTED | 单块实体屏枚举与采集，以及 Windows + API 35 模拟器对同分辨率双测试屏的切换及切回通过。实体副屏、竖屏和跨 GPU 待验收 |
 | P1 | 接收端关键帧请求 | VERIFIED | 双端 Pion 实发 RTCP PLI，NVENC 管道实测按请求生成 IDR，模拟器通过短断恢复回归 |
 | P1 | 最高 1080p、120 FPS | IMPLEMENTED | NVIDIA 1080p 编码及 Windows 桌面 WebRTC 环回达标，60 Hz 模拟器通过常规档回归，120 Hz 安卓真机待验收 |
 | P1 | 4K 30 FPS 画面 | IMPLEMENTED | Windows NVENC 输出 3840×2160，Pion 双端收到 29.9 FPS，Android API 35 模拟器直连解码 3840×2160。实体 4K 桌面和 Android 真机解码待验收 |
