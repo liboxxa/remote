@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -8,6 +9,20 @@ import (
 	"strings"
 	"testing"
 )
+
+func TestDesktopSettingsReadUTF8WithOrWithoutPreamble(t *testing.T) {
+	for _, prefix := range []string{"", "\xef\xbb\xbf"} {
+		input := bufio.NewReader(strings.NewReader(prefix + `{"address":"127.0.0.1:8443","deviceDir":"设备"}` + "\r\nstop\r\n"))
+		options, err := readDesktopOptions(input)
+		if err != nil || options.Address != "127.0.0.1:8443" || options.DeviceDir != "设备" {
+			t.Fatalf("desktop settings with prefix %q: %+v (%v)", prefix, options, err)
+		}
+		command, err := input.ReadString('\n')
+		if command != "stop\r\n" || err != nil {
+			t.Fatalf("next command was not preserved: %q (%v)", command, err)
+		}
+	}
+}
 
 func TestDesktopSettingsRejectUnexpectedInput(t *testing.T) {
 	for _, input := range []string{"{} {}\n", "{\"password\":\"unrecognized\"}\n", strings.Repeat(" ", maxDesktopSettings) + "\n"} {

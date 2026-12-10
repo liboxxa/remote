@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -63,18 +64,9 @@ func runDesktop(ctx context.Context, input io.Reader, output io.Writer) error {
 }
 
 func startDesktopSession(ctx context.Context, input *bufio.Reader, report hostEvents) error {
-	line, err := input.ReadSlice('\n')
+	options, err := readDesktopOptions(input)
 	if err != nil {
-		return errors.New("invalid desktop session settings")
-	}
-	var options desktopOptions
-	decoder := json.NewDecoder(bytes.NewReader(line))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&options); err != nil {
-		return errors.New("invalid desktop session settings")
-	}
-	if err := decoder.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
-		return errors.New("invalid desktop session settings")
+		return err
 	}
 	if options.PairDevice && options.DeviceDir == "" || options.DeviceDir != "" && options.Signal == "" {
 		return errors.New("device binding requires an identity directory and signaling server")
@@ -97,4 +89,23 @@ func startDesktopSession(ctx context.Context, input *bufio.Reader, report hostEv
 	}
 	return run(ctx, options.Address, options.Signal, options.Certificate, filepath.Join(folder, "romate-nvenc-probe.exe"),
 		audio, false, options.Control, options.Directory, device, input, report)
+}
+
+func readDesktopOptions(input *bufio.Reader) (desktopOptions, error) {
+	line, err := input.ReadSlice('\n')
+	if err != nil {
+		return desktopOptions{}, fmt.Errorf("read desktop session settings: %w", err)
+	}
+	// .NET Framework can write a UTF-8 preamble when opening redirected stdin.
+	line = bytes.TrimPrefix(line, []byte("\xef\xbb\xbf"))
+	var options desktopOptions
+	decoder := json.NewDecoder(bytes.NewReader(line))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&options); err != nil {
+		return desktopOptions{}, fmt.Errorf("invalid desktop session settings: %w", err)
+	}
+	if err := decoder.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
+		return desktopOptions{}, errors.New("unexpected data after desktop session settings")
+	}
+	return options, nil
 }
