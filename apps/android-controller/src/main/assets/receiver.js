@@ -268,14 +268,33 @@ function localOffer(peer, deadlineMs) {
         return Promise.resolve(peer.localDescription);
     }
     return new Promise((resolve, reject) => {
+        const configuration = peer.getConfiguration();
+        const relayOnly = configuration.iceTransportPolicy === 'relay';
+        const urls = configuration.iceServers.flatMap(server => server.urls);
+        const wantsRelay = urls.some(url => /^turns?:/i.test(url));
+        const wantsReflexive = urls.some(url => /^stuns?:/i.test(url));
+        let settle;
         function cleanup() {
             clearTimeout(timer);
+            clearTimeout(settle);
             peer.removeEventListener('icegatheringstatechange', gathered);
+            peer.removeEventListener('icecandidate', gathered);
+        }
+        function useCandidates() {
+            cleanup();
+            resolve(peer.localDescription);
         }
         function gathered() {
             if (peer.iceGatheringState === 'complete') {
-                cleanup();
-                resolve(peer.localDescription);
+                useCandidates();
+                return;
+            }
+            const sdp = peer.localDescription?.sdp ?? '';
+            const direct = (wantsReflexive ? /^a=candidate:.* typ srflx\b/m : /^a=candidate:.* typ (host|srflx|prflx)\b/m).test(sdp);
+            const relay = /^a=candidate:.* typ relay\b/m.test(sdp);
+            // 给其他候选短暂的补充时间，已有直连与所需中继时即可开始协商。
+            if (settle === undefined && (relayOnly ? relay : direct && (!wantsRelay || relay))) {
+                settle = setTimeout(useCandidates, 350);
             }
         }
         const timer = setTimeout(() => {
@@ -283,6 +302,7 @@ function localOffer(peer, deadlineMs) {
             reject(new Error('网络候选地址收集超时'));
         }, deadlineMs);
         peer.addEventListener('icegatheringstatechange', gathered);
+        peer.addEventListener('icecandidate', gathered);
         gathered();
     });
 }

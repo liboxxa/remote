@@ -51,3 +51,35 @@ assert.deepEqual(tcp.iceServers[0].urls, ['turn:relay.example.com?transport=tcp'
     'failure on the first relay path should try TCP');
 assert.equal(tcp.iceServers[0].credential, 'fixture-credential');
 assert.equal(fallback.iceTransportPolicy, 'all', 'failure on TCP can try all paths again');
+
+async function verifyEarlyCandidates() {
+    const listeners = new Map();
+    const timers = new Map();
+    let id = 0;
+    context.setTimeout = (callback, delay) => { timers.set(++id, { callback, delay }); return id; };
+    context.clearTimeout = timer => timers.delete(timer);
+    const peer = {
+        iceGatheringState: 'gathering', localDescription: { sdp: 'a=candidate:1 1 udp 10 10.0.0.1 53000 typ host\r\n' },
+        getConfiguration: () => ({ iceTransportPolicy: 'all', iceServers: [{ urls: ['stun:fixture', 'turn:fixture'] }] }),
+        addEventListener: (name, callback) => listeners.set(name, callback),
+        removeEventListener: name => listeners.delete(name)
+    };
+    context.testPeer = peer;
+    const offer = vm.runInContext('localOffer(testPeer, 15000)', context);
+    assert.equal(timers.size, 1, 'do not send a LAN-only offer while WAN candidates are pending');
+    peer.localDescription.sdp += 'a=candidate:2 1 udp 10 192.0.2.7 53001 typ srflx\r\n';
+    listeners.get('icecandidate')();
+    assert.equal(timers.size, 1, 'a configured TURN fallback gets a chance to gather');
+    peer.localDescription.sdp += 'a=candidate:3 1 udp 10 192.0.2.8 53002 typ relay\r\n';
+    listeners.get('icecandidate')();
+    const settle = Array.from(timers.values()).find(timer => timer.delay < 15000);
+    assert.ok(settle, 'establish the connection once all required candidate types are available');
+    settle.callback();
+    assert.equal(await offer, peer.localDescription);
+    assert.equal(listeners.size, 0);
+}
+
+verifyEarlyCandidates().catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+});

@@ -10,6 +10,8 @@ ICE 评估局域网和可用的 IPv6 直连、STUN UDP 穿透和 TURN 中继。�
 
 短暂丢包可在同一个已批准的 WebRTC 连接内恢复。数据通道心跳负责探测会话可用性，屏幕恢复以 Android 解码到新帧为准。链路恢复限时 20 秒。跨网会话在 Android 默认网络地址发生变化或原路径持续不可用时，可通过加密信令执行 ICE Restart。确认失联后约 1.5 秒仍没有心跳时尝试换路。若提供 TURN，原直连路径持续失效后优先尝试中继，混合 UDP/TCP 中继失效后可单独尝试 TCP 或 TLS。中继收集正常结束但无候选时重新尝试所有候选。换路沿用原 PeerConnection 及授权。 [恢复协议](PROTOCOL.md#原会话恢复) · [WebRTC ICE Restart](https://www.w3.org/TR/webrtc/#dom-rtcpeerconnection-setconfiguration)
 
+Android 在直连及预置的 STUN 或 TURN 候选均可用后，保留 350 毫秒收集窗口，再提交本地 SDP。缺少任一所需类型时等待正常收集完成，仍受原场景的超时限制。强制中继恢复时只有中继候选可以提前完成。 [WebRTC 候选收集](https://www.w3.org/TR/webrtc/#rtcicegatheringstate)
+
 默认网络的地址列表刷新时，Android 先检查当前 WebRTC 链路和最近心跳。链路仍健康时继续使用当前候选对。心跳长时间无响应时，Windows 使用可靠会话通道补发探测。两个通道都不可用时暂停输入并继续执行恢复流程。
 
 Android 会话状态从选定的 ICE 候选对读取路径和 RTT。本地候选使用 TURN 时，通过 `relayProtocol` 显示 Android 到中继的 UDP、TCP 或 TLS。仅 Windows 候选使用中继时，Android 显示路径和 RTT。 [ICE 候选统计](https://developer.mozilla.org/en-US/docs/Web/API/RTCIceCandidateStats/relayProtocol)
