@@ -49,11 +49,13 @@ go build -trimpath -o out/windows/Release/romate-lan-host.exe ./apps/windows-hos
 ```powershell
 $apk = ./scripts/Build-AndroidProbe.ps1
 adb devices
-adb install $apk
+adb install -r $apk
 adb push <fixture.mp4> /sdcard/Download/romate-fixture.mp4
 ```
 
-`<fixture.mp4>` 替换为 Windows 测试脚本输出的路径。也可通过 USB 复制文件再使用系统选择器打开。打开 Romate 首屏的「本地解码测试」，选择该 MP4，观察亮条移动，并记录实际解码器名称和提交到 Surface 的帧数。验证片段预期为 90 帧。离线脚本每次构建使用独立调试签名，只用于测试。重新构建后再次安装时，如系统返回签名不一致，先通过系统设置卸载旧的测试应用。
+`<fixture.mp4>` 替换为 Windows 测试脚本输出的路径。也可通过 USB 复制文件再使用系统选择器打开。打开 Romate 首屏的「本地解码测试」，选择该 MP4，观察亮条移动，并记录实际解码器名称和提交到 Surface 的帧数。验证片段预期为 90 帧。
+
+离线构建在工作区的 `out/android/debug.keystore` 保存调试密钥。保留该文件，可用 `adb install -r` 覆盖安装同一工作区的后续验证包，并保留已保存设备和应用数据。此前使用一次性证书安装的验证包迁移时可能需要重新安装，卸载会清除本机应用数据。
 
 可用的 Gradle 构建需 Gradle 8.13 并能访问 Google Maven。命令为 `gradle -p apps/android-controller assembleDebug`。这个入口目前等待使用有可用依赖源的环境验证。
 

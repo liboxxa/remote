@@ -146,6 +146,7 @@ def main():
     parser.add_argument("--host", default="out/windows/Release/romate-lan-host.exe")
     parser.add_argument("--adb", default="adb")
     parser.add_argument("--serial", default="emulator-5586")
+    parser.add_argument("--upgrade-apk", type=Path, help="install a rebuilt APK after the first saved-device login")
     parser.add_argument("--relay-udp-port", type=int, help="during password connection block emulator UDP except the test TURN port")
     args = parser.parse_args()
     if args.relay_udp_port is not None and not 1 <= args.relay_udp_port <= 65535:
@@ -207,9 +208,13 @@ def main():
             android.fill("密码", account_password)
             android.button("登录")
             android.find(lambda node: node.get("text") == name + " · 在线", "online saved device")
+            if args.upgrade_apk:
+                android.run("install", "-r", str(args.upgrade_apk.resolve(strict=True)))
             android.restart_app()
             android.button("已保存设备")
             android.button(name + " · 在线")
+            if args.upgrade_apk:
+                print("The rebuilt APK kept the signed-in account and saved device.", flush=True)
             android.fill("设备连接密码", wrong)
             android.button("连接")
             android.find(lambda node: "Windows 拒绝了密码连接" in node.get("text", ""), "device password rejection")

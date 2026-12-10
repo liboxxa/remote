@@ -10,6 +10,7 @@
 | P0 | Windows 软件 H.264 编解码 | VERIFIED | 实测 90 帧，校验尺寸、时间戳和错误路径 |
 | P0 | Windows GPU H.264 编码 | VERIFIED | NVIDIA NVENC 实测 D3D11 图案和 DXGI 桌面帧 |
 | P0 | Android 验证 APK | VERIFIED | 离线构建、签名、manifest 检查及模拟器安装与启动 |
+| P1 | Android 验证包覆盖更新 | VERIFIED | 并发构建签名一致，API 35 模拟器覆盖安装后保留账号及 Windows 绑定 |
 | P0 | Android 模拟器本地 MediaCodec 解码 | VERIFIED | API 35 的 `c2.goldfish.h264.decoder` 向 Surface 提交 90 帧 |
 | P0 | Android 真机 H.264 硬件解码 | DEFERRED | 当前按用户要求先用模拟器，设备可用后补测 |
 | P0 | 已保存设备输入密码并自动连接 | VERIFIED | Windows 与 Android API 35 隔离模拟器通过新入口验证直连、TURN UDP、错误密码拒绝和关闭密码授权 |

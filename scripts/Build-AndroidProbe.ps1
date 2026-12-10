@@ -32,7 +32,7 @@ $manifest.Save($manifestPath)
 $unsigned = Join-Path $output.FullName 'unsigned.apk'
 $aligned = Join-Path $output.FullName 'aligned.apk'
 $apk = Join-Path $output.FullName 'romate-probe-debug.apk'
-$keystore = Join-Path $output.FullName 'debug.keystore'
+$keystore = Join-Path $output.Parent.FullName 'debug.keystore'
 
 Invoke-BuildTool (Join-Path $tools 'aapt2.exe') @(
     'link', '-I', $platform, '--manifest', $manifestPath,
@@ -61,14 +61,29 @@ try {
 }
 
 Invoke-BuildTool (Join-Path $tools 'zipalign.exe') @('-f', '4', $unsigned, $aligned)
-# 本地验证 APK 使用一次性调试密钥，口令为公开的开发默认值。
-Invoke-BuildTool (Join-Path $JavaHome 'bin/keytool.exe') @(
-    '-genkeypair', '-keystore', $keystore, '-storetype', 'PKCS12', '-storepass', 'android',
-    '-alias', 'romate-probe', '-keyalg', 'RSA', '-keysize', '2048', '-validity', '30',
-    '-dname', 'CN=Romate Phase 0 Debug'
-)
+# 工作区的验证 APK 复用同一个调试密钥。并发构建只安装一份完整的密钥文件。
+if (!(Test-Path -LiteralPath $keystore -PathType Leaf)) {
+    $candidate = Join-Path $output.FullName 'debug.keystore'
+    try {
+        Invoke-BuildTool (Join-Path $JavaHome 'bin/keytool.exe') @(
+            '-genkeypair', '-keystore', $candidate, '-storetype', 'PKCS12', '-storepass', 'android',
+            '-alias', 'romate-probe', '-keyalg', 'RSA', '-keysize', '2048', '-validity', '10000',
+            '-dname', 'CN=Romate Debug'
+        )
+        try {
+            [System.IO.File]::Move($candidate, $keystore)
+        } catch [System.IO.IOException] {
+            if (!(Test-Path -LiteralPath $keystore -PathType Leaf)) { throw }
+        }
+    } finally {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+            Remove-Item -LiteralPath $candidate
+        }
+    }
+}
 Invoke-BuildTool (Join-Path $tools 'apksigner.bat') @(
-    'sign', '--ks', $keystore, '--ks-pass', 'pass:android', '--out', $apk, $aligned
+    'sign', '--ks', $keystore, '--ks-key-alias', 'romate-probe', '--ks-pass', 'pass:android',
+    '--out', $apk, $aligned
 )
 Invoke-BuildTool (Join-Path $tools 'apksigner.bat') @('verify', '--verbose', $apk)
 Write-Output $apk
