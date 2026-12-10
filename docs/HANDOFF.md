@@ -21,4 +21,5 @@
 - 1080p120 使用 `RMA3` 管道和接收端 SDP Level 5.1 能力声明。若 Android 电量策略或屏幕模式限制刷新率，用状态栏实际解码速度和设备显示信息分别核对。 [高帧率验收](TEST_PLAN.md#最高-120-fps)
 - `session.go` 将当前视频轨的 RTCP PLI 转成限频的本地编码命令。使用 `scripts/Test-NvencStream.py` 在 NVIDIA 设备上验证即时 IDR。 [画质验收](TEST_PLAN.md#会话内画质)
 - SDK 离线构建缓存工作区调试密钥。重装测试包时使用 `adb install -r`，保留现有测试身份。使用 `Test-SavedDeviceEmulator.py --upgrade-apk` 复测账号及设备绑定能否随 APK 覆盖安装保留。 [Android 构建](BUILD_GUIDE.md#android-验证-apk)
+- `Build-TrialPackages.ps1` 汇总 Windows MSI、Android APK 及校验文件。Windows 以每用户 MSI 版本升级，应用数据位于独立目录。公开发布流程仍需配置正式签名。 [试用包](BUILD_GUIDE.md#双端试用包)
 - 真机测试按用户安排后置。独立公网端点的直连、中继和实际网络切换待测。

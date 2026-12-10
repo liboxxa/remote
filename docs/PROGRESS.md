@@ -25,4 +25,5 @@
 - 已验证 RTCP PLI 路由至视频源。NVENC 实测在收到命令的下一帧输出带 SPS/PPS 的 IDR。Android 模拟器通过 7 秒断网的原会话恢复回归。 [实测](PERFORMANCE.md#2026-12-10-会话内画质)
 - 已验证两次并行 SDK 构建共享同一个工作区调试签名。用第二个 APK 覆盖更新 Android API 35 模拟器后，账号仍可自动登录，已绑定 Windows 仍可通过密码连接。 [复现步骤](TEST_PLAN.md#已保存设备密码连接)
 - 已增加最高 1080p、120 FPS 档。NVIDIA 实测 1080p 测试图案输出 119.7 FPS，测试图案和 Windows 实际桌面的 WebRTC 环回实收约 120 帧每秒。60 Hz 模拟器通过常规档位回归，Android 真机高刷新呈现待验收。 [实测](PERFORMANCE.md#2026-12-10-高刷新率)
+- 已打出 0.1.0 双端试用包。Windows 独立测试安装通过升级、拒绝降级、配置保留、环回启动和卸载。Android 试用 APK 已覆盖安装到 API 35 模拟器，局域网连接及主机端断开测试通过。 [构建](BUILD_GUIDE.md#双端试用包)
 - 待验证分别位于独立网络的端点、实际 Coturn 部署中的 TURN TLS 与网络切换。 [任务](TASKS.md)

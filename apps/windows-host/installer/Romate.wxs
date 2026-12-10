@@ -1,0 +1,41 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="$(var.ProductName)" Manufacturer="Romate" Language="1033" Scope="perUser"
+           ProductCode="$(var.ProductCode)" UpgradeCode="$(var.UpgradeCode)" Version="$(var.ProductVersion)">
+    <MajorUpgrade Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Property Id="ARPPRODUCTICON" Value="RomateAppIcon" />
+    <Icon Id="RomateAppIcon" SourceFile="Romate.exe" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="LocalPrograms" Name="Programs">
+        <Directory Id="InstallFolder" Name="$(var.ProductName)">
+          <Component Id="Payload" Guid="$(var.PayloadComponent)">
+            <File Id="DesktopApp" Source="Romate.exe" />
+            <File Source="romate-lan-host.exe" />
+            <File Source="romate-nvenc-probe.exe" />
+            <File Source="romate-audio-capture.exe" />
+            <File Source="libopus-COPYING.txt" />
+            <RegistryValue Root="HKCU" Key="Software\Romate\Installers\$(var.ProductName)"
+                           Name="InstallFolder" Value="[InstallFolder]" Type="string" KeyPath="yes" />
+            <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+          </Component>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenu" Guid="$(var.MenuComponent)">
+        <Shortcut Id="RomateShortcut" Name="$(var.ProductName)" Target="[#DesktopApp]"
+                  WorkingDirectory="InstallFolder" />
+        <RegistryValue Root="HKCU" Key="Software\Romate\Installers\$(var.ProductName)"
+                       Name="Shortcut" Value="1" Type="integer" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+    <Feature Id="Romate" Title="$(var.ProductName)">
+      <ComponentRef Id="Payload" />
+      <ComponentRef Id="StartMenu" />
+    </Feature>
+  </Package>
+</Wix>

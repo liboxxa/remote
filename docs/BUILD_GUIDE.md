@@ -42,6 +42,18 @@ go build -trimpath -o out/windows/Release/romate-lan-host.exe ./apps/windows-hos
 
 使用「跨网邀请」或「自动连接（已绑定设备）」时，在「连接设置」填写 HTTPS 地址和从 Android 复制的 Windows 注册凭证。实验室证书及自定义身份目录位于「证书与设备绑定」。也可继续从已注入 `ROMATE_ENROLLMENT_TOKEN` 或 `ROMATE_DEVICE_TOKEN` 的终端打开图形版。成功开始共享后，Windows 按当前用户加密保存配置。 [首次设置](#已保存设备密码连接) · [图形版验收](TEST_PLAN.md#windows-图形被控端)
 
+## 双端试用包
+
+先完成 Windows Release 构建并安装安卓 SDK、JDK 17 和 .NET 运行时。在仓库根目录构建同版本的 Windows MSI、Android APK 和 SHA-256 校验文件。
+
+```powershell
+./scripts/Build-TrialPackages.ps1 -Version 0.1.0 -AndroidVersionCode 2
+```
+
+制品在 `out/release/0.1.0`。Windows 安装后从开始菜单启动，应用文件安装在当前用户的 `%LOCALAPPDATA%\Programs\Romate`。安装更高版本的 MSI 可原位升级。可从系统的「已安装的应用」卸载，应用配置和已绑定设备保存在独立的数据目录。Windows 防火墙按系统规则处理新程序的网络访问。
+
+Android 可直接安装 APK，也可用 `adb install -r` 覆盖同一签名的内测包。后续提高 `AndroidVersionCode` 并沿用工作区调试签名。Windows MSI 可用 `Get-FileHash -Algorithm SHA256` 与 `SHA256SUMS.txt` 核对。内测 MSI 采用文件校验，APK 使用工作区调试证书。
+
 ## Android 验证 APK
 
 需要 JDK 17、SDK API 36 和 Build Tools 35.0.0。仓库根目录可执行 SDK 离线构建。

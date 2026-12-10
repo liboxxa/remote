@@ -1,6 +1,10 @@
 param(
     [string]$AndroidSdk = $env:ANDROID_HOME,
-    [string]$JavaHome = $env:JAVA_HOME
+    [string]$JavaHome = $env:JAVA_HOME,
+    [ValidatePattern('^[0-9A-Za-z][0-9A-Za-z.-]{0,31}$')]
+    [string]$VersionName = '0.1-probe',
+    [ValidateRange(1, 2100000000)]
+    [int]$VersionCode = 1
 )
 
 $ErrorActionPreference = 'Stop'
@@ -37,7 +41,7 @@ $keystore = Join-Path $output.Parent.FullName 'debug.keystore'
 Invoke-BuildTool (Join-Path $tools 'aapt2.exe') @(
     'link', '-I', $platform, '--manifest', $manifestPath,
     '-A', (Join-Path $project 'src/main/assets'), '--min-sdk-version', '30',
-    '--target-sdk-version', '36', '--version-code', '1', '--version-name', '0.1-probe',
+    '--target-sdk-version', '36', '--version-code', $VersionCode.ToString(), '--version-name', $VersionName,
     '-o', $unsigned
 )
 $sources = @(Get-ChildItem -LiteralPath (Join-Path $project 'src/main/java') -Recurse -Filter '*.java' -File |

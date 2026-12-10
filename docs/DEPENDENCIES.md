@@ -20,3 +20,5 @@ Windows 主机使用 [Pion WebRTC v4.2.29](https://github.com/pion/webrtc/releas
 可选账号目录使用 [bbolt v1.4.3](https://github.com/etcd-io/bbolt/tree/v1.4.3)（MIT）持久化账号与设备。密码校验使用现有 [golang.org/x/crypto v0.48.0](https://pkg.go.dev/golang.org/x/crypto@v0.48.0/argon2)（BSD-3-Clause）的 Argon2id。
 
 Windows 音频采集静态链接 libopus 1.6。CMake 校验上游源码归档的 SHA-256。Windows 制品附带 `libopus-COPYING.txt`，保留上游的三条款 BSD 许可证及专利许可声明。 [版本和校验值](https://github.com/xiph/opus/blob/main/releases.sha2) · [Opus 许可证](https://opus-codec.org/license/)
+
+Windows MSI 用 WiX Toolset 5.0.2（MS-RL）构建。脚本从 NuGet 获取固定包，核对固定 SHA-256 后再运行。WiX 和打包所用的 .NET 运行时属于构建依赖。 [WiX 发布](https://github.com/wixtoolset/wix/releases/tag/v5.0.2) · [许可证](https://github.com/wixtoolset/wix/blob/v5.0.2/LICENSE.TXT)

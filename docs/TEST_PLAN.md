@@ -66,6 +66,10 @@
 - 使用 `python scripts/Test-LanEmulator.py --listen <Windows地址和端口> --desktop --desktop-events --stop-on-host`。脚本使用相同的本地管道连接隔离 Android 模拟器，核对实际 H.264 解码和 Windows 主动断开。另以 `--deny-session` 验证拒绝。`--signal <HTTPS地址> --signal-ca <测试证书>` 可代替 `--listen` 验证跨网邀请协议。
 - Windows 10 兼容和不同 DPI 下的窗口布局、系统 Acrylic 视觉效果以及托盘交互需要分别检查。 [图形版构建](BUILD_GUIDE.md#windows-图形被控端)
 
+## Windows 安装与升级
+
+运行 `./scripts/Test-WindowsInstaller.ps1`。脚本使用独立的测试产品名和安装路径，在当前用户范围依次验证安装、原位升级、拒绝降级、开始菜单快捷方式和卸载。每次比较已安装文件的哈希，用用户配置目录中的测试标记核对数据保留，并从安装路径启动真实 Windows 环回主机。发布试用包前，另核对 MSI 和 APK 与 `SHA256SUMS.txt` 一致。
+
 ## 已保存设备密码连接
 
 在独立的本机 HTTPS 信令实例启用 `-accounts-db`，设置临时 `ROMATE_SIGNUP_TOKEN`，并安装新版 Android APK。用已构建的图形主机内核运行：

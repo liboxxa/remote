@@ -1,0 +1,119 @@
+param(
+    [string]$BinaryDirectory = (Join-Path $PSScriptRoot '../out/windows/Release'),
+    [string]$WixPackage
+)
+
+$ErrorActionPreference = 'Stop'
+$identity = [Guid]::NewGuid().ToString('N').Substring(0, 8)
+$testName = "Romate Installer Test $identity"
+$root = (New-Item -ItemType Directory -Path (Join-Path $PSScriptRoot "../out/windows/installer-test-$identity")).FullName
+$payload = (New-Item -ItemType Directory -Path (Join-Path $root 'payload')).FullName
+$local = [Environment]::GetFolderPath('LocalApplicationData')
+$installed = Join-Path $local "Programs/$testName"
+$shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) "$testName.lnk"
+$profile = Join-Path $local 'Romate'
+$marker = Join-Path $profile "installer-test-$identity.txt"
+$uninstall = @(
+    'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+    'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
+)
+$files = @('Romate.exe', 'romate-lan-host.exe', 'romate-nvenc-probe.exe', 'romate-audio-capture.exe', 'libopus-COPYING.txt')
+foreach ($file in $files) {
+    Copy-Item -LiteralPath (Join-Path $BinaryDirectory $file) -Destination $payload
+}
+
+function Get-TestRegistration {
+    Get-ItemProperty -Path $uninstall -ErrorAction SilentlyContinue |
+        Where-Object DisplayName -eq $testName
+}
+
+function Invoke-Msi([string]$Action, [string]$Target, [string]$LogName) {
+    $log = Join-Path $root "$LogName.log"
+    $installer = Join-Path $env:WINDIR 'System32/msiexec.exe'
+    $command = @($Action, ('"' + $Target + '"'), '/qn', '/norestart', '/L*v', ('"' + $log + '"'))
+    (Start-Process -FilePath $installer -ArgumentList $command -Wait -PassThru -WindowStyle Hidden).ExitCode
+}
+
+function Confirm-Installation([string]$Version) {
+    $entry = @(Get-TestRegistration)
+    if ($entry.Count -ne 1 -or $entry[0].DisplayVersion -ne $Version) {
+        throw "Expected one current-user installation of the test version $Version."
+    }
+    $installer = New-Object -ComObject WindowsInstaller.Installer
+    # Context 2 is the Windows Installer current-user unmanaged context.
+    if (@($installer.ProductsEx($entry[0].PSChildName, '', 2)).Count -ne 1) {
+        throw 'Windows Installer did not register the package in the current-user context.'
+    }
+    foreach ($file in $files) {
+        $installedPath = Join-Path $installed $file
+        $builtPath = Join-Path $payload $file
+        if ((Get-FileHash -LiteralPath $installedPath).Hash -ne (Get-FileHash -LiteralPath $builtPath).Hash) {
+            throw "Installed file did not match the package source: $file."
+        }
+    }
+    $shell = New-Object -ComObject WScript.Shell
+    if (!(Test-Path -LiteralPath $shortcut -PathType Leaf) -or
+        $shell.CreateShortcut($shortcut).TargetPath -ne (Join-Path $installed 'Romate.exe')) {
+        throw 'Start menu shortcut does not point to the installed app.'
+    }
+    if ((Get-Content -LiteralPath $marker -Raw).Trim() -ne $identity) {
+        throw 'The installer changed the application profile.'
+    }
+}
+
+$arguments = @{
+    BinaryDirectory = $payload; OutputDirectory = $root; WixPackage = $WixPackage; TestIdentity = $identity
+}
+$build = Join-Path $PSScriptRoot 'Build-WindowsInstaller.ps1'
+$createdProfileFolder = !(Test-Path -LiteralPath $profile -PathType Container)
+[void](New-Item -ItemType Directory -Path $profile -Force)
+Set-Content -LiteralPath $marker -Value $identity
+try {
+    $first = & $build @arguments -Version '0.1.0'
+    if ((Invoke-Msi '/i' $first 'install') -ne 0) {
+        throw "Initial installation failed. See $root\install.log."
+    }
+    Confirm-Installation '0.1.0'
+    Add-Content -LiteralPath (Join-Path $payload 'libopus-COPYING.txt') -Value "Installer test payload $identity"
+    $second = & $build @arguments -Version '0.1.1'
+    if ((Invoke-Msi '/i' $second 'upgrade') -ne 0) {
+        throw "In-place upgrade failed. See $root\upgrade.log."
+    }
+    Confirm-Installation '0.1.1'
+    if ((Invoke-Msi '/i' $first 'downgrade') -notin 1603,1638) {
+        throw 'Windows Installer did not reject the previous version.'
+    }
+    Confirm-Installation '0.1.1'
+
+    $smoke = & (Join-Path $PSScriptRoot 'Build-WindowsDesktop.ps1') -OutputDirectory $root -Smoke
+    $installedSmoke = Join-Path $installed 'Romate.DesktopSmoke.exe'
+    Copy-Item -LiteralPath $smoke -Destination $installedSmoke
+    try {
+        & $installedSmoke (Join-Path $root 'smoke') | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw 'The installed Windows host failed its smoke test.' }
+    } finally {
+        Remove-Item -LiteralPath $installedSmoke
+    }
+
+    if ((Invoke-Msi '/x' $second 'uninstall') -ne 0) {
+        throw "Uninstall failed. See $root\uninstall.log."
+    }
+    if ((Get-TestRegistration) -or (Test-Path -LiteralPath $shortcut) -or
+        (Test-Path -LiteralPath $installed) -or (Get-Content -LiteralPath $marker -Raw).Trim() -ne $identity) {
+        throw 'Uninstall kept application files or changed the application profile.'
+    }
+    Write-Output 'Verified per-user MSI install, upgrade, downgrade rejection, installed host and uninstall.'
+} finally {
+    foreach ($registration in @(Get-TestRegistration)) {
+        if ($registration.PSChildName -match '^\{[0-9A-Fa-f-]{36}\}$') {
+            $cleanup = Invoke-Msi '/x' $registration.PSChildName 'cleanup'
+            if ($cleanup -notin 0,1605) {
+                Write-Warning "Could not remove the isolated MSI test product. See $root\cleanup.log."
+            }
+        }
+    }
+    if (Test-Path -LiteralPath $marker -PathType Leaf) { Remove-Item -LiteralPath $marker }
+    if ($createdProfileFolder -and (Test-Path -LiteralPath $profile -PathType Container)) {
+        try { [System.IO.Directory]::Delete($profile) } catch [System.IO.IOException] { }
+    }
+}

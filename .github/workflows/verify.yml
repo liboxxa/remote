@@ -49,6 +49,15 @@ jobs:
           ./scripts/Build-WindowsDesktop.ps1
           $smoke = ./scripts/Build-WindowsDesktop.ps1 -Smoke
           & $smoke out/windows/desktop-smoke
+      - name: Build and verify the Windows MSI
+        run: |
+          ./scripts/Build-WindowsInstaller.ps1 -Version "0.1.$env:GITHUB_RUN_NUMBER"
+          ./scripts/Test-WindowsInstaller.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: romate-windows-installer
+          path: out/windows/installer/
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: romate-windows-lan
