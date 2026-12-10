@@ -2,6 +2,8 @@
 
 状态包括 `TODO`、`IN_PROGRESS`、`IMPLEMENTED`、`VERIFIED`、`BLOCKED` 和 `DEFERRED`。
 
+当前范围以更新后的产品需求为准。 [产品需求](REQUIREMENTS.md)
+
 | 优先级 | 任务 | 状态 | 验收或依赖 |
 | --- | --- | --- | --- |
 | P0 | 仓库文档和本地初始化 | VERIFIED | 实际提交、链接检查 |
