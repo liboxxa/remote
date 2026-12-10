@@ -804,7 +804,7 @@ def main():
             if args.control:
                 verify_control(adb, find_node, tap, host, (int(stats[1]), int(stats[2])))
                 return
-            if video["text"].startswith("键鼠已授权"):
+            if not allow_control and video["text"].startswith("键鼠已授权"):
                 raise RuntimeError("view-only approval enabled the Android input controls")
             if args.loss_seconds or args.restart_ports or args.restart_relay:
                 rule_id = "romate-test-" + uuid.uuid4().hex
