@@ -5,7 +5,9 @@ param(
     [string]$SignalCertificate,
     [ValidatePattern('^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,4})$')]
     [string]$Version = '0.0.0',
-    [string]$UpdateConfig
+    [string]$UpdateConfig,
+    [ValidatePattern('^[a-f0-9]{8}$')]
+    [string]$TestIdentity
 )
 
 $ErrorActionPreference = 'Stop'
@@ -37,17 +39,25 @@ $compilerArguments += Join-Path $source 'HostDiagnostics.cs'
 $compilerArguments += Join-Path $source 'InstallChoices.cs'
 $compilerArguments += Join-Path $source 'ReleaseUpdates.cs'
 $compilerArguments += Join-Path $source 'UpdateWindow.cs'
+$compilerArguments += Join-Path $source 'WindowsUpdateInstall.cs'
 if ($Smoke) {
     $compilerArguments += '/main:Romate.Desktop.SmokeTest'
     $compilerArguments += Join-Path $PSScriptRoot 'fixtures/windows-desktop/SmokeTest.cs'
 }
 $versionFile = [IO.Path]::GetTempFileName()
+$identityFile = $null
 try {
     [IO.File]::WriteAllText($versionFile, $Version, [Text.Encoding]::ASCII)
     $compilerArguments += '/resource:' + $versionFile + ',Romate.AppVersion'
+    if ($TestIdentity) {
+        $identityFile = [IO.Path]::GetTempFileName()
+        [IO.File]::WriteAllText($identityFile, $TestIdentity, [Text.Encoding]::ASCII)
+        $compilerArguments += '/resource:' + $identityFile + ',Romate.TestInstallerIdentity'
+    }
     & (Join-Path $framework 'csc.exe') @compilerArguments
     if ($LASTEXITCODE -ne 0) { throw 'Could not build the Romate desktop application.' }
 } finally {
     Remove-Item -LiteralPath $versionFile
+    if ($identityFile) { Remove-Item -LiteralPath $identityFile }
 }
 Write-Output $binary

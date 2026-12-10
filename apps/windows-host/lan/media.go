@@ -28,6 +28,7 @@ type videoFrameInfo struct {
 }
 
 type sessionSources struct {
+	maintenance      *updateMaintenance
 	clipboard        *desktopClipboard
 	files            *desktopFiles
 	video, audio     mediaSource

@@ -27,13 +27,15 @@ namespace Romate.Desktop
             internal readonly Version Version;
             internal readonly string Notes, Digest;
             internal readonly int Size;
+            internal readonly byte[] Manifest;
 
-            internal Release(Version version, string notes, string digest, int size)
+            internal Release(Version version, string notes, string digest, int size, byte[] manifest)
             {
                 Version = version;
                 Notes = notes;
                 Digest = digest;
                 Size = size;
+                Manifest = manifest;
             }
         }
 
@@ -66,7 +68,7 @@ namespace Romate.Desktop
             modulus = key;
         }
 
-        private static string Resource(string name)
+        internal static string Resource(string name)
         {
             using (var stream = typeof(ReleaseUpdates).Assembly.GetManifestResourceStream(name))
             {
@@ -83,8 +85,14 @@ namespace Romate.Desktop
                 using (var response = Request("latest.rmu"))
                 using (var stream = response.GetResponseStream())
                     Transfer(stream, content, ManifestLimit, TimeSpan.FromSeconds(15));
-                return ParseManifest(content.ToArray(), modulus);
+                return VerifyManifest(content.ToArray());
             }
+        }
+
+        internal Release VerifyManifest(byte[] envelope)
+        {
+            if (!Configured) throw new InvalidOperationException("未配置更新服务。");
+            return ParseManifest(envelope, modulus);
         }
 
         internal static Release ParseManifest(byte[] envelope, byte[] modulus)
@@ -112,7 +120,7 @@ namespace Romate.Desktop
             int size = IntField(package, "size");
             if (size < 1 || size > PackageLimit || !DigestPattern.IsMatch(hash))
                 throw new FormatException("更新文件描述无效。");
-            return new Release(version, notes, hash, size);
+            return new Release(version, notes, hash, size, envelope);
         }
 
         internal string Download(Release release, string profile)
@@ -120,23 +128,19 @@ namespace Romate.Desktop
             if (release.Version <= InstalledVersion) throw new InvalidOperationException("仅可安装较新的版本。");
             string cache = Path.Combine(profile, "updates");
             Directory.CreateDirectory(cache);
-            string package = Path.Combine(cache, "Romate-" + release.Version.ToString(3) + "-x64.msi");
+            string package = Path.Combine(cache, PackageName(release.Version));
             string candidate = Path.Combine(cache, Guid.NewGuid().ToString("N") + ".part");
             try
             {
                 using (var response = Request(Path.GetFileName(package)))
                 using (var source = response.GetResponseStream())
-                using (var output = new FileStream(candidate, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
-                using (var hash = SHA256.Create())
+                using (var output = new FileStream(candidate, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
                     if (response.ContentLength >= 0 && response.ContentLength != release.Size)
                         throw new InvalidDataException("更新文件长度不符。");
                     Transfer(source, output, release.Size, TimeSpan.FromMinutes(5));
-                    output.Position = 0;
-                    if (output.Length != release.Size || Hex(hash.ComputeHash(output)) != release.Digest)
-                        throw new InvalidDataException("更新文件校验失败。");
                 }
-                VerifyInstaller(candidate, release.Version);
+                using (OpenVerifiedInstaller(candidate, release)) { }
                 if (File.Exists(package)) File.Replace(candidate, package, null);
                 else File.Move(candidate, package);
                 return package;
@@ -146,6 +150,27 @@ namespace Romate.Desktop
                 try { File.Delete(candidate); }
                 catch (IOException) { }
                 catch (UnauthorizedAccessException) { }
+            }
+        }
+
+        internal static string PackageName(Version version) { return "Romate-" + version.ToString(3) + "-x64.msi"; }
+
+        internal FileStream OpenVerifiedInstaller(string path, Release release)
+        {
+            if (release.Version <= InstalledVersion) throw new InvalidOperationException("仅可安装较新的版本。");
+            var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            try
+            {
+                using (var hash = SHA256.Create())
+                    if (stream.Length != release.Size || Hex(hash.ComputeHash(stream)) != release.Digest)
+                        throw new InvalidDataException("更新文件校验失败。");
+                VerifyInstaller(path, release.Version);
+                return stream;
+            }
+            catch
+            {
+                stream.Dispose();
+                throw;
             }
         }
 
@@ -219,7 +244,7 @@ namespace Romate.Desktop
             return (int)value;
         }
 
-        private static Version ParseVersion(string text)
+        internal static Version ParseVersion(string text)
         {
             Version version;
             if (!VersionPattern.IsMatch(text) || !Version.TryParse(text, out version) ||
@@ -236,15 +261,9 @@ namespace Romate.Desktop
             if (MsiOpenDatabase(path, IntPtr.Zero, out database) != 0) throw new InvalidDataException("无法读取更新安装包。");
             try
             {
-                using (var hash = SHA256.Create())
-                {
-                    byte[] digest = hash.ComputeHash(Encoding.ASCII.GetBytes("Romate.Windows.x64.PerUser.Upgrade"));
-                    var bytes = new byte[16];
-                    Array.Copy(digest, bytes, bytes.Length);
-                    if (!string.Equals(ReadInstallerProperty(database, "UpgradeCode"), new Guid(bytes).ToString("B"),
+                if (!string.Equals(ReadInstallerProperty(database, "UpgradeCode"), WindowsUpdateInstall.InstallerId("Upgrade"),
                         StringComparison.OrdinalIgnoreCase) || ReadInstallerProperty(database, "ProductVersion") != version.ToString(3))
-                        throw new InvalidDataException("更新安装包的产品或版本不符。");
-                }
+                    throw new InvalidDataException("更新安装包的产品或版本不符。");
             }
             finally { MsiCloseHandle(database); }
         }

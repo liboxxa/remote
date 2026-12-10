@@ -41,6 +41,44 @@ func (report hostEvents) send(event hostEvent) {
 	}
 }
 
+// 活跃请求从目录取回会话后开始计入，早于 GUI 收到连接提示。
+type updateMaintenance struct {
+	mu     sync.Mutex
+	busy   bool
+	paused bool
+}
+
+func (state *updateMaintenance) begin() bool {
+	if state == nil {
+		return true
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.paused || state.busy {
+		return false
+	}
+	state.busy = true
+	return true
+}
+
+func (state *updateMaintenance) end() {
+	if state != nil {
+		state.mu.Lock()
+		state.busy = false
+		state.mu.Unlock()
+	}
+}
+
+func (state *updateMaintenance) pause() bool {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.busy {
+		return false
+	}
+	state.paused = true
+	return true
+}
+
 type desktopOptions struct {
 	Address           string `json:"address"`
 	Signal            string `json:"signal"`

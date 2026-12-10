@@ -77,6 +77,12 @@
 
 在隔离 Android 模拟器安装旧 APK，运行 `python scripts/Test-ReleaseUpdateEmulator.py --current <旧版> --latest <新版>`。脚本验证后台更新提示、双版本显示、系统安装确认、覆盖后实际版本与重新检查状态。只有模拟器运行在环回 HTTPS 测试环境时，使用 adb reverse 连接主机测试端口。正式发布另验公网证书信任、旧版接入及覆盖安装保留的真实配置。 [发布步骤](BUILD_GUIDE.md#签名更新包)
 
+### Windows 闲时自动安装
+
+在独立信令与更新服务上使用测试产品。用相同的八位十六进制 `-TestIdentity` 给 `Build-WindowsDesktop.ps1` 和 `Build-WindowsInstaller.ps1` 构建两个版本，Windows 桌面同时预置测试信令和更新配置。旧 MSI 安装后启动，供测试源发布同一产品族的新版。测试产品的 MSI 复制为更新服务使用的 `Romate-<新版>-x64.msi` 后重新签发清单。该产品使用独立的安装路径、单实例锁和用户配置。
+
+从隔离模拟器对测试主机发起无密码申请，保持待确认，再运行 `Test-WindowsIdleUpdate.ps1 -TestIdentity <标识> -CurrentVersion <旧版> -LatestVersion <新版> -RequirePending`。脚本通过 UI Automation 确认默认关闭，开启后检查待批准请求和旧安装仍在，拒绝请求后核对真实 MSI 升级结果、新进程及恢复在线。用连续的下一版和 `-RemainPaused -PreviouslyEnabled` 验证更新后仍保持暂停接收。Go 另覆盖本地更新命令的状态互斥，核对活跃请求不会被取消。
+
 ## 已保存设备密码连接
 
 在独立的本机 HTTPS 信令实例启用 `-accounts-db`，设置临时 `ROMATE_SIGNUP_TOKEN`，并安装新版 Android APK。用已构建的图形主机内核运行：

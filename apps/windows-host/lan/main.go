@@ -16,6 +16,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/liboxxa/romate/internal/rendezvous"
 )
 
 func main() {
@@ -117,7 +119,10 @@ func run(parent context.Context, address, signaling, ca, encoder, audioCapture s
 		if address != "" {
 			return errors.New("-listen and -signal are mutually exclusive")
 		}
-		return runWAN(ctx, signaling, ca, sources, pattern, enableControl, directory, device, readConsole(ctx, stop, console, sources), report)
+		if directory && report != nil {
+			sources.maintenance = new(updateMaintenance)
+		}
+		return runWAN(ctx, signaling, ca, sources, pattern, enableControl, directory, device, readConsole(ctx, stop, console, sources, report), report)
 	}
 	if directory {
 		return errors.New("-directory requires -signal")
@@ -125,7 +130,7 @@ func run(parent context.Context, address, signaling, ca, encoder, audioCapture s
 	if ca != "" {
 		return errors.New("-signal-ca requires -signal")
 	}
-	return runLAN(ctx, stop, address, sources, pattern, enableControl, readConsole(ctx, stop, console, sources), report)
+	return runLAN(ctx, stop, address, sources, pattern, enableControl, readConsole(ctx, stop, console, sources, report), report)
 }
 
 func runLAN(ctx context.Context, stop context.CancelFunc, address string, sources sessionSources, pattern,
@@ -233,7 +238,7 @@ func runLAN(ctx context.Context, stop context.CancelFunc, address string, source
 	return nil
 }
 
-func readConsole(ctx context.Context, stop context.CancelFunc, input io.Reader, sources sessionSources) <-chan string {
+func readConsole(ctx context.Context, stop context.CancelFunc, input io.Reader, sources sessionSources, report hostEvents) <-chan string {
 	commands := make(chan string, 1)
 	go func() {
 		scanner := bufio.NewScanner(input)
@@ -242,6 +247,18 @@ func readConsole(ctx context.Context, stop context.CancelFunc, input io.Reader, 
 			if command == "stop" {
 				stop()
 				return
+			}
+			if code, ok := strings.CutPrefix(command, "pause-for-update "); ok {
+				if sources.maintenance == nil || !rendezvous.ValidToken(code, 16) {
+					continue
+				}
+				if sources.maintenance.pause() {
+					report.send(hostEvent{Type: "update-idle", Code: code})
+					stop()
+					return
+				}
+				report.send(hostEvent{Type: "update-busy", Code: code})
+				continue
 			}
 			if payload, ok := strings.CutPrefix(command, "clipboard-send "); ok && sources.clipboard != nil {
 				sources.clipboard.sendLocal(ctx, payload)

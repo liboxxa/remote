@@ -69,6 +69,8 @@ out/romate-release.exe sign -key 'C:/private/romate-release.pem' -packages out/r
 
 发布工具按两个安装包的实际长度和 SHA-256 生成 `latest.rmu`。发布前核对 Android 签名和 `versionCode`、Windows 的产品及版本。正式分发需另配置 Windows Authenticode 和 Android 正式应用签名。启用更新的 Android 直发包声明系统安装权限，安装时仍由系统要求用户确认。没有更新渠道的构建可查看当前版本。 [部署](DEPLOYMENT.md#更新分发服务)
 
+用 MSI 安装且配置更新渠道的 Windows，可在「设置 → 版本与更新」手动下载，或主动开启「空闲时自动安装更新」。自动安装前保留当前待确认请求和远程连接。安装后 Romate 自动启动，并沿用此前接收或暂停接收连接的状态。
+
 ## Android 验证 APK
 
 需要 JDK 17、SDK API 36 和 Build Tools 35.0.0。仓库根目录可执行 SDK 离线构建。

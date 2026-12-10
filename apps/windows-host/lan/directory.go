@@ -140,6 +140,10 @@ func directoryRound(parent context.Context, client rendezvous.Client, token stri
 		}
 	}
 	stop()
+	if !sources.maintenance.begin() {
+		return nil
+	}
+	defer sources.maintenance.end()
 	guest, envelope, err := rendezvous.VerifyDevice(request.Proof, rendezvous.DirectoryRequestKind,
 		rendezvous.DirectoryMode, request.ID, device.id)
 	pairing := err != nil && temporary != nil

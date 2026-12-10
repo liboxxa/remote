@@ -18,13 +18,34 @@ namespace Romate.Desktop
         private string updateStatus = "";
         private string announcedVersion;
         private string preparedPackage;
-        private Version preparedVersion;
+        private ReleaseUpdates.Release preparedRelease;
+        private ReleaseUpdates.Release pendingInstall;
+        private Version autoDownloadAttempt, failedAutoInstall;
+        private string drainCode;
+        private bool automaticUpdates, pendingAuto, drainAccepted, resumeAfterUpdate;
+        private string installResultStatus = "";
 
         private bool HasUpdate { get { return updater != null && latestRelease != null && latestRelease.Version > updater.InstalledVersion; } }
         private string UpdateSettingsLabel { get { return HasUpdate ? "设置 · 有更新" : "设置"; } }
         private bool CanInstallUpdate
         {
-            get { return !exitRequested && (!running || (!stopping && Ui<TextBlock>("StateLabel").Text == "在线")); }
+            get
+            {
+                return !exitRequested && pendingInstall == null &&
+                    (!running || (!stopping && directoryMode && commands != null && Ui<TextBlock>("StateLabel").Text == "在线"));
+            }
+        }
+
+        private bool SupportsAutomaticUpdates
+        {
+            get { return rememberSettings && updater != null && updater.Configured &&
+                WindowsUpdateInstall.IsInstalledApplication(typeof(DesktopHost).Assembly.Location); }
+        }
+
+        private bool UpdatePrepared
+        {
+            get { return HasUpdate && preparedRelease != null && preparedRelease.Version == latestRelease.Version &&
+                preparedRelease.Digest == latestRelease.Digest; }
         }
 
         private void InitializeUpdates()
@@ -32,6 +53,21 @@ namespace Romate.Desktop
             try { updater = new ReleaseUpdates(); }
             catch (SystemException) { updateStatus = "更新服务配置无效。"; }
             if (!rememberSettings || updater == null || !updater.Configured) return;
+            if (SupportsAutomaticUpdates)
+            {
+                automaticUpdates = WindowsUpdateInstall.Enabled;
+                Version attempted;
+                int result;
+                if (WindowsUpdateInstall.TryReadResult(out attempted, out result) && attempted >= updater.InstalledVersion)
+                {
+                    if (result == WindowsUpdateInstall.RebootRequired)
+                        installResultStatus = "更新需要重启 Windows 才能完成。";
+                    else if (result == 0)
+                        installResultStatus = "已自动更新到 " + attempted.ToString(3) + "。";
+                    else installResultStatus = "上次自动更新未完成，可手动重试。";
+                    if (result != 0) failedAutoInstall = attempted;
+                }
+            }
             updateTimer = new DispatcherTimer { Interval = TimeSpan.FromHours(12) };
             updateTimer.Tick += delegate { CheckForUpdate(true); };
             window.Loaded += delegate {
@@ -51,13 +87,14 @@ namespace Romate.Desktop
 
         private async void CheckForUpdate(bool background)
         {
-            if (updater == null || !updater.Configured || checkingUpdate || downloadingUpdate) return;
+            if (updater == null || !updater.Configured || checkingUpdate || downloadingUpdate || pendingInstall != null) return;
             checkingUpdate = true;
             updateStatus = "正在检查更新…";
             NotifyUpdateState();
             try
             {
                 latestRelease = await Task.Run(() => updater.Check());
+                autoDownloadAttempt = null;
                 updateStatus = HasUpdate ? "发现新版本。" : "当前版本已是最新，或高于此发布渠道。";
                 if (background && HasUpdate && !exitRequested && announcedVersion != latestRelease.Version.ToString(3))
                 {
@@ -71,6 +108,7 @@ namespace Romate.Desktop
             {
                 checkingUpdate = false;
                 NotifyUpdateState();
+                TryAutomaticUpdate();
             }
         }
 
@@ -101,10 +139,14 @@ namespace Romate.Desktop
             var check = new Button { Content = "检查更新", Style = style };
             var install = new Button { Content = "下载并安装", Style = style, Margin = new Thickness(8, 0, 0, 0) };
             var close = new Button { Content = "关闭", Style = style, IsCancel = true, Margin = new Thickness(8, 0, 0, 0) };
+            var automatic = new CheckBox { Content = "空闲时自动安装更新", IsChecked = automaticUpdates,
+                Visibility = SupportsAutomaticUpdates ? Visibility.Visible : Visibility.Collapsed, Margin = new Thickness(0, 10, 0, 0),
+                ToolTip = "等待正在进行的远程连接结束。更新后自动启动 Romate。" };
             panel.Children.Add(versions);
             panel.Children.Add(status);
             panel.Children.Add(scroll);
             panel.Children.Add(actions);
+            panel.Children.Add(automatic);
             actions.Children.Add(check);
             actions.Children.Add(install);
             actions.Children.Add(close);
@@ -114,53 +156,181 @@ namespace Romate.Desktop
                 versions.Text = "当前版本  " + ReleaseUpdates.CurrentVersion.ToString(3) +
                     "\n最新版本  " + (latestRelease == null ? "—" : latestRelease.Version.ToString(3));
                 status.Text = updateStatus.Length != 0 ? updateStatus : configured ? "" : "此安装包尚未配置更新渠道。";
+                if (installResultStatus.Length != 0)
+                    status.Text = installResultStatus + (status.Text.Length == 0 ? "" : "\n" + status.Text);
                 notes.Text = latestRelease == null ? "" : latestRelease.Notes;
                 scroll.Visibility = notes.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
                 check.IsEnabled = configured && !checkingUpdate && !downloadingUpdate;
                 install.Visibility = HasUpdate ? Visibility.Visible : Visibility.Collapsed;
-                install.IsEnabled = !checkingUpdate && !downloadingUpdate;
-                install.Content = preparedVersion != null && latestRelease != null && preparedVersion == latestRelease.Version ?
-                    "安装更新" : "下载并安装";
+                install.IsEnabled = !checkingUpdate && !downloadingUpdate && pendingInstall == null;
+                install.Content = UpdatePrepared ? "安装更新" : "下载并安装";
             };
             check.Click += delegate { CheckForUpdate(false); };
             install.Click += delegate { PrepareUpdate(dialog); };
+            RoutedEventHandler applyAutomaticChoice = delegate {
+                bool enabled = automatic.IsChecked == true;
+                if (enabled == automaticUpdates) return;
+                try
+                {
+                    WindowsUpdateInstall.SaveChoice(enabled);
+                    automaticUpdates = enabled;
+                    updateStatus = enabled ? "已开启闲时自动安装。" : "已关闭闲时自动安装。";
+                }
+                catch (SystemException)
+                {
+                    automatic.IsChecked = automaticUpdates;
+                    updateStatus = "无法保存自动更新设置。";
+                }
+                NotifyUpdateState();
+            };
+            automatic.Checked += applyAutomaticChoice;
+            automatic.Unchecked += applyAutomaticChoice;
             dialog.Closed += delegate { showUpdateState = null; };
             NotifyUpdateState();
             dialog.ShowDialog();
+            TryAutomaticUpdate();
         }
 
         private async void PrepareUpdate(Window dialog)
         {
-            if (!HasUpdate || checkingUpdate || downloadingUpdate) return;
-            var release = latestRelease;
-            if (preparedVersion != release.Version)
-            {
-                downloadingUpdate = true;
-                updateStatus = "正在下载并校验安装包…";
-                NotifyUpdateState();
-                try
-                {
-                    preparedPackage = await Task.Run(() => updater.Download(release, ProfileDirectory));
-                    preparedVersion = release.Version;
-                    updateStatus = "安装包已通过校验。";
-                }
-                catch (SystemException) { updateStatus = "下载或校验未成功，请重试。"; }
-                finally { downloadingUpdate = false; NotifyUpdateState(); }
-            }
-            if (preparedVersion != release.Version || !dialog.IsVisible) return;
+            if (!HasUpdate || checkingUpdate || downloadingUpdate || pendingInstall != null) return;
+            if (!UpdatePrepared) await DownloadUpdate();
+            if (!UpdatePrepared || !dialog.IsVisible) return;
             if (!CanInstallUpdate)
             {
                 updateStatus = "安装包已准备好。当前连接结束后，请点「安装更新」。";
                 NotifyUpdateState();
                 return;
             }
-            var package = preparedPackage;
+            var release = preparedRelease;
             dialog.Close();
+            RequestUpdateDrain(release, false);
+        }
+
+        private async Task DownloadUpdate()
+        {
+            var release = latestRelease;
+            downloadingUpdate = true;
+            updateStatus = "正在下载并校验安装包…";
+            NotifyUpdateState();
+            try
+            {
+                preparedPackage = await Task.Run(() => updater.Download(release, ProfileDirectory));
+                preparedRelease = release;
+                updateStatus = "安装包已通过校验。";
+            }
+            catch (SystemException) { updateStatus = "下载或校验未成功，请重试。"; }
+            finally { downloadingUpdate = false; NotifyUpdateState(); }
+        }
+
+        private bool CanAutomaticallyInstall()
+        {
+            if (!automaticUpdates || !HasUpdate ||
+                failedAutoInstall == latestRelease.Version || showUpdateState != null || !CanInstallUpdate)
+                return false;
+            foreach (Window child in window.OwnedWindows)
+                if (child.IsVisible) return false;
+            return true;
+        }
+
+        private async void TryAutomaticUpdate()
+        {
+            if (downloadingUpdate || checkingUpdate || !CanAutomaticallyInstall()) return;
+            if (!UpdatePrepared)
+            {
+                if (autoDownloadAttempt == latestRelease.Version) return;
+                autoDownloadAttempt = latestRelease.Version;
+                await DownloadUpdate();
+            }
+            if (UpdatePrepared && CanAutomaticallyInstall())
+                RequestUpdateDrain(preparedRelease, true);
+        }
+
+        private void RequestUpdateDrain(ReleaseUpdates.Release release, bool automatically)
+        {
+            pendingInstall = release;
+            pendingAuto = automatically;
+            resumeAfterUpdate = running;
+            if (!running)
+            {
+                drainAccepted = true;
+                FinishUpdateDrain();
+                return;
+            }
+            drainCode = Convert.ToBase64String(Guid.NewGuid().ToByteArray()).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+            string code = drainCode;
+            SendCommand("pause-for-update " + code);
+            var timeout = new DispatcherTimer { Interval = TimeSpan.FromSeconds(8) };
+            timeout.Tick += delegate {
+                timeout.Stop();
+                if (drainCode != code || drainAccepted || exitRequested) return;
+                pendingInstall = null;
+                updateStatus = "等待主机确认空闲，暂未安装更新。";
+                NotifyUpdateState();
+            };
+            timeout.Start();
+        }
+
+        private void ReceiveUpdateDrain(string code, bool idle)
+        {
+            if (drainCode == null || drainCode != code) return;
+            if (idle)
+            {
+                drainAccepted = true;
+                stopping = true;
+                Status("准备更新", "", "");
+                ShowTemporaryPassword("");
+                return;
+            }
+            pendingInstall = null;
+            drainCode = null;
+            updateStatus = pendingAuto ? "安装包已准备好，连接结束后将自动安装。" :
+                "当前连接结束后，请点「安装更新」。";
+            NotifyUpdateState();
+        }
+
+        private void FinishUpdateDrain()
+        {
+            var release = pendingInstall;
+            pendingInstall = null;
+            drainCode = null;
+            bool restartHost = resumeAfterUpdate && (release != null || drainAccepted);
+            bool apply = release != null && drainAccepted && (!pendingAuto || automaticUpdates);
+            drainAccepted = false;
+            if (exitRequested) return;
+            if (!apply)
+            {
+                if (restartHost) StartShare(null, null);
+                else TryAutomaticUpdate();
+                return;
+            }
+            if (pendingAuto)
+            {
+                try
+                {
+                    tray.ShowBalloonTip(2500, "Romate 正在更新", "安装完成后将自动启动 Romate。",
+                        System.Windows.Forms.ToolTipIcon.Info);
+                    WindowsUpdateInstall.LaunchHelper(typeof(DesktopHost).Assembly.Location, release, resumeAfterUpdate,
+                        window.IsVisible && window.WindowState != WindowState.Minimized);
+                }
+                catch (SystemException)
+                {
+                    failedAutoInstall = release.Version;
+                    updateStatus = "无法启动自动更新，可手动重试。";
+                    NotifyUpdateState();
+                    if (resumeAfterUpdate) StartShare(null, null);
+                    return;
+                }
+                Exit();
+                return;
+            }
+            var package = preparedPackage;
             window.Closed += delegate {
                 try
                 {
-                    Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "msiexec.exe"),
-                        "/i \"" + package + "\" /norestart") { UseShellExecute = true });
+                    using (updater.OpenVerifiedInstaller(package, release))
+                    using (Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "msiexec.exe"),
+                        "/i \"" + package + "\" /norestart MSIRESTARTMANAGERCONTROL=DisableShutdown") { UseShellExecute = true })) { }
                 }
                 catch (SystemException)
                 {

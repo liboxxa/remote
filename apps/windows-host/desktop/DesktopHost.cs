@@ -67,9 +67,15 @@ namespace Romate.Desktop
             }
             try
             {
+                if (arguments.Length != 0 && arguments[0] == "--apply-ready-update")
+                {
+                    Environment.ExitCode = WindowsUpdateInstall.ApplyReadyUpdate(arguments, typeof(DesktopHost).Assembly.Location);
+                    return;
+                }
                 if (!InstallChoices.Run(arguments, ProgramPath("Romate.exe"))) return;
-                using (var activate = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\Romate.Desktop.Show"))
-                using (var instance = new Mutex(false, @"Local\Romate.Desktop.Instance"))
+                bool resumed = arguments.Length == 3 && arguments[0] == "--after-auto-update";
+                using (var activate = new EventWaitHandle(false, EventResetMode.AutoReset, WindowsUpdateInstall.ActivateName))
+                using (var instance = new Mutex(false, WindowsUpdateInstall.InstanceName))
                 {
                     bool owns;
                     try { owns = instance.WaitOne(0); }
@@ -83,7 +89,12 @@ namespace Romate.Desktop
                     {
                         var app = new Application();
                         var view = LoadWindow();
-                        var host = new DesktopHost(view);
+                        var host = new DesktopHost(view, launchOnline: !resumed || arguments[1] == "resume");
+                        if (resumed && arguments[2] == "hide")
+                        {
+                            view.ShowActivated = false;
+                            view.Loaded += delegate { view.Hide(); view.ShowActivated = true; };
+                        }
                         app.SessionEnding += delegate { host.exitRequested = true; host.StopShare(); };
                         var waiter = ThreadPool.RegisterWaitForSingleObject(activate, delegate {
                             if (!view.Dispatcher.HasShutdownStarted)
@@ -132,7 +143,7 @@ namespace Romate.Desktop
                 return (Window)XamlReader.Load(stream);
         }
 
-        internal DesktopHost(Window view, bool remember = true, string profileDirectory = null)
+        internal DesktopHost(Window view, bool remember = true, string profileDirectory = null, bool launchOnline = true)
         {
             window = view;
             rememberSettings = remember;
@@ -216,7 +227,7 @@ namespace Romate.Desktop
             window.Closed += delegate { tray.Dispose(); trayMenu.Dispose(); };
             InitializeUpdates();
             ResetSession();
-            if (rememberSettings && ReadyToGoOnline())
+            if (rememberSettings && launchOnline && ReadyToGoOnline())
                 window.Loaded += delegate { StartShare(null, null); };
         }
 
@@ -498,6 +509,7 @@ namespace Romate.Desktop
                     resumeAfterStop = false;
                     StartShare(null, null);
                 }
+                else FinishUpdateDrain();
             }
         }
 
@@ -539,6 +551,11 @@ namespace Romate.Desktop
                     Ui<TextBlock>("SetupRequired").Visibility = Visibility.Collapsed;
                     Status("在线", "", "");
                     SavePendingProfile();
+                    TryAutomaticUpdate();
+                    break;
+                case "update-idle":
+                case "update-busy":
+                    ReceiveUpdateDrain(Text(data, "code"), type == "update-idle");
                     break;
                 case "temporary-used":
                     ShowTemporaryPassword("");

@@ -10,8 +10,7 @@ namespace Romate.Desktop
     {
         private readonly bool rememberSettings;
         private HostProfile pendingProfile;
-        private static readonly string DefaultProfileDirectory = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Romate");
+        private static readonly string DefaultProfileDirectory = WindowsUpdateInstall.ProfileDirectory;
         private readonly string ProfileDirectory;
         private string ProfilePath { get { return Path.Combine(ProfileDirectory, "host-settings.dpapi"); } }
 
