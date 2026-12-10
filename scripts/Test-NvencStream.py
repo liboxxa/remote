@@ -107,11 +107,91 @@ def verify_full_resolution(encoder, high_refresh):
             child.terminate()
 
 
+def verify_idle(encoder):
+    environment = {**os.environ, "ROMATE_VIDEO_IDLE": "1", "ROMATE_VIDEO_HFR": "0", "ROMATE_VIDEO_FHD": "0"}
+    with subprocess.Popen([str(encoder), "--stream-test-idle"], env=environment,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+        watchdog = threading.Timer(15, child.terminate)
+        watchdog.start()
+        try:
+            if child.stdout.read(16) != struct.pack("<4sIII", b"RMA5", 320, 180, 0):
+                raise RuntimeError("The encoder did not open an idle-aware stream")
+
+            def frame():
+                header = child.stdout.read(12)
+                if len(header) != 12:
+                    raise RuntimeError("The idle test stream ended before the frame header")
+                size, tier, gap = struct.unpack("<III", header)
+                if not 0 < size <= 1024 * 1024 or tier != 2:
+                    raise RuntimeError("The idle test changed the selected 30 FPS quality")
+                data = child.stdout.read(size)
+                if len(data) != size:
+                    raise RuntimeError("The idle test stream ended before the frame payload")
+                return gap, data
+
+            def send(command):
+                child.stdin.write(command)
+                child.stdin.flush()
+
+            frame()
+            started = time.monotonic()
+
+            def observe(until):
+                sample_start = time.monotonic()
+                count = timed = size = 0
+                while time.monotonic() - started < until:
+                    gap, data = frame()
+                    count += 1
+                    timed += gap > 0
+                    size += len(data)
+                elapsed = time.monotonic() - sample_start
+                return count / elapsed, timed, 8 * size / elapsed / 1000
+
+            observe(1.15)
+            quiet, timed, quiet_kbps = observe(2.25)
+            if not 3 <= quiet <= 5.5 or timed < 3:
+                raise RuntimeError(f"Quiet capture did not use timed gaps: {quiet:.1f} FPS, {timed} gaps")
+
+            requested = time.monotonic()
+            send(b"i")
+            while time.monotonic() - requested < 0.4:
+                _, data = frame()
+                nals = {match[1][0] & 31 for match in re.finditer(rb"\x00\x00(?:\x00)?\x01(.)", data, re.S)}
+                if {5, 7, 8} <= nals:
+                    break
+            else:
+                raise RuntimeError("Idle capture did not deliver a requested IDR")
+            keyframe_ms = (time.monotonic() - requested) * 1000
+            if keyframe_ms > 400:
+                raise RuntimeError(f"Idle capture delayed the requested IDR by {keyframe_ms:.1f} ms")
+
+            send(b"v")
+            observe(2.9)
+            manual, timed, manual_kbps = observe(3.75)
+            if not 26 <= manual <= 33 or timed:
+                raise RuntimeError(f"Manual quality did not restore normal pacing: {manual:.1f} FPS, {timed} gaps")
+
+            send(b"s")
+            observe(4.15)
+            quiet_again, _, _ = observe(4.65)
+            observe(5.25)
+            resumed, timed, _ = observe(6.5)
+            if not 2.5 <= quiet_again <= 6 or not 26 <= resumed <= 33 or timed:
+                raise RuntimeError(f"Automatic quality did not react to desktop changes: {quiet_again:.1f}/{resumed:.1f} FPS")
+            print(f"NVENC idle {quiet:.1f} FPS ({quiet_kbps:.1f} kbit/s), manual {manual:.1f} FPS "
+                  f"({manual_kbps:.1f} kbit/s), animation resumed at {resumed:.1f} FPS, "
+                  f"idle keyframe {keyframe_ms:.1f} ms.")
+        finally:
+            watchdog.cancel()
+            child.terminate()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Verify requested H.264 keyframes on Windows NVENC hardware")
     parser.add_argument("--encoder", type=Path, default=Path("out/windows/Release/romate-nvenc-probe.exe"))
     parser.add_argument("--high-refresh", action="store_true", help="also verify live 1920x1080 switching to 120 FPS")
     parser.add_argument("--full-hd60", action="store_true", help="also verify live 1920x1080 switching to 60 FPS")
+    parser.add_argument("--idle", action="store_true", help="verify static, moving and manual pacing with timestamps")
     args = parser.parse_args()
     encoder = args.encoder.resolve(strict=True)
     verify(encoder)
@@ -119,3 +199,5 @@ if __name__ == "__main__":
         verify_full_resolution(encoder, high_refresh=False)
     if args.high_refresh:
         verify_full_resolution(encoder, high_refresh=True)
+    if args.idle:
+        verify_idle(encoder)

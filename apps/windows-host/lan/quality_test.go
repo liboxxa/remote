@@ -17,7 +17,7 @@ func TestVideoQualityTracksLossAndHonorsManualSelection(t *testing.T) {
 	quality.command("set/0", now) // Only a running RMA2 encoder enables negotiation.
 	check := func(applied, target int, status string) {
 		t.Helper()
-		gotStatus, gotTarget, _ := quality.frame(applied, 0)
+		gotStatus, gotTarget, _, _ := quality.frame(applied, 0)
 		if gotStatus != status || gotTarget != target {
 			t.Fatalf("status %q, target %d; wanted %q, %d", gotStatus, gotTarget, status, target)
 		}
@@ -105,16 +105,16 @@ func TestVideo120FPSRequiresHighRefreshEncoder(t *testing.T) {
 	now := time.Unix(100, 0)
 	quality.frame(qualityHigh, 0)
 	quality.command("set/3", now)
-	if status, target, _ := quality.frame(qualityHigh, 0); status != "quality/a/2" || target != qualityHigh {
+	if status, target, _, _ := quality.frame(qualityHigh, 0); status != "quality/a/2" || target != qualityHigh {
 		t.Fatalf("a regular encoder accepted 120 FPS: status=%q target=%d", status, target)
 	}
 	quality.frame(qualityHigh, videoHighRefresh)
 	quality.command("set/3", now)
-	if status, target, _ := quality.frame(quality120, videoHighRefresh); status != "quality/3/3/3" || target != quality120 {
+	if status, target, _, _ := quality.frame(quality120, videoHighRefresh); status != "quality/3/3/3" || target != quality120 {
 		t.Fatalf("high-refresh stream did not acknowledge 120 FPS: status=%q target=%d", status, target)
 	}
 	quality.command("set/a", now)
-	if _, target, _ := quality.frame(quality120, videoHighRefresh); target != qualityHigh {
+	if _, target, _, _ := quality.frame(quality120, videoHighRefresh); target != qualityHigh {
 		t.Fatalf("automatic quality retained 120 FPS: target=%d", target)
 	}
 }
@@ -127,16 +127,16 @@ func TestFullHDTracksDecoderPressureAndFallsBackWhenDisplayChanges(t *testing.T)
 	for i := range 8 {
 		quality.command("net/0/30/10/0/0", now.Add(time.Duration(i)*time.Second))
 	}
-	if status, target, _ := quality.frame(quality60, modes); status != "quality/a/4/34" || target != quality60 {
+	if status, target, _, _ := quality.frame(quality60, modes); status != "quality/a/4/34" || target != quality60 {
 		t.Fatalf("automatic quality did not rise to 60 FPS: %q %d", status, target)
 	}
 	quality.command("net/0/30/10/0/80", now.Add(8*time.Second))
 	quality.command("net/0/30/10/0/80", now.Add(9*time.Second))
-	if _, target, _ := quality.frame(quality60, modes); target != qualityHigh {
+	if _, target, _, _ := quality.frame(quality60, modes); target != qualityHigh {
 		t.Fatalf("automatic quality did not react to decoder frame drops: %d", target)
 	}
 	quality.command("set/4", now.Add(10*time.Second))
-	if status, target, _ := quality.frame(qualityHigh, 0); status != "quality/a/2" || target != qualityHigh {
+	if status, target, _, _ := quality.frame(qualityHigh, 0); status != "quality/a/2" || target != qualityHigh {
 		t.Fatalf("quality did not reset when the display lost 60 FPS: %q %d", status, target)
 	}
 }

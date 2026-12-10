@@ -1,6 +1,6 @@
 # 媒体链路
 
-计划从 DXGI 获取 D3D11 桌面纹理，经 GPU 颜色转换到 NV12，交由 Media Foundation H.264 编码，再通过 WebRTC 发送。Android MediaCodec 优先选硬件组件并输出到 Surface。通过时间戳和队列长度定位各阶段延迟。后续评估静态画面降帧、脏区、GPU 零拷贝、动态分辨率、HEVC 和 AV1。
+计划从 DXGI 获取 D3D11 桌面纹理，经 GPU 颜色转换到 NV12，交由 Media Foundation H.264 编码，再通过 WebRTC 发送。Android MediaCodec 优先选硬件组件并输出到 Surface。通过时间戳和队列长度定位各阶段延迟。后续评估脏区、GPU 零拷贝、动态分辨率、HEVC 和 AV1。
 
 锁屏、显示模式变化、设备丢失、旋转及 DPI 均进入真实设备测试。 [DXGI](https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/desktop-dup-api) · [MediaCodec](https://developer.android.com/reference/android/media/MediaCodec)
 
@@ -11,7 +11,9 @@ Windows 探针已验证 DXGI 桌面纹理通过一次 D3D11 GPU 内复制进入 
 
 Windows 使用 DXGI 获得选中显示器的纹理。D3D11 在 GPU 上按原始比例缩放。普通会话上限为 1280×720，NVENC 使用 H.264 Constrained Baseline Level 3.1。全高清会话上限为 1920×1080，60 FPS 用 Level 4.2，支持 120 FPS 的会话用 Level 5.1。Windows 的 Pion 进程通过本地管道逐帧读取 Annex B，封装为加密 WebRTC 视频。Android WebView 报告实际尺寸、解码帧数和近一秒的解码帧率。
 
-Android 的画质菜单提供自动、流畅、均衡和清晰。三个手动档的编码目标分别为 1.0 Mbps / 15 FPS、2.2 Mbps / 24 FPS 和 4.0 Mbps / 30 FPS。切换时 NVENC 在同一编码会话重设目标，并生成 IDR。主机根据实际生效档更新 RTP 时间戳节拍并回报给 Android。静态桌面沿用最近纹理。静态检测、动态分辨率及零复制封装待实现。 [NVENC 编程指南](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.0/nvenc-video-encoder-api-prog-guide/) · [画质协议](PROTOCOL.md#会话内画质)
+Android 的画质菜单提供自动、流畅、均衡和清晰。三个手动档的编码目标分别为 1.0 Mbps / 15 FPS、2.2 Mbps / 24 FPS 和 4.0 Mbps / 30 FPS。切换时 NVENC 在同一编码会话重设目标，并生成 IDR。主机根据实际生效档更新 RTP 时间戳节拍并回报给 Android。 [NVENC 编程指南](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.0/nvenc-video-encoder-api-prog-guide/) · [画质协议](PROTOCOL.md#会话内画质)
+
+自动画质在 DXGI 连续 200 毫秒没有新的桌面图像时，复用最近一次纹理，以约 4 FPS 编码和发送。采集和读取编码命令仍按当前档位检查，桌面变化、新档位或关键帧请求可以提前触发编码。主机将跳过的时间计入视频 RTP 时钟，避免静止期间与 Opus 时钟的累计偏移。手动档维持选定帧率。 [DXGI 帧信息](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_2/ns-dxgi1_2-dxgi_outdupl_frame_info) · [RTP 时间戳](https://www.rfc-editor.org/rfc/rfc3550.html#section-5.1)
 
 设备支持 60 FPS 时，画质菜单提供 60 FPS 档，目标码率 8 Mbps。自动模式可按网络和解码反馈升到 60 FPS，或降回 30、24、15 FPS。Windows 当前显示刷新率接近或超过 120 Hz，且 NVENC 和 Android 硬件解码、屏幕模式符合条件时，画质菜单加入 120 FPS 档，目标码率为 14 Mbps。Android 在编码器确认换档后向系统请求可用的高刷新率。切换显示器后，如新屏幕无法提供当前档位，自动恢复可用画质。 [Android 编解码能力](https://developer.android.com/reference/android/media/MediaCodecInfo.VideoCapabilities) · [Android 屏幕帧率](https://developer.android.com/media/optimize/performance/frame-rate)
 

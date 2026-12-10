@@ -10,13 +10,15 @@ Android 校验会话证书指纹、有时效的证书及 IP 主机名，经 TLS 
 
 ## Windows 编码进程管道
 
-标准输出以四字节 ASCII `RMA1` 至 `RMA4` 开头，随后为两个 32 位无符号小端尺寸。宽高为偶数，保留原始比例。普通管道上限为 1280×720。每个访问单元包含 32 位无符号小端码流长度、在 `RMA2` 及更新版本中出现的 32 位无符号小端生效档位，以及至多 1 MiB 的 Annex B H.264 字节。主机写入 ASCII `0`、`1`、`2` 请求 15、24、30 FPS。`RMA1` 保留 30 FPS 样本节拍。编码进程约每两秒插入带 SPS/PPS 的 IDR，换档也请求 IDR。管道仅存在于 Windows 进程之间。
+标准输出以四字节 ASCII `RMA1` 至 `RMA5` 开头，随后为两个 32 位无符号小端尺寸。宽高为偶数，保留原始比例。普通管道上限为 1280×720。每个访问单元包含 32 位无符号小端码流长度、在 `RMA2` 及更新版本中出现的 32 位无符号小端生效档位，以及至多 1 MiB 的 Annex B H.264 字节。主机写入 ASCII `0`、`1`、`2` 请求 15、24、30 FPS。`RMA1` 保留 30 FPS 样本节拍。编码进程约每两秒插入带 SPS/PPS 的 IDR，换档也请求 IDR。管道仅存在于 Windows 进程之间。
 
 当控制端的 H.264 视频 offer 在 `recvonly` 媒体轨上为 `42e01f` 声明 `max-recv-level=e033`、`level-asymmetry-allowed=1` 和 `packetization-mode=1` 时，主机可用 `ROMATE_VIDEO_HFR=1` 请求高刷新率管道。编码端在自身能力符合条件时回报 `RMA3`，采用 Level 5.1 并允许最高 1920×1080，以及额外命令 `3` 对应 120 FPS。 [RFC 6184](https://www.rfc-editor.org/rfc/rfc6184.html#section-8.2.2)
 
 支持 1080p60 的接收端另外声明会话属性 `a=x-romate-quality:4`，H.264 的 `max-recv-level` 使用 `e02a` 或 `e033`。主机用 `ROMATE_VIDEO_FHD=1` 请求该档。编码器确认能力后回报 `RMA4`，在尺寸后追加 32 位无符号小端能力掩码。最低位表示支持 60 FPS 的命令 `4`，次低位表示还支持 120 FPS 的命令 `3`。同时支持两档时用 Level 5.1，仅支持 60 FPS 时用 Level 4.2。尺寸上限均为 1920×1080。 [RFC 6184](https://www.rfc-editor.org/rfc/rfc6184.html#section-8.2.2)
 
 H.264 SDP 协商支持 `nack pli`。Windows 接收与当前发送轨 SSRC 匹配的 PLI，将请求合并并限至每秒一次。运行 `RMA2` 及更新版本的主机向标准输入写入 ASCII `i`，编码器随下一帧输出 IDR、SPS 和 PPS。 [RFC 4585](https://www.rfc-editor.org/rfc/rfc4585.html#section-6.3.1)
+
+主机通过 `ROMATE_VIDEO_IDLE=1` 开启桌面采集的 `RMA5`。尺寸字段之后带与 `RMA4` 格式相同的 32 位能力掩码，可为零。每个访问单元在生效档位之后增加 32 位无符号小端字段，表示距上一个样本超出其档位周期的额外微秒数，上限 10 秒。常规帧间隔填零。主机将额外时间加到本帧的 90 kHz RTP 时间戳。命令 `s` 允许静止时降帧，命令 `v` 恢复固定节拍。 [RTP 时间戳](https://www.rfc-editor.org/rfc/rfc3550.html#section-5.1)
 
 ## 会话内画质
 

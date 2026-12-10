@@ -139,7 +139,7 @@ func (q *videoQuality) command(command string, now time.Time) {
 	}
 }
 
-func (q *videoQuality) frame(applied int, modes videoModes) (string, int, uint64) {
+func (q *videoQuality) frame(applied int, modes videoModes) (string, int, uint64, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.available = true
@@ -158,7 +158,7 @@ func (q *videoQuality) frame(applied int, modes videoModes) (string, int, uint64
 	case videoHighRefresh | videoFullHD:
 		status += "/34"
 	}
-	return status, q.target, q.revision
+	return status, q.target, q.revision, q.mode == qualityAuto
 }
 
 func (q *videoQuality) requestKeyframe(now time.Time) {

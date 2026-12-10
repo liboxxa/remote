@@ -19,6 +19,7 @@ const (
 
 type mediaSource func(context.Context, func(media.Sample) error) error
 type videoEncoder func(videoModes, *videoQuality, func(string) bool) mediaSource
+type videoFrameGap time.Duration
 
 type sessionSources struct {
 	clipboard      *desktopClipboard
@@ -41,6 +42,7 @@ func processEncoder(executable string, diagnostics io.Writer, options ...string)
 		return processMedia(executable, diagnostics, true, offered, func(input io.Reader, commands io.Writer, write func(media.Sample) error) error {
 			requested, sentStatus := qualityHigh, ""
 			var sentRevision uint64
+			idlePacing := true
 			return readVideoFrames(input, offered, func(sample media.Sample, applied int, modes videoModes) error {
 				if err := write(sample); err != nil {
 					return err
@@ -48,13 +50,21 @@ func processEncoder(executable string, diagnostics io.Writer, options ...string)
 				if applied < 0 {
 					return nil
 				}
-				pendingStatus, target, revision := quality.frame(applied, modes)
-				var command [2]byte
+				pendingStatus, target, revision, automatic := quality.frame(applied, modes)
+				var command [3]byte
 				length := 0
 				if target != requested {
 					command[length] = byte('0' + target)
 					length++
 					requested = target
+				}
+				if automatic != idlePacing {
+					command[length] = 'v'
+					if automatic {
+						command[length] = 's'
+					}
+					length++
+					idlePacing = automatic
 				}
 				if quality.takeKeyframe(time.Now()) {
 					command[length] = 'i'
@@ -95,7 +105,7 @@ func processMedia(executable string, diagnostics io.Writer, commands bool, modes
 			if modes&videoFullHD != 0 {
 				fullHD = "1"
 			}
-			process.Env = append(process.Environ(), "ROMATE_VIDEO_HFR="+highRefresh, "ROMATE_VIDEO_FHD="+fullHD)
+			process.Env = append(process.Environ(), "ROMATE_VIDEO_HFR="+highRefresh, "ROMATE_VIDEO_FHD="+fullHD, "ROMATE_VIDEO_IDLE=1")
 			input, err = process.StdinPipe()
 			if err != nil {
 				return err
@@ -137,13 +147,13 @@ func readVideoFrames(input io.Reader, offered videoModes, write func(media.Sampl
 	case "RMA1", "RMA2":
 	case "RMA3":
 		modes = videoHighRefresh
-	case "RMA4":
+	case "RMA4", "RMA5":
 		var options [4]byte
 		if _, err := io.ReadFull(input, options[:]); err != nil {
 			return fmt.Errorf("read media capabilities: %w", err)
 		}
 		modes = videoModes(binary.LittleEndian.Uint32(options[:]))
-		if modes&videoFullHD == 0 {
+		if version == "RMA4" && modes&videoFullHD == 0 {
 			return errors.New("invalid full HD media header")
 		}
 	default:
@@ -159,9 +169,12 @@ func readVideoFrames(input io.Reader, offered videoModes, write func(media.Sampl
 		width%2 != 0 || height < 2 || height > maxHeight || height%2 != 0 {
 		return errors.New("invalid media header")
 	}
-	var fields [8]byte
+	var fields [12]byte
 	headerSize := 4
 	if version != "RMA1" {
+		headerSize = 8
+	}
+	if version == "RMA5" {
 		headerSize = len(fields)
 	}
 	for {
@@ -181,11 +194,21 @@ func readVideoFrames(input io.Reader, offered videoModes, write func(media.Sampl
 			applied = int(tier)
 			duration = time.Second / time.Duration(qualityFPS[applied])
 		}
-		frame := make([]byte, size)
-		if _, err := io.ReadFull(input, frame); err != nil {
+		sample := media.Sample{Duration: duration}
+		if version == "RMA5" {
+			gap := binary.LittleEndian.Uint32(fields[8:12])
+			if gap > 10_000_000 {
+				return errors.New("invalid encoder idle gap")
+			}
+			if gap > 0 {
+				sample.Metadata = videoFrameGap(time.Duration(gap) * time.Microsecond)
+			}
+		}
+		sample.Data = make([]byte, size)
+		if _, err := io.ReadFull(input, sample.Data); err != nil {
 			return fmt.Errorf("read H.264 access unit: %w", err)
 		}
-		if err := write(media.Sample{Data: frame, Duration: duration}, applied, modes); err != nil {
+		if err := write(sample, applied, modes); err != nil {
 			return err
 		}
 	}

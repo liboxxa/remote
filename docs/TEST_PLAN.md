@@ -95,6 +95,8 @@ python scripts/Test-SavedDeviceEmulator.py --signal https://192.168.1.30:4852 --
 
 双端 Pion 测试从接收端发送真实 RTCP PLI，核对视频源收到请求。具备 NVIDIA 编码硬件时运行 `python scripts/Test-NvencStream.py`，验证周期关键帧到期前可主动请求同时带 SPS 和 PPS 的 IDR。请求频率上限由 Go 用例覆盖。
 
+运行 `python scripts/Test-NvencStream.py --idle`，在同一 NVENC 流中生成变化、静止、手动固定 30 FPS 和恢复自动变化的样本，记录输出帧率、H.264 码率和静止期间的关键帧响应。Go 的 `TestDesktopIdleGapAdvancesRTPClock` 验证静止期间省略的帧不会让视频 RTP 时间戳落后，并拒绝非法间隔。用 `Test-LanEmulator.py --desktop --full-hd60` 复跑实际桌面会话和手动 60/30 FPS 切换。
+
 追加 `Test-NvencStream.py --full-hd60` 检查 1080p60 的码流和帧节拍。运行 Go 用例 `TestNVENCFullHDWebRTC` 检查 WebRTC 环回，再用 `Test-LanEmulator.py --full-hd60` 观察真实桌面的 Android 解码帧率和切回清晰档后的变化。
 
 ### 会话内显示器切换

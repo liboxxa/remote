@@ -31,16 +31,15 @@ func newVideoTrack() (*videoTrack, error) {
 func (v *videoTrack) write(sample media.Sample) (uint32, error) {
 	now := time.Now()
 	if !v.lastWrite.IsZero() {
-		// A hardware encoder can leave a gap when switching outputs. Keep video time
-		// advancing with the Opus clock across that gap.
-		if gap := now.Sub(v.lastWrite) - v.lastFrame; gap > 250*time.Millisecond {
-			v.packetizer.SkipSamples(uint32(gap.Nanoseconds() * 90000 / int64(time.Second)))
+		if gap, ok := sample.Metadata.(videoFrameGap); ok {
+			v.packetizer.SkipSamples(v.ticks(time.Duration(gap)))
+		} else if gap := now.Sub(v.lastWrite) - v.lastFrame; gap > 250*time.Millisecond {
+			// Keep the clock advancing while replacing the capture process on display switch.
+			v.packetizer.SkipSamples(v.ticks(gap))
 		}
 	}
 	v.lastWrite, v.lastFrame = now, sample.Duration
-	ticks := sample.Duration.Nanoseconds()*90000 + v.fraction
-	v.fraction = ticks % int64(time.Second)
-	packets := v.packetizer.Packetize(sample.Data, uint32(ticks/int64(time.Second)))
+	packets := v.packetizer.Packetize(sample.Data, v.ticks(sample.Duration))
 	if len(packets) == 0 {
 		return 0, errors.New("H.264 access unit produced no RTP packets")
 	}
@@ -51,4 +50,10 @@ func (v *videoTrack) write(sample media.Sample) (uint32, error) {
 		}
 	}
 	return packets[0].Timestamp, errors.Join(writes...)
+}
+
+func (v *videoTrack) ticks(duration time.Duration) uint32 {
+	ticks := duration.Nanoseconds()*90000 + v.fraction
+	v.fraction = ticks % int64(time.Second)
+	return uint32(ticks / int64(time.Second))
 }

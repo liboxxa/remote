@@ -68,7 +68,7 @@ struct FrameSize {
     UINT height;
 };
 
-enum class Mode { patternProbe, desktopProbe, patternStream, desktopStream };
+enum class Mode { patternProbe, desktopProbe, patternStream, desktopStream, idlePatternStream };
 
 struct Quality {
     unsigned bitrate;
@@ -93,7 +93,7 @@ HANDLE qualityPipe() {
     return input != INVALID_HANDLE_VALUE && GetFileType(input) == FILE_TYPE_PIPE ? input : nullptr;
 }
 
-void readCommands(HANDLE input, unsigned modes, unsigned& requested, bool& forceIdr) {
+void readCommands(HANDLE input, unsigned modes, unsigned& requested, bool& forceIdr, bool& automatic) {
     DWORD available = 0;
     if (!input || !PeekNamedPipe(input, nullptr, 0, nullptr, &available, nullptr) || !available) {
         return;
@@ -109,6 +109,8 @@ void readCommands(HANDLE input, unsigned modes, unsigned& requested, bool& force
                 requested = static_cast<unsigned>(command - '0');
             } else if (command == 'i') {
                 forceIdr = true;
+            } else if (command == 's' || command == 'v') {
+                automatic = command == 's';
             }
         }
     }
@@ -133,29 +135,34 @@ void writeWord(std::uint32_t value) {
     std::cout.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
 }
 
-void beginStream(FrameSize size, bool adaptive, unsigned modes) {
+void beginStream(FrameSize size, bool adaptive, unsigned modes, bool idlePacing) {
     const int output = _fileno(stdout);
     if (_isatty(output) || _setmode(output, _O_BINARY) < 0) {
         throw std::runtime_error("Binary video requires a pipe or redirected output");
     }
-    if (modes & fullHDMode) std::cout.write("RMA4", 4);
+    if (idlePacing) std::cout.write("RMA5", 4);
+    else if (modes & fullHDMode) std::cout.write("RMA4", 4);
     else std::cout.write(modes & highRefreshMode ? "RMA3" : adaptive ? "RMA2" : "RMA1", 4);
     writeWord(size.width);
     writeWord(size.height);
-    if (modes & fullHDMode) writeWord(modes);
+    if (idlePacing || (modes & fullHDMode)) writeWord(modes);
     std::cout.flush();
     if (!std::cout) {
         throw std::runtime_error("Could not write media stream header");
     }
 }
 
-void writeAccessUnit(const NV_ENC_LOCK_BITSTREAM& packet, std::optional<unsigned> quality) {
+void writeAccessUnit(const NV_ENC_LOCK_BITSTREAM& packet, std::optional<unsigned> quality,
+                     std::optional<std::uint32_t> idleGapMicros) {
     if (packet.bitstreamSizeInBytes > 1024 * 1024) {
         throw std::runtime_error("Encoded frame exceeds stream limit");
     }
     writeWord(packet.bitstreamSizeInBytes);
     if (quality) {
         writeWord(*quality);
+    }
+    if (idleGapMicros) {
+        writeWord(*idleGapMicros);
     }
     std::cout.write(static_cast<const char*>(packet.bitstreamBufferPtr), packet.bitstreamSizeInBytes);
     std::cout.flush();
@@ -457,7 +464,7 @@ struct PacketResult {
 };
 
 PacketResult encode(NvSession& session, unsigned frame, FrameSize size, bool streaming,
-                    std::optional<unsigned> quality, bool forceIdr) {
+                    std::optional<unsigned> quality, bool forceIdr, std::optional<std::uint32_t> idleGapMicros) {
     NV_ENC_MAP_INPUT_RESOURCE mapped{};
     mapped.version = NV_ENC_MAP_INPUT_RESOURCE_VER;
     mapped.registeredResource = session.resource;
@@ -488,14 +495,15 @@ PacketResult encode(NvSession& session, unsigned frame, FrameSize size, bool str
         throw std::runtime_error("NVENC returned an empty packet or unexpected timestamp");
     }
     if (streaming) {
-        writeAccessUnit(bitstream, quality);
+        writeAccessUnit(bitstream, quality, idleGapMicros);
     }
     return {bitstream.bitstreamSizeInBytes, bitstream.pictureType == NV_ENC_PIC_TYPE_IDR};
 }
 
 void runProbe(Mode mode, std::string_view displayName) {
     const bool desktop = mode == Mode::desktopProbe || mode == Mode::desktopStream;
-    const bool streaming = mode == Mode::patternStream || mode == Mode::desktopStream;
+    const bool idlePattern = mode == Mode::idlePatternStream;
+    const bool streaming = mode == Mode::patternStream || mode == Mode::desktopStream || idlePattern;
     const auto commands = streaming ? qualityPipe() : nullptr;
     const auto library = std::unique_ptr<std::remove_pointer_t<HMODULE>, decltype(&FreeLibrary)>(
         LoadLibraryExW(L"nvEncodeAPI64.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32), &FreeLibrary);
@@ -518,6 +526,7 @@ void runProbe(Mode mode, std::string_view displayName) {
     };
     const bool highRefreshRequested = requestedMode(L"ROMATE_VIDEO_HFR");
     const bool fullHDRequested = requestedMode(L"ROMATE_VIDEO_FHD");
+    const bool idlePacing = (desktop || idlePattern) && requestedMode(L"ROMATE_VIDEO_IDLE");
     NvSession session;
     openSession(session, library.get(), device.Get());
     FrameSize desktopSize = highRefreshRequested || fullHDRequested ? fullHDSize : FrameSize{320, 180};
@@ -581,14 +590,19 @@ void runProbe(Mode mode, std::string_view displayName) {
     const auto start = Clock::now();
     const auto deadline = start + std::chrono::seconds(5);
     if (streaming) {
-        beginStream(size, commands != nullptr, modes);
+        beginStream(size, commands != nullptr, modes, idlePacing);
     }
     const auto timer = std::unique_ptr<std::remove_pointer_t<HANDLE>, decltype(&CloseHandle)>(
         modes ? CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
                                              TIMER_MODIFY_STATE | SYNCHRONIZE) : nullptr, &CloseHandle);
     bool haveDesktop = false;
+    bool automatic = true;
+    bool skipped = false;
     auto nextFrame = start;
     auto nextIdr = start + std::chrono::seconds(2);
+    auto lastChange = start;
+    auto lastEncoded = start;
+    std::chrono::nanoseconds lastInterval{};
     auto requested = defaultQuality;
     auto attempted = requested;
     auto applied = requested;
@@ -596,19 +610,23 @@ void runProbe(Mode mode, std::string_view displayName) {
     while (streaming || (frames < frameCount && (!desktop || Clock::now() < deadline))) {
         if (streaming) {
             waitUntil(nextFrame, timer.get());
-            readCommands(commands, modes, requested, forceIdr);
+            readCommands(commands, modes, requested, forceIdr, automatic);
             if (requested != attempted) {
                 attempted = requested;
                 if (requested != applied && reconfigure(session, qualities[requested])) {
                     applied = requested;
+                    forceIdr = true;
                 }
             }
-            const auto frameInterval = std::chrono::nanoseconds(1'000'000'000 / qualities[applied].fps);
+        }
+        const auto frameInterval = std::chrono::nanoseconds(1'000'000'000 / qualities[applied].fps);
+        if (streaming) {
             nextFrame = std::max(nextFrame + frameInterval, Clock::now());
         }
+        bool updated = true;
         if (desktop) {
-            const bool updated = copyDesktopFrame(duplication.Get(), context.Get(), desktopCopy.Get(),
-                                                  captureSize, streaming ? 0 : 100);
+            updated = copyDesktopFrame(duplication.Get(), context.Get(), desktopCopy.Get(),
+                                       captureSize, streaming ? 0 : 100);
             if (updated && scaler) {
                 scaler->draw(context.Get());
             }
@@ -621,16 +639,35 @@ void runProbe(Mode mode, std::string_view displayName) {
             }
         } else {
             // D3D11 直接生成有变化的测试纹理。
-            const std::array<float, 4> rgba{static_cast<float>(frames % 30) / 30.0f,
-                                            0.25f, 0.65f, 1.0f};
-            context->ClearRenderTargetView(view.Get(), rgba.data());
+            const auto elapsed = Clock::now() - start;
+            updated = !idlePattern || elapsed < std::chrono::milliseconds(750) || elapsed >= std::chrono::seconds(5);
+            if (updated) {
+                const std::array<float, 4> rgba{static_cast<float>(frames % 30) / 30.0f, 0.25f, 0.65f, 1.0f};
+                context->ClearRenderTargetView(view.Get(), rgba.data());
+            }
         }
-        context->Flush();
-        if (streaming && Clock::now() >= nextIdr) {
+        const auto now = Clock::now();
+        if (updated) lastChange = now;
+        if (streaming && now >= nextIdr) {
             forceIdr = true;
         }
+        if (idlePacing && automatic && !forceIdr && now - lastChange >= std::chrono::milliseconds(200) &&
+            now - lastEncoded < std::chrono::milliseconds(250)) {
+            skipped = true;
+            continue;
+        }
+        std::optional<std::uint32_t> idleGapMicros;
+        if (idlePacing) {
+            const auto extra = skipped ? std::chrono::duration_cast<std::chrono::microseconds>(
+                now - lastEncoded - lastInterval).count() : 0;
+            idleGapMicros = static_cast<std::uint32_t>(std::clamp<std::int64_t>(extra, 0, 10'000'000));
+        }
+        skipped = false;
+        lastEncoded = now;
+        lastInterval = frameInterval;
+        context->Flush();
         const auto packet = encode(session, frames, size, streaming,
-                                   commands ? std::optional{applied} : std::nullopt, forceIdr);
+                                   commands ? std::optional{applied} : std::nullopt, forceIdr, idleGapMicros);
         if (packet.idr) {
             nextIdr = Clock::now() + std::chrono::seconds(2);
         }
@@ -672,6 +709,8 @@ int main(int argc, char* argv[]) {
             if (argc == 3) display = argv[2];
         } else if (argc == 2 && argument == "--stream-test-pattern") {
             mode = Mode::patternStream;
+        } else if (argc == 2 && argument == "--stream-test-idle") {
+            mode = Mode::idlePatternStream;
         } else if (argc == 2 && argument == "--list-displays") {
             list = true;
         } else {
@@ -679,7 +718,7 @@ int main(int argc, char* argv[]) {
         }
     }
     if (!valid) {
-        std::cerr << "Usage: romate-nvenc-probe [--desktop|--stream [DISPLAYn]|--stream-test-pattern|--list-displays]\n";
+        std::cerr << "Usage: romate-nvenc-probe [--desktop|--stream [DISPLAYn]|--stream-test-pattern|--stream-test-idle|--list-displays]\n";
         return 2;
     }
     try {
