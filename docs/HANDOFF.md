@@ -14,4 +14,5 @@
 - `scripts/fixtures/turn-relay` 提供仅向指定测试地址转发的本机 TURN 中继。`--restart-relay tcp` 和 `--restart-relay udp` 验证已批准会话从直连切到中继，并核对连续增加的解码帧与 Android 显示的传输协议。 [实测步骤](BUILD_GUIDE.md#在模拟器验证-turn-兜底)
 - `apps/windows-host/audio_capture.cpp` 环回采集默认播放设备并编码 Opus。`apps/windows-host/lan/audio.go` 根据已批准会话上的声音请求启停采集。模拟器脚本核对真实音频、停发回执和进程退出。`--withhold-audio` 验证仅批准画面的情况，`--legacy-audio` 验证新旧端点混用。 [构建和验收](BUILD_GUIDE.md#windows-系统声音)
 - `apps/windows-host/desktop` 是 WPF 窗口与托盘入口。`apps/windows-host/lan/desktop.go` 实现 `-desktop-ui` 本地管道，复用原有配对与逐次审批。通过 `Build-WindowsDesktop.ps1 -Smoke` 检查界面并启动实际环回主机，`Test-LanEmulator.py --desktop-events` 走相同后端。 [图形版验收](TEST_PLAN.md#windows-图形被控端)
+- `apps/windows-host/lan/clipboard.go` 实现逐次批准的文本剪贴板，用独立可靠通道传输。Android 会话栏与 Windows 分享页提供手动读写入口。`--clipboard` 用合成文本验证双向传输，可与 `--loss-seconds 7` 一起测试恢复；`--withhold-clipboard` 验证未批准的会话。 [测试步骤](TEST_PLAN.md#文本剪贴板)
 - 真机测试按用户安排后置。独立公网端点的直连、中继和实际网络切换待测。

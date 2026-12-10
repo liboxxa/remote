@@ -118,6 +118,13 @@ func testPairedPeers(t *testing.T, control, recoverControl bool) {
 	}
 	var approved atomic.Bool
 	var captured atomic.Bool
+	clipboardEvents := make(chan hostEvent, 20)
+	report := hostEvents(func(event hostEvent) { clipboardEvents <- event })
+	clipboard := &desktopClipboard{report: report}
+	var clipboardSource *desktopClipboard
+	if recoverControl {
+		clipboardSource = clipboard
+	}
 	sessionDone := make(chan (<-chan struct{}), 1)
 	expected := []byte{0x65, 0x88, 0x84, 0x21}
 	relay := func(ctx context.Context, send func(media.Sample) error) error {
@@ -143,7 +150,8 @@ func testPairedPeers(t *testing.T, control, recoverControl bool) {
 		approved.Store(true)
 		return true
 	}, func(request context.Context, sdp string) (string, error) {
-		answer, closed, err := prepareSession(request, ctx, stop, ip, sessionSources{video: relay}, sdp, factory, nil)
+		answer, closed, err := prepareSession(request, ctx, stop, ip,
+			sessionSources{video: relay, clipboard: clipboardSource}, sdp, factory, report)
 		sessionDone <- closed
 		return answer, err
 	})
@@ -202,6 +210,14 @@ func testPairedPeers(t *testing.T, control, recoverControl bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	clip, err := controller.CreateDataChannel(clipboardChannel, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clipClosed := make(chan struct{})
+	clip.OnClose(func() { close(clipClosed) })
+	frames := make(chan webrtc.DataChannelMessage, 8)
+	clip.OnMessage(func(message webrtc.DataChannelMessage) { frames <- message })
 	rejected := make(chan struct{})
 	grant := make(chan string, 4)
 	input.OnClose(func() { close(rejected) })
@@ -282,6 +298,7 @@ func testPairedPeers(t *testing.T, control, recoverControl bool) {
 			t.Fatal("authorized key was not delivered")
 		}
 		if recoverControl {
+			epoch := exchangeClipboard(t, ctx, clipboard, clipboardEvents, clip, frames, "")
 			select {
 			case <-established:
 			case <-ctx.Done():
@@ -291,6 +308,7 @@ func testPairedPeers(t *testing.T, control, recoverControl bool) {
 			if mode := nextControlMessage(); mode != "paused" {
 				t.Fatalf("lost heartbeat did not pause input: %q", mode)
 			}
+			waitClipboardEvent(t, ctx, clipboardEvents, "clipboard-unavailable")
 			dropPongs.Store(false)
 			barrier := nextControlMessage()
 			if !strings.HasPrefix(barrier, "sync/") {
@@ -305,6 +323,7 @@ func testPairedPeers(t *testing.T, control, recoverControl bool) {
 			if mode := nextControlMessage(); mode != "enabled" {
 				t.Fatalf("expected control after acknowledging the barrier, got %q", mode)
 			}
+			exchangeClipboard(t, ctx, clipboard, clipboardEvents, clip, frames, epoch)
 			if err := input.Send([]byte{inputKey, 'C', 1}); err != nil {
 				t.Fatal(err)
 			}
@@ -321,6 +340,13 @@ func testPairedPeers(t *testing.T, control, recoverControl bool) {
 			t.Fatal("view-only connection did not close the input channel")
 		}
 	}
+	if clipboardSource == nil {
+		select {
+		case <-clipClosed:
+		case <-ctx.Done():
+			t.Fatal("the host left the clipboard channel open without a grant")
+		}
+	}
 	if err := channel.SendText("stop"); err != nil {
 		t.Fatal(err)
 	}
@@ -329,6 +355,9 @@ func testPairedPeers(t *testing.T, control, recoverControl bool) {
 	case <-closed:
 	case <-deadline.Done():
 		t.Fatal("remote stop did not close the media process")
+	}
+	if clipboardSource != nil {
+		waitClipboardEvent(t, deadline, clipboardEvents, "clipboard-unavailable")
 	}
 	if control {
 		want := "key 65 true,key 65 false,close"
@@ -341,4 +370,71 @@ func testPairedPeers(t *testing.T, control, recoverControl bool) {
 	} else if len(device.seen) != 0 {
 		t.Fatalf("view-only input reached the desktop: %v", device.seen)
 	}
+}
+
+func waitClipboardEvent(t *testing.T, ctx context.Context, events <-chan hostEvent, kind string) hostEvent {
+	t.Helper()
+	for {
+		select {
+		case event := <-events:
+			if event.Type == kind {
+				return event
+			}
+			if strings.HasPrefix(event.Type, "clipboard-") {
+				t.Fatalf("got unexpected clipboard event %q while waiting for %q", event.Type, kind)
+			}
+		case <-ctx.Done():
+			t.Fatalf("clipboard event %q did not arrive", kind)
+		}
+	}
+}
+
+func exchangeClipboard(t *testing.T, ctx context.Context, desktop *desktopClipboard, events <-chan hostEvent,
+	channel *webrtc.DataChannel, frames <-chan webrtc.DataChannelMessage, previousEpoch string) string {
+	t.Helper()
+	next := func() webrtc.DataChannelMessage {
+		select {
+		case message := <-frames:
+			return message
+		case <-ctx.Done():
+			t.Fatal("clipboard frame did not arrive")
+			return webrtc.DataChannelMessage{}
+		}
+	}
+	if previousEpoch != "" {
+		if message := next(); !message.IsString || string(message.Data) != "paused/"+previousEpoch {
+			t.Fatal("the peer was not told to drop the old clipboard epoch")
+		}
+	}
+	epoch := waitClipboardEvent(t, ctx, events, "clipboard-ready").Code
+	if message := next(); !message.IsString || string(message.Data) != "ready/"+epoch ||
+		epoch == previousEpoch || len(epoch) != clipboardEpoch {
+		t.Fatal("the endpoints did not establish a fresh clipboard epoch")
+	}
+	for _, invalid := range [][]byte{
+		append([]byte(epoch), 0xff), []byte(epoch + "a\x00b"),
+		[]byte(epoch + strings.Repeat("x", clipboardLimit+1)), []byte(previousEpoch + "stale"),
+	} {
+		if err := channel.Send(invalid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	text := strings.Repeat("a", 980) + "临时文字\n🧪\r\n "
+	if len(text) != clipboardLimit {
+		t.Fatalf("invalid test fixture size %d", len(text))
+	}
+	if err := channel.Send([]byte(epoch + text)); err != nil {
+		t.Fatal(err)
+	}
+	if event := waitClipboardEvent(t, ctx, events, "clipboard-text"); event.Text != text {
+		t.Fatal("the Windows host accepted an invalid frame or changed the clipboard text")
+	}
+	encoded := base64.StdEncoding.EncodeToString([]byte(text))
+	desktop.sendLocal(ctx, previousEpoch+" "+encoded)
+	desktop.sendLocal(ctx, epoch+" "+encoded)
+	waitClipboardEvent(t, ctx, events, "clipboard-sent")
+	if message := next(); message.IsString || string(message.Data) != epoch+text {
+		t.Fatal("the clipboard peer received stale or altered Windows text")
+	}
+	return epoch
 }

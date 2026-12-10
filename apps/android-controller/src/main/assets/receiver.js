@@ -1,5 +1,7 @@
 const screenVideo = document.querySelector('video');
 let session;
+const clipboardLimit = 1000;
+const clipboardEpochLength = 16;
 
 window.stopReceiver = function () {
     const previous = session;
@@ -31,6 +33,59 @@ window.setReceiverAudio = function (id, enabled) {
         sendAudioRequest(receiver);
     }
 };
+
+window.sendReceiverClipboard = function (id, epoch, text) {
+    const receiver = session;
+    if (receiver?.id !== id || receiver.clipboardEpoch !== epoch || !epoch ||
+        receiver.recovering || receiver.peer.connectionState !== 'connected' ||
+        text.includes('\0') || receiver.clipboard.readyState !== 'open' ||
+        receiver.clipboard.bufferedAmount > clipboardLimit + clipboardEpochLength ||
+        performance.now() - receiver.lastClipboardSend < 250) return false;
+    const payload = new TextEncoder().encode(epoch + text);
+    if (payload.length <= clipboardEpochLength || payload.length > clipboardLimit + clipboardEpochLength) return false;
+    try {
+        receiver.clipboard.send(payload);
+        receiver.lastClipboardSend = performance.now();
+        return true;
+    } catch {
+        return false;
+    }
+};
+
+function clearReceiverClipboard(receiver) {
+    if (receiver.clipboardEpoch) receiver.previousClipboardEpoch = receiver.clipboardEpoch;
+    receiver.clipboardEpoch = '';
+    RomateLink.clipboardState(receiver.id, '');
+}
+
+function handleClipboardMessage(receiver, data) {
+    if (session !== receiver) return;
+    if (typeof data === 'string') {
+        const ready = /^ready\/([a-f0-9]{16})$/.exec(data);
+        if (ready && ready[1] !== receiver.previousClipboardEpoch) {
+            receiver.clipboardEpoch = ready[1];
+            receiver.lastClipboardReceive = receiver.lastClipboardSend = -Infinity;
+            if (!receiver.recovering) RomateLink.clipboardState(receiver.id, ready[1]);
+        } else if (data === 'paused/' + receiver.clipboardEpoch) {
+            clearReceiverClipboard(receiver);
+        }
+        return;
+    }
+    const now = performance.now();
+    if (!receiver.clipboardEpoch || receiver.recovering || receiver.peer.connectionState !== 'connected' ||
+        !(data instanceof ArrayBuffer) || data.byteLength <= clipboardEpochLength ||
+        data.byteLength > clipboardLimit + clipboardEpochLength || now - receiver.lastClipboardReceive < 250) return;
+    const decode = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+    try {
+        if (decode.decode(data.slice(0, clipboardEpochLength)) !== receiver.clipboardEpoch) return;
+        const text = decode.decode(data.slice(clipboardEpochLength));
+        if (text.includes('\0')) return;
+        receiver.lastClipboardReceive = now;
+        RomateLink.clipboardText(receiver.id, receiver.clipboardEpoch, text);
+    } catch {
+        // The peer sent an invalid UTF-8 text frame.
+    }
+}
 
 function sendAudioRequest(receiver) {
     if (receiver.audioSequence === receiver.sentAudioSequence) return;
@@ -122,6 +177,7 @@ async function reportStats(receiver) {
                 receiver.recovering = 0;
                 screenVideo.muted = !receiver.playAudio;
                 RomateLink.report(receiver.id, 'connected');
+                if (receiver.clipboardEpoch) RomateLink.clipboardState(receiver.id, receiver.clipboardEpoch);
                 receiver.input.transport(true);
             } else if (receiver.peer.connectionState !== 'connected') {
                 return;
@@ -164,6 +220,7 @@ function holdReceiver(receiver) {
     receiver.resumeFrames = null;
     screenVideo.muted = true;
     receiver.input.transport(false);
+    clearReceiverClipboard(receiver);
     RomateLink.report(receiver.id, 'recovering');
     sendSession(receiver.pulse, 'pause');
 }
@@ -214,17 +271,24 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
         const peer = new RTCPeerConnection({ iceServers });
         const control = peer.createDataChannel('romate-session/1');
         const pulse = peer.createDataChannel('romate-health/1', { ordered: false, maxRetransmits: 0 });
+        const clipboard = peer.createDataChannel('romate-clipboard/1');
+        clipboard.binaryType = 'arraybuffer';
         const input = openDesktopInput(peer, () => RomateLink.report(id, 'control'),
             () => RomateLink.report(id, 'control-paused'),
             () => RomateLink.report(id, 'ended'));
         const receiver = {
-            id, peer, control, pulse, input, metrics: null, monitor: null,
+            id, peer, control, pulse, input, clipboard, metrics: null, monitor: null,
+            clipboardEpoch: '', previousClipboardEpoch: '', lastClipboardReceive: -Infinity, lastClipboardSend: -Infinity,
             supported: false, lastProbe: 0, recovering: 0, resumeFrames: null,
             canRestart: false, restartRound: 0, nextRound: 1, tryRestartAfter: 0, remoteSDP: null,
             remoteMedia: new MediaStream(), audioReady: false, playAudio: false, audioLogged: false, audioEnergy: 0,
             audioOnDemand: false, audioSequence: 0, sentAudioSequence: 0
         };
         session = receiver;
+        clipboard.onmessage = ({ data }) => handleClipboardMessage(receiver, data);
+        clipboard.onclose = () => {
+            if (session === receiver) clearReceiverClipboard(receiver);
+        };
         control.onopen = () => {
             sendSession(control, 'recover/1');
             if (signalRestart) sendSession(control, 'restart/1');

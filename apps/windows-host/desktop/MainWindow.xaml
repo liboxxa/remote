@@ -218,6 +218,7 @@
                             <TextBlock Text="可在确认时授权" Style="{StaticResource FieldLabel}" Margin="0,17,0,1" />
                             <CheckBox x:Name="EnableControl" Content="键鼠控制" />
                             <CheckBox x:Name="EnableAudio" Content="系统声音" />
+                            <CheckBox x:Name="EnableClipboard" Content="文本剪贴板" />
                         </StackPanel>
                     </ScrollViewer>
                 </Border>
@@ -232,6 +233,14 @@
                                 <TextBlock x:Name="InviteText" FontFamily="Consolas" Foreground="#C8F3F7" MaxHeight="66" TextTrimming="CharacterEllipsis" />
                             </Border>
                             <Button x:Name="CopyInvitation" Content="复制邀请" HorizontalAlignment="Left" Margin="0,12,0,0" Visibility="Collapsed" />
+                            <StackPanel x:Name="ClipboardPanel" Margin="0,13,0,0" Visibility="Collapsed">
+                                <WrapPanel>
+                                    <Button x:Name="SendClipboard" Content="发送本机剪贴板" Margin="0,0,8,5" />
+                                    <Button x:Name="CopyRemoteText" Content="复制收到的文字" IsEnabled="False" Margin="0,0,0,5" />
+                                </WrapPanel>
+                                <TextBlock x:Name="RemoteText" Foreground="{StaticResource Muted}" MaxHeight="48"
+                                           TextWrapping="Wrap" TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
                         </StackPanel>
                         <StackPanel x:Name="Approval" Visibility="Collapsed">
                             <TextBlock Text="确认连接请求" FontSize="19" FontWeight="SemiBold" />
@@ -243,6 +252,7 @@
                             <TextBlock Text="这次连接的权限" Style="{StaticResource FieldLabel}" Margin="0,12,0,1" />
                             <CheckBox x:Name="GrantControl" Content="允许键鼠控制" />
                             <CheckBox x:Name="GrantAudio" Content="分享系统声音" />
+                            <CheckBox x:Name="GrantClipboard" Content="允许交换剪贴板文字" />
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
                                 <Button x:Name="Decline" Content="拒绝" Margin="0,0,8,0" />
                                 <Button x:Name="Approve" Content="允许连接" Style="{StaticResource Primary}" />

@@ -16,11 +16,12 @@ import (
 const maxDesktopSettings = 16 * 1024
 
 type hostEvent struct {
-	Type    string `json:"type"`
-	Text    string `json:"text,omitempty"`
-	Code    string `json:"code,omitempty"`
-	Control bool   `json:"control,omitempty"`
-	Audio   bool   `json:"audio,omitempty"`
+	Type      string `json:"type"`
+	Text      string `json:"text,omitempty"`
+	Code      string `json:"code,omitempty"`
+	Control   bool   `json:"control,omitempty"`
+	Audio     bool   `json:"audio,omitempty"`
+	Clipboard bool   `json:"clipboard,omitempty"`
 }
 
 type hostEvents func(hostEvent)
@@ -40,6 +41,7 @@ type desktopOptions struct {
 	PairDevice  bool   `json:"pairDevice"`
 	Control     bool   `json:"control"`
 	Audio       bool   `json:"audio"`
+	Clipboard   bool   `json:"clipboard"`
 }
 
 func runDesktop(ctx context.Context, input io.Reader, output io.Writer) error {
@@ -88,7 +90,7 @@ func startDesktopSession(ctx context.Context, input *bufio.Reader, report hostEv
 		audio = filepath.Join(folder, "romate-audio-capture.exe")
 	}
 	return run(ctx, options.Address, options.Signal, options.Certificate, filepath.Join(folder, "romate-nvenc-probe.exe"),
-		audio, false, options.Control, options.Directory, device, input, report)
+		audio, false, options.Control, options.Directory, device, input, report, options.Clipboard)
 }
 
 func readDesktopOptions(input *bufio.Reader) (desktopOptions, error) {

@@ -32,15 +32,17 @@ namespace Romate.Desktop
 
                 var request = new Dictionary<string, object> {
                     { "type", "request" }, { "text", "测试控制端" }, { "code", "cafe1234" },
-                    { "control", true }, { "audio", true }
+                    { "control", true }, { "audio", true }, { "clipboard", true }
                 };
                 controller.ShowRunning(true);
                 controller.Receive(request);
                 var control = (CheckBox)window.FindName("GrantControl");
                 var audio = (CheckBox)window.FindName("GrantAudio");
+                var clipboard = (CheckBox)window.FindName("GrantClipboard");
                 var code = (TextBlock)window.FindName("ApprovalCode");
                 if (code.Text != "cafe1234" || control.IsChecked != false || audio.IsChecked != false ||
-                    control.Visibility != Visibility.Visible || audio.Visibility != Visibility.Visible)
+                    clipboard.IsChecked != false || control.Visibility != Visibility.Visible ||
+                    audio.Visibility != Visibility.Visible || clipboard.Visibility != Visibility.Visible)
                     throw new InvalidOperationException("A new request must show its code with unselected permissions.");
                 Capture(target, Path.Combine(arguments[0], "approval.png"));
                 if (controller.TakeDecision(true) != "allow cafe1234" || controller.TakeDecision(true) != null)
@@ -48,7 +50,8 @@ namespace Romate.Desktop
                 controller.Receive(request);
                 control.IsChecked = true;
                 audio.IsChecked = true;
-                if (controller.TakeDecision(true) != "control-audio cafe1234")
+                clipboard.IsChecked = true;
+                if (controller.TakeDecision(true) != "control-audio-clipboard cafe1234")
                     throw new InvalidOperationException("Selected permissions were missing from the request.");
                 controller.Receive(request);
                 if (controller.TakeDecision(false) != "deny") throw new InvalidOperationException("Missing deny command.");
@@ -58,6 +61,21 @@ namespace Romate.Desktop
                 controller.Receive(new Dictionary<string, object> { { "type", "recovered" } });
                 if (((TextBlock)window.FindName("SessionText")).Text != "桌面观看")
                     throw new InvalidOperationException("Recovery lost the approved sharing scope.");
+
+                var clipboardPanel = (StackPanel)window.FindName("ClipboardPanel");
+                var remoteText = (TextBlock)window.FindName("RemoteText");
+                var copy = (Button)window.FindName("CopyRemoteText");
+                controller.Receive(new Dictionary<string, object> { { "type", "sharing" }, { "clipboard", true } });
+                controller.Receive(new Dictionary<string, object> { { "type", "clipboard-ready" }, { "code", "0123456789abcdef" } });
+                if (clipboardPanel.Visibility != Visibility.Visible || copy.IsEnabled)
+                    throw new InvalidOperationException("The clipboard panel must start without any received text.");
+                controller.Receive(new Dictionary<string, object> { { "type", "clipboard-text" }, { "text", "收到的测试文字" } });
+                if (remoteText.Text != "收到的测试文字" || !copy.IsEnabled)
+                    throw new InvalidOperationException("The clipboard panel did not show received text for explicit copying.");
+                Capture(target, Path.Combine(arguments[0], "clipboard.png"));
+                controller.Receive(new Dictionary<string, object> { { "type", "recovering" } });
+                if (clipboardPanel.Visibility != Visibility.Collapsed || remoteText.Text.Length != 0 || copy.IsEnabled)
+                    throw new InvalidOperationException("The clipboard panel retained text during network recovery.");
 
                 TestHostProcess(window, controller);
                 Console.WriteLine("Windows desktop XAML and approval state verified.");

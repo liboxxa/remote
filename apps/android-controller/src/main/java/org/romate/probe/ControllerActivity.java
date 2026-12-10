@@ -2,12 +2,16 @@ package org.romate.probe;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.ClipDescription;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.ConnectivityManager;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.os.Bundle;
+import android.os.PersistableBundle;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.util.Log;
@@ -27,11 +31,13 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
@@ -39,6 +45,7 @@ import java.util.concurrent.ExecutorService;
 public class ControllerActivity extends Activity {
     private static final String ORIGIN = "https://romate.invalid";
     private static final String PAGE = ORIGIN + "/receiver.html";
+    private static final int CLIPBOARD_LIMIT = 1000;
     private static final Map<String, String> ASSETS = Map.of(
             "/receiver.html", "text/html",
             "/receiver.js", "text/javascript",
@@ -58,6 +65,12 @@ public class ControllerActivity extends Activity {
     private Button connect;
     private Button disconnect;
     private Button audioButton;
+    private Button clipboardButton;
+    private String clipboardEpoch = "";
+    private String receivedClipboard;
+    private AlertDialog clipboardDialog;
+    private TextView clipboardPreview;
+    private Button copyRemoteText;
     private boolean playAudio;
     private WebView receiver;
     private SessionOffer current;
@@ -196,6 +209,10 @@ public class ControllerActivity extends Activity {
             receiver.evaluateJavascript("window.setReceiverAudio(" + generation + "," + playAudio + ")", null);
         });
         statusBar.addView(audioButton, new LinearLayout.LayoutParams(-2, appearance.dp(48)));
+        clipboardButton = appearance.button("剪贴板", false, false);
+        clipboardButton.setVisibility(View.GONE);
+        clipboardButton.setOnClickListener(view -> showClipboard());
+        statusBar.addView(clipboardButton, new LinearLayout.LayoutParams(-2, appearance.dp(48)));
         disconnect = appearance.button("断开", false, true);
         disconnect.setVisibility(View.GONE);
         disconnect.setOnClickListener(view -> stop("已断开。"));
@@ -290,6 +307,7 @@ public class ControllerActivity extends Activity {
 
     private void stop(String reason) {
         ++generation;
+        setClipboardEpoch("");
         controlGranted = false;
         recovering = false;
         playAudio = false;
@@ -310,6 +328,122 @@ public class ControllerActivity extends Activity {
         landing.setVisibility(View.VISIBLE);
         footer.setVisibility(View.VISIBLE);
         status.setText(reason);
+    }
+
+    private void showClipboard() {
+        if (clipboardEpoch.isEmpty() || recovering || clipboardDialog != null) return;
+        var appearance = new SessionAppearance(this);
+        var panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(appearance.dp(20), appearance.dp(10), appearance.dp(20), 0);
+        clipboardPreview = appearance.label("", 14, SessionAppearance.INK, false);
+        clipboardPreview.setMaxLines(3);
+        clipboardPreview.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        panel.addView(clipboardPreview);
+        copyRemoteText = appearance.button("复制收到的文字", false, false);
+        copyRemoteText.setOnClickListener(view -> copyReceivedClipboard());
+        addSpaced(panel, copyRemoteText, appearance.dp(8), appearance.dp(48));
+        updateClipboardPreview();
+        var outgoing = new EditText(this);
+        outgoing.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        outgoing.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        outgoing.setFilters(new InputFilter[]{new InputFilter.LengthFilter(CLIPBOARD_LIMIT)});
+        outgoing.setMaxLines(4);
+        outgoing.setHint("发给 Windows 的文字");
+        outgoing.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        outgoing.setSaveEnabled(false);
+        outgoing.setTextColor(SessionAppearance.INK);
+        outgoing.setHintTextColor(SessionAppearance.MUTED);
+        outgoing.setPadding(appearance.dp(12), appearance.dp(8), appearance.dp(12), appearance.dp(8));
+        outgoing.setBackground(appearance.shape(0xc00a1827, 0x886487a5, 12));
+        addSpaced(panel, outgoing, appearance.dp(12), -2);
+        var read = appearance.button("读取本机剪贴板", false, false);
+        read.setOnClickListener(view -> {
+            if (clipboardEpoch.isEmpty() || recovering) return;
+            var manager = getSystemService(ClipboardManager.class);
+            var clip = manager.getPrimaryClip();
+            ClipData.Item item = clip != null && clip.getItemCount() == 1
+                    && clip.getDescription().hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN)
+                    ? clip.getItemAt(0) : null;
+            CharSequence text = item != null && item.getHtmlText() == null && item.getUri() == null && item.getIntent() == null
+                    ? item.getText() : null;
+            if (text == null || !validClipboard(text.toString())) {
+                clipboardNotice("请使用 1–1000 UTF-8 字节的纯文本。");
+            } else {
+                outgoing.setText(text.toString());
+                outgoing.setSelection(outgoing.length());
+            }
+        });
+        addSpaced(panel, read, appearance.dp(8), appearance.dp(48));
+        var scroll = new ScrollView(this);
+        scroll.addView(panel);
+        var dialog = new AlertDialog.Builder(this).setTitle("文本剪贴板").setView(scroll)
+                .setNegativeButton("关闭", null).setPositiveButton("发送文字", null).create();
+        clipboardDialog = dialog;
+        dialog.setOnDismissListener(ignored -> {
+            clipboardDialog = null;
+            clipboardPreview = null;
+            copyRemoteText = null;
+        });
+        dialog.show();
+        dialog.getWindow().setBackgroundDrawable(appearance.glass());
+        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
+                | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String text = outgoing.getText().toString();
+            if (!validClipboard(text)) {
+                outgoing.setError("请输入 1–1000 UTF-8 字节的纯文本。");
+                return;
+            }
+            String epoch = clipboardEpoch;
+            int id = generation;
+            if (epoch.isEmpty() || recovering) return;
+            receiver.evaluateJavascript("window.sendReceiverClipboard(" + id + "," + JSONObject.quote(epoch)
+                    + "," + JSONObject.quote(text) + ")", result -> {
+                if (id != generation || !epoch.equals(clipboardEpoch) || clipboardDialog != dialog) return;
+                if ("true".equals(result)) {
+                    outgoing.setText("");
+                    clipboardNotice("文字已交给传输通道。");
+                } else {
+                    clipboardNotice("剪贴板通道繁忙，请稍后再试。");
+                }
+            });
+        });
+    }
+
+    private static boolean validClipboard(String text) {
+        return !text.isEmpty() && text.length() <= CLIPBOARD_LIMIT && text.indexOf(0) < 0
+                && StandardCharsets.UTF_8.newEncoder().canEncode(text)
+                && text.getBytes(StandardCharsets.UTF_8).length <= CLIPBOARD_LIMIT;
+    }
+
+    private void copyReceivedClipboard() {
+        if (clipboardEpoch.isEmpty() || recovering || receivedClipboard == null) return;
+        var clip = ClipData.newPlainText("Romate", receivedClipboard);
+        var extras = new PersistableBundle();
+        extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
+        clip.getDescription().setExtras(extras);
+        getSystemService(ClipboardManager.class).setPrimaryClip(clip);
+        clipboardNotice("已复制收到的文字。");
+    }
+
+    private void clipboardNotice(String message) {
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+    }
+
+    private void setClipboardEpoch(String epoch) {
+        if (clipboardEpoch.equals(epoch)) return;
+        clipboardEpoch = epoch;
+        receivedClipboard = null;
+        if (clipboardDialog != null) clipboardDialog.dismiss();
+        clipboardButton.setVisibility(epoch.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    private void updateClipboardPreview() {
+        if (clipboardPreview == null) return;
+        clipboardPreview.setText(receivedClipboard == null ? "等待 Windows 发送文字。" : receivedClipboard);
+        copyRemoteText.setEnabled(receivedClipboard != null);
     }
 
     @Override
@@ -396,6 +530,27 @@ public class ControllerActivity extends Activity {
     }
 
     private final class ReceiverBridge {
+        @JavascriptInterface
+        public void clipboardState(int id, String epoch) {
+            if (epoch == null || !(epoch.isEmpty() || epoch.matches("[a-f0-9]{16}"))) return;
+            runOnUiThread(() -> {
+                if (id == generation && current != null && (!recovering || epoch.isEmpty())) {
+                    setClipboardEpoch(epoch);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void clipboardText(int id, String epoch, String text) {
+            if (text == null || !validClipboard(text)) return;
+            runOnUiThread(() -> {
+                if (id == generation && current != null && !recovering
+                        && !clipboardEpoch.isEmpty() && clipboardEpoch.equals(epoch)) {
+                    receivedClipboard = text;
+                    updateClipboardPreview();
+                }
+            });
+        }
         @JavascriptInterface
         public void enableRestart(int id, String secret) {
             runOnUiThread(() -> {
@@ -524,6 +679,7 @@ public class ControllerActivity extends Activity {
                     status.setText("已连接 · 观看 Windows 桌面");
                 } else if ("recovering".equals(message)) {
                     recovering = true;
+                    setClipboardEpoch("");
                     controlGranted = false;
                     mode.setText("正在恢复");
                     status.setText("网络暂时中断，正在等待恢复…");

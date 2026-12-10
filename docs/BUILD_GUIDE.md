@@ -83,6 +83,10 @@ go build -trimpath -o out/windows/Release/romate-lan-host.exe ./apps/windows-hos
 
 使用 `--signal <HTTPS地址> --signal-ca <测试证书> --desktop --expect-path direct --restart-ports` 验证换路。该用例需要同一个支持 `su 0` 的模拟器及 Windows `Get-NetUDPEndpoint`。脚本只在隔离模拟器中阻断该次 Windows 测试进程的 UDP 地址和端口，两次验证原会话改用新路径。 [验收步骤](TEST_PLAN.md#跨网会合后的-ice-restart)
 
+## 文本剪贴板
+
+在 `Romate.exe` 启动共享前勾选「文本剪贴板」，核对连接码时再勾选「允许交换剪贴板文字」。连接后，Windows 可点击「发送本机剪贴板」。Android 从会话栏打开「剪贴板」，可输入文字，或点击「读取本机剪贴板」预览并编辑后发送。两端可点击「复制收到的文字」。每条支持 1–1000 字节 UTF-8。 [验收步骤](TEST_PLAN.md#文本剪贴板)
+
 ## Windows 系统声音
 
 在现有 CMake 配置命令中加入 `-DROMATE_BUILD_AUDIO:BOOL=ON`，再构建 `romate-audio-capture`。首次构建下载并校验固定版本的 libopus。`romate-audio-capture.exe` 和 `libopus-COPYING.txt` 位于 Windows Release 目录。

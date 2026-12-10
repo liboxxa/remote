@@ -151,16 +151,14 @@ func runWANRoom(parent context.Context, client rendezvous.Client, enrollment, pi
 		digest = rendezvous.DeviceTranscript(rendezvous.Offer, device.mode, invitation.ID,
 			controllerID, device.id, description)
 	}
-	approval, approved := approveSession(exchange, peerLabel, hex.EncodeToString(digest[:4]), enableControl, sources.audio != nil, commands, report)
+	approval, approved := approveSession(exchange, peerLabel, hex.EncodeToString(digest[:4]), enableControl, sources.audio != nil, sources.clipboard != nil, commands, report)
 	if !approved {
 		if exchange.Err() != nil {
 			return exchange.Err()
 		}
 		return publishDecline(exchange, client, invitation, host)
 	}
-	if !approval.audio {
-		sources.audio = nil
-	}
+	sources = approval.sources(sources)
 
 	peer, err := newWANPeer(config)
 	if err != nil {

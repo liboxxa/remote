@@ -59,14 +59,14 @@ func main() {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
-	if err := run(ctx, *address, *signaling, *signalCA, *encoder, *audio, *pattern, *control, *directory, device, os.Stdin, nil); err != nil {
+	if err := run(ctx, *address, *signaling, *signalCA, *encoder, *audio, *pattern, *control, *directory, device, os.Stdin, nil, false); err != nil {
 		log.Print(err)
 		os.Exit(1)
 	}
 }
 
 func run(parent context.Context, address, signaling, ca, encoder, audioCapture string, pattern, enableControl, directory bool,
-	device *hostDevice, console io.Reader, report hostEvents) error {
+	device *hostDevice, console io.Reader, report hostEvents, enableClipboard bool) error {
 	if pattern && enableControl {
 		return errors.New("keyboard and mouse require live desktop capture")
 	}
@@ -86,6 +86,9 @@ func run(parent context.Context, address, signaling, ca, encoder, audioCapture s
 		option = "--stream-test-pattern"
 	}
 	sources := sessionSources{video: processSource(executable, os.Stderr, readVideo, option)}
+	if enableClipboard {
+		sources.clipboard = &desktopClipboard{report: report}
+	}
 	if audioCapture != "" {
 		if pattern {
 			return errors.New("system audio requires live desktop capture")
@@ -107,7 +110,7 @@ func run(parent context.Context, address, signaling, ca, encoder, audioCapture s
 		if address != "" {
 			return errors.New("-listen and -signal are mutually exclusive")
 		}
-		return runWAN(ctx, signaling, ca, sources, pattern, enableControl, directory, device, readConsole(ctx, stop, console), report)
+		return runWAN(ctx, signaling, ca, sources, pattern, enableControl, directory, device, readConsole(ctx, stop, console, sources.clipboard), report)
 	}
 	if directory {
 		return errors.New("-directory requires -signal")
@@ -115,7 +118,7 @@ func run(parent context.Context, address, signaling, ca, encoder, audioCapture s
 	if ca != "" {
 		return errors.New("-signal-ca requires -signal")
 	}
-	return runLAN(ctx, stop, address, sources, pattern, enableControl, readConsole(ctx, stop, console), report)
+	return runLAN(ctx, stop, address, sources, pattern, enableControl, readConsole(ctx, stop, console, sources.clipboard), report)
 }
 
 func runLAN(ctx context.Context, stop context.CancelFunc, address string, sources sessionSources, pattern,
@@ -143,7 +146,7 @@ func runLAN(ctx context.Context, stop context.CancelFunc, address string, source
 	var approval sessionApproval
 	pairing, err := newPairServer(
 		func(request context.Context, ip, confirmation string) bool {
-			approved, allowed := approveSession(request, ip, confirmation, enableControl, sources.audio != nil, commands, report)
+			approved, allowed := approveSession(request, ip, confirmation, enableControl, sources.audio != nil, sources.clipboard != nil, commands, report)
 			if !allowed {
 				stop()
 			}
@@ -151,10 +154,7 @@ func runLAN(ctx context.Context, stop context.CancelFunc, address string, source
 			return allowed
 		},
 		func(request context.Context, description string) (string, error) {
-			allowed := sources
-			if !approval.audio {
-				allowed.audio = nil
-			}
+			allowed := approval.sources(sources)
 			answer, closed, err := prepareSession(request, ctx, stop, endpoint.IP, allowed, description, approval.input, report)
 			if err != nil {
 				log.Printf("Session negotiation failed: %v", err)
@@ -226,7 +226,7 @@ func runLAN(ctx context.Context, stop context.CancelFunc, address string, source
 	return nil
 }
 
-func readConsole(ctx context.Context, stop context.CancelFunc, input io.Reader) <-chan string {
+func readConsole(ctx context.Context, stop context.CancelFunc, input io.Reader, clipboard *desktopClipboard) <-chan string {
 	commands := make(chan string, 1)
 	go func() {
 		scanner := bufio.NewScanner(input)
@@ -235,6 +235,10 @@ func readConsole(ctx context.Context, stop context.CancelFunc, input io.Reader) 
 			if command == "stop" {
 				stop()
 				return
+			}
+			if payload, ok := strings.CutPrefix(command, "clipboard-send "); ok && clipboard != nil {
+				clipboard.sendLocal(ctx, payload)
+				continue
 			}
 			select {
 			case <-ctx.Done():
@@ -257,11 +261,22 @@ func announce(pattern bool) {
 }
 
 type sessionApproval struct {
-	input inputFactory
-	audio bool
+	input     inputFactory
+	audio     bool
+	clipboard bool
 }
 
-func approveSession(ctx context.Context, peer, confirmation string, enableControl, enableAudio bool,
+func (approval sessionApproval) sources(sources sessionSources) sessionSources {
+	if !approval.audio {
+		sources.audio = nil
+	}
+	if !approval.clipboard {
+		sources.clipboard = nil
+	}
+	return sources
+}
+
+func approveSession(ctx context.Context, peer, confirmation string, enableControl, enableAudio, enableClipboard bool,
 	commands <-chan string, report hostEvents) (approval sessionApproval, allowed bool) {
 	if report == nil {
 		fmt.Printf("Incoming session request from %s. Compare code %s with Android.\n", peer, confirmation)
@@ -276,7 +291,7 @@ func approveSession(ctx context.Context, peer, confirmation string, enableContro
 			}
 		}
 	}
-	report.send(hostEvent{Type: "request", Text: peer, Code: confirmation, Control: enableControl, Audio: enableAudio})
+	report.send(hostEvent{Type: "request", Text: peer, Code: confirmation, Control: enableControl, Audio: enableAudio, Clipboard: enableClipboard})
 	defer func() {
 		if allowed {
 			report.send(hostEvent{Type: "connecting"})
@@ -293,15 +308,26 @@ func approveSession(ctx context.Context, peer, confirmation string, enableContro
 		if prompt.Err() != nil {
 			return sessionApproval{}, false
 		}
-		if enableControl && command == "control "+confirmation {
-			return sessionApproval{input: openDesktopInput}, true
+		scope, code, ok := strings.Cut(command, " ")
+		if !ok || code != confirmation {
+			return sessionApproval{}, false
 		}
-		if enableAudio && command == "allow-audio "+confirmation {
-			return sessionApproval{audio: true}, true
+		base := strings.TrimSuffix(scope, "-clipboard")
+		clipboard := base != scope
+		scope = strings.TrimSuffix(base, "-audio")
+		audio := scope != base
+		if clipboard && !enableClipboard || audio && !enableAudio {
+			return sessionApproval{}, false
 		}
-		if enableControl && enableAudio && command == "control-audio "+confirmation {
-			return sessionApproval{input: openDesktopInput, audio: true}, true
+		approval := sessionApproval{audio: audio, clipboard: clipboard}
+		switch {
+		case scope == "allow":
+			return approval, true
+		case scope == "control" && enableControl:
+			approval.input = openDesktopInput
+			return approval, true
+		default:
+			return sessionApproval{}, false
 		}
-		return sessionApproval{}, command == "allow "+confirmation
 	}
 }

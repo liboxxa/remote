@@ -1,4 +1,5 @@
 import argparse
+import base64
 import ipaddress
 import json
 import math
@@ -18,6 +19,31 @@ import xml.etree.ElementTree as ET
 ACTIVITY = "org.romate.probe/.ControllerActivity"
 WINDOW_XML = "/sdcard/romate-verification.xml"
 VIDEO_STATS = re.compile(r"H\.264 (\d+)×(\d+) · 已解码 (\d+) 帧")
+
+
+def verify_clipboard(adb, find_node, tap, host_event, host_command, previous_epoch=None):
+    epoch = host_event("clipboard-ready")["code"]
+    if not re.fullmatch(r"[a-f0-9]{16}", epoch) or epoch == previous_epoch:
+        raise RuntimeError("The clipboard channel reused or omitted its session epoch")
+    tap(find_node(lambda node: node.get("text") == "剪贴板"))
+    find_node(lambda node: node.get("text") == "复制收到的文字" and node.get("enabled") == "false")
+    outgoing = find_node(lambda node: node.get("class") == "android.widget.EditText")
+    from_android = "Romate-Android-synthetic"
+    tap(outgoing)
+    adb("shell", "input", "text", from_android)
+    adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    tap(find_node(lambda node: node.get("text") == "发送文字"))
+    if host_event("clipboard-text")["text"] != from_android:
+        raise RuntimeError("Windows did not receive the synthetic Android text")
+    from_windows = "Romate Windows · 合成文字 🧪"
+    encoded = base64.b64encode(from_windows.encode("utf-8")).decode("ascii")
+    host_command(f"clipboard-send {epoch} {encoded}")
+    host_event("clipboard-sent")
+    find_node(lambda node: node.get("text") == from_windows)
+    find_node(lambda node: node.get("text") == "复制收到的文字" and node.get("enabled") == "true")
+    tap(find_node(lambda node: node.get("text") == "关闭"))
+    print("Both endpoints exchanged synthetic text with the approved clipboard channel.", flush=True)
+    return epoch
 
 
 def audio_processes(host, executable):
@@ -236,6 +262,9 @@ def main():
     parser.add_argument("--legacy-audio", action="store_true", help="verify local mute against a host without capture control")
     parser.add_argument("--desktop", action="store_true", help="verify the actual supervised desktop")
     parser.add_argument("--desktop-events", action="store_true", help="use the Windows app's local event and command interface")
+    clipboard = parser.add_mutually_exclusive_group()
+    clipboard.add_argument("--clipboard", action="store_true", help="exchange synthetic text with the emulator")
+    clipboard.add_argument("--withhold-clipboard", action="store_true", help="offer clipboard approval but keep it disabled")
     parser.add_argument("--deny-session", action="store_true", help="verify the local window's refusal path")
     parser.add_argument("--stop-on-host", action="store_true", help="verify the local window's stop action")
     parser.add_argument("--control", action="store_true", help="test control with a dedicated Windows window")
@@ -254,6 +283,9 @@ def main():
         parser.error("--desktop-events requires --desktop")
     if (args.deny_session or args.stop_on_host) and not args.desktop_events:
         parser.error("the window scenarios require --desktop-events")
+    if (args.clipboard or args.withhold_clipboard) and (not args.desktop_events or args.control or args.restart_ports
+                                                       or args.restart_relay):
+        parser.error("clipboard testing requires --desktop-events without input or WAN restart testing")
     if (args.audio_capture and not args.desktop) or ((args.withhold_audio or args.legacy_audio) and not args.audio_capture):
         parser.error("audio testing requires --desktop and --audio-capture")
     if args.withhold_audio and args.legacy_audio:
@@ -327,7 +359,8 @@ def main():
         command = [args.host, "-desktop-ui"]
         settings = dict(address=args.listen or "", signal=args.signal or "", certificate=args.signal_ca or "",
                         deviceDir=args.device_dir or "", pairDevice=args.pair_device,
-                        control=args.control, audio=bool(args.audio_capture))
+                        control=args.control, audio=bool(args.audio_capture),
+                        clipboard=args.clipboard or args.withhold_clipboard)
     else:
         command = [args.host, "-encoder", args.encoder]
         if args.audio_capture:
@@ -416,7 +449,8 @@ def main():
             if args.desktop_events:
                 event = host_event("request")
                 request, code = event["text"], event["code"]
-                if event.get("control", False) != args.control or event.get("audio", False) != bool(args.audio_capture):
+                if (event.get("control", False) != args.control or event.get("audio", False) != bool(args.audio_capture)
+                        or event.get("clipboard", False) != (args.clipboard or args.withhold_clipboard)):
                     raise RuntimeError("desktop request advertised incorrect permission choices")
             else:
                 request = host_line(lambda line: line.startswith("Incoming session request"))
@@ -439,13 +473,17 @@ def main():
                 print("The desktop interface refused the request and closed the session.", flush=True)
                 return
             approval = "control" if args.control else "allow"
-            if args.audio_capture and not args.withhold_audio:
+            audio_approved = bool(args.audio_capture) and not args.withhold_audio
+            if audio_approved:
                 approval += "-audio"
+            if args.clipboard:
+                approval += "-clipboard"
             host_command(f"{approval} {code}")
             if args.desktop_events:
                 host_event("connecting")
                 session = host_event("sharing")
-                if session.get("control", False) != args.control or session.get("audio", False) != (approval.endswith("-audio")):
+                if (session.get("control", False) != args.control or session.get("audio", False) != audio_approved
+                        or session.get("clipboard", False) != args.clipboard):
                     raise RuntimeError("Windows reported unexpected approved sharing permissions")
             else:
                 host_line(lambda line: "Screen sharing is active" in line)
@@ -458,6 +496,13 @@ def main():
             print(f"Android decoded H.264 {stats[1]}x{stats[2]}, frames={stats[3]}.", flush=True)
             if args.expect_path:
                 print(f"Android confirmed the {args.expect_path} WebRTC path.", flush=True)
+            clipboard_epoch = None
+            if args.clipboard:
+                clipboard_epoch = verify_clipboard(adb, find_node, tap, host_event, host_command)
+            elif args.withhold_clipboard:
+                if any(node.attrib.get("text") == "剪贴板" for node in nodes()):
+                    raise RuntimeError("Android exposed the clipboard without a separate Windows grant")
+                print("Android displayed video with clipboard approval withheld.", flush=True)
             if args.withhold_audio:
                 if any(n.attrib.get("text") == "开启声音" for n in nodes()) or audio_processes(host, args.audio_capture):
                     raise RuntimeError("Android exposed audio for a viewing-only approval")
@@ -541,8 +586,12 @@ def main():
                     else:
                         block({(str(udp_host), None)})
                         blocked_at = time.monotonic()
+                        if args.clipboard:
+                            host_event("clipboard-unavailable")
                         host_line(lambda line: "Network interrupted" in line)
                         find_node(lambda n: n.get("text", "").startswith("网络暂时中断"), 12)
+                        if args.clipboard and any(node.attrib.get("text") == "剪贴板" for node in nodes()):
+                            raise RuntimeError("Android kept the clipboard open during recovery")
                         time.sleep(max(0, args.loss_seconds - (time.monotonic() - blocked_at)))
                     if args.loss_seconds and args.loss_seconds >= 25:
                         find_node(lambda n: "网络恢复超时" in n.get("text", "")
@@ -580,12 +629,16 @@ def main():
                         print(f"Android monotonic log confirmed recovery after {resumed - timestamp:.2f}s.", flush=True)
                 print(f"Android showed resumed decoding {observed:.2f}s after UDP returned. "
                       f"{result['text']}", flush=True)
+                if args.clipboard:
+                    verify_clipboard(adb, find_node, tap, host_event, host_command, clipboard_epoch)
             if args.stop_on_host:
                 host_command("stop")
                 find_node(lambda n: n.get("text") == "主机会话已结束。", 18)
             else:
                 tap(find_node(lambda n: n.get("text") == "断开" and n.get("enabled") == "true"))
                 find_node(lambda n: n.get("text") == "已断开。", 12)
+            if args.clipboard and any(node.attrib.get("text") == "剪贴板" for node in nodes()):
+                raise RuntimeError("Android kept the clipboard open after disconnect")
             if args.desktop_events:
                 host_event("closed")
             if host.wait(timeout=12) != 0:

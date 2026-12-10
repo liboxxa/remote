@@ -22,12 +22,13 @@ const (
 )
 
 type sessionRecovery struct {
-	ctx     context.Context
-	stop    context.CancelFunc
-	input   *remoteInput
-	audio   *sessionAudio
-	restart chan<- restartRequest
-	report  hostEvents
+	ctx       context.Context
+	stop      context.CancelFunc
+	input     *remoteInput
+	audio     *sessionAudio
+	clipboard *sessionClipboard
+	restart   chan<- restartRequest
+	report    hostEvents
 
 	mu          sync.Mutex
 	connected   bool
@@ -67,6 +68,18 @@ func (s *sessionRecovery) start() {
 			}
 		}
 	}()
+}
+
+func (s *sessionRecovery) sharing(control bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.report.send(hostEvent{Type: "sharing", Control: control, Audio: s.audio != nil, Clipboard: s.clipboard != nil})
+	if s.clipboard != nil {
+		s.clipboard.start()
+	}
+	if !s.suspended.IsZero() {
+		s.report.send(hostEvent{Type: "recovering"})
+	}
 }
 
 func (s *sessionRecovery) state(state webrtc.PeerConnectionState) {
@@ -159,6 +172,9 @@ func (s *sessionRecovery) pause(now time.Time) {
 	}
 	s.suspended = now
 	s.pendingSync = ""
+	if s.clipboard != nil {
+		s.clipboard.setSuspended(true)
+	}
 	if s.audio != nil {
 		s.audio.setPaused(true)
 	}
@@ -185,6 +201,9 @@ func (s *sessionRecovery) resume() {
 	}
 	log.Print("Network recovered; sharing continues.")
 	s.report.send(hostEvent{Type: "recovered"})
+	if s.clipboard != nil {
+		s.clipboard.setSuspended(false)
+	}
 	if s.controls == nil {
 		return
 	}

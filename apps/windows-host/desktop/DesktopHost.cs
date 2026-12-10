@@ -24,6 +24,8 @@ namespace Romate.Desktop
 {
     internal sealed class DesktopHost
     {
+        private const int ClipboardLimit = 1000;
+        private static readonly UTF8Encoding ClipboardUtf8 = new UTF8Encoding(false, true);
         private readonly Window window;
         private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 8192 };
         private readonly Dialogs.NotifyIcon tray;
@@ -36,6 +38,8 @@ namespace Romate.Desktop
         private string invitation;
         private string approvalCode;
         private string sharingScope;
+        private string clipboardEpoch;
+        private string remoteText;
 
         [STAThread]
         private static void Main()
@@ -71,6 +75,10 @@ namespace Romate.Desktop
             Ui<Button>("StartShare").Click += StartShare;
             Ui<Button>("StopShare").Click += delegate { StopShare(); };
             Ui<Button>("CopyInvitation").Click += delegate { CopyInvitation(); };
+            Ui<Button>("SendClipboard").Click += delegate { SendClipboard(); };
+            Ui<Button>("CopyRemoteText").Click += delegate {
+                if (clipboardEpoch != null && remoteText != null) CopyPrivateText(remoteText, "已复制收到的文字。");
+            };
             Ui<Button>("Decline").Click += delegate { Respond(false); };
             Ui<Button>("Approve").Click += delegate { Respond(true); };
             window.SourceInitialized += delegate { ApplyBackdrop(); };
@@ -155,6 +163,7 @@ namespace Romate.Desktop
                 address = address, signal = signal, certificate = certificate, deviceDir = identity,
                 directory = directoryMode, pairDevice = pair, control = Ui<CheckBox>("EnableControl").IsChecked == true,
                 audio = Ui<CheckBox>("EnableAudio").IsChecked == true,
+                clipboard = Ui<CheckBox>("EnableClipboard").IsChecked == true,
             });
         }
 
@@ -245,10 +254,13 @@ namespace Romate.Desktop
                     Ui<TextBlock>("ApprovalPeer").Text = Text(data, "text");
                     var control = Ui<CheckBox>("GrantControl");
                     var audio = Ui<CheckBox>("GrantAudio");
+                    var clipboard = Ui<CheckBox>("GrantClipboard");
                     control.IsChecked = false;
                     audio.IsChecked = false;
+                    clipboard.IsChecked = false;
                     control.Visibility = Flag(data, "control") ? Visibility.Visible : Visibility.Collapsed;
                     audio.Visibility = Flag(data, "audio") ? Visibility.Visible : Visibility.Collapsed;
+                    clipboard.Visibility = Flag(data, "clipboard") ? Visibility.Visible : Visibility.Collapsed;
                     Ui<StackPanel>("SessionOverview").Visibility = Visibility.Collapsed;
                     Ui<StackPanel>("Approval").Visibility = Visibility.Visible;
                     break;
@@ -258,7 +270,31 @@ namespace Romate.Desktop
                 case "sharing":
                     sharingScope = Flag(data, "control") ? "桌面和键鼠控制" : "桌面观看";
                     if (Flag(data, "audio")) sharingScope += " · 已授权系统声音";
+                    if (Flag(data, "clipboard")) sharingScope += " · 已授权文本剪贴板";
                     Status("共享中", "已连接", sharingScope);
+                    break;
+                case "clipboard-ready":
+                    var epoch = Text(data, "code");
+                    if (sharingScope == null || !Regex.IsMatch(epoch, @"\A[0-9a-f]{16}\z")) return;
+                    ClearClipboard();
+                    clipboardEpoch = epoch;
+                    Ui<StackPanel>("ClipboardPanel").Visibility = Visibility.Visible;
+                    break;
+                case "clipboard-text":
+                    var text = Text(data, "text");
+                    if (clipboardEpoch == null || text.Length == 0) return;
+                    remoteText = text;
+                    Ui<TextBlock>("RemoteText").Text = text;
+                    Ui<Button>("CopyRemoteText").IsEnabled = true;
+                    break;
+                case "clipboard-unavailable":
+                    ClearClipboard();
+                    break;
+                case "clipboard-sent":
+                    if (clipboardEpoch != null) Detail("文字已交给传输通道。");
+                    break;
+                case "clipboard-busy":
+                    if (clipboardEpoch != null) Detail("剪贴板通道繁忙，请稍后再试。");
                     break;
                 case "recovering":
                     if (sharingScope != null) Status("恢复中", "网络暂时中断", "正在恢复本次连接。");
@@ -299,6 +335,7 @@ namespace Romate.Desktop
             {
                 command = Ui<CheckBox>("GrantControl").IsChecked == true ? "control" : "allow";
                 if (Ui<CheckBox>("GrantAudio").IsChecked == true) command += "-audio";
+                if (Ui<CheckBox>("GrantClipboard").IsChecked == true) command += "-clipboard";
                 command += " " + approvalCode;
             }
             approvalCode = null;
@@ -308,10 +345,42 @@ namespace Romate.Desktop
         private void CopyInvitation()
         {
             if (invitation == null) return;
-            var clip = new DataObject(DataFormats.UnicodeText, invitation);
+            CopyPrivateText(invitation, "已复制邀请。请只交给本次连接的控制端。");
+        }
+
+        private void CopyPrivateText(string text, string message)
+        {
+            var clip = new DataObject(DataFormats.UnicodeText, text);
             clip.SetData("ExcludeClipboardContentFromMonitorProcessing", new MemoryStream(new byte[4]), false);
-            try { Clipboard.SetDataObject(clip, true); Detail("已复制邀请。请只交给本次连接的控制端。"); }
+            try { Clipboard.SetDataObject(clip, true); Detail(message); }
             catch (ExternalException) { Detail("剪贴板正被占用，请再试一次。"); }
+        }
+
+        private void SendClipboard()
+        {
+            if (clipboardEpoch == null) return;
+            try
+            {
+                var text = Clipboard.GetText(TextDataFormat.UnicodeText);
+                if (text.Length == 0 || text.Length > ClipboardLimit || text.IndexOf('\0') >= 0 ||
+                    ClipboardUtf8.GetByteCount(text) > ClipboardLimit)
+                {
+                    Detail("请使用 1–1000 UTF-8 字节的纯文本。");
+                    return;
+                }
+                SendCommand("clipboard-send " + clipboardEpoch + " " + Convert.ToBase64String(ClipboardUtf8.GetBytes(text)));
+            }
+            catch (EncoderFallbackException) { Detail("剪贴板中的文字格式无效。"); }
+            catch (ExternalException) { Detail("剪贴板正被占用，请再试一次。"); }
+        }
+
+        private void ClearClipboard()
+        {
+            clipboardEpoch = null;
+            remoteText = null;
+            Ui<TextBlock>("RemoteText").Text = "";
+            Ui<Button>("CopyRemoteText").IsEnabled = false;
+            Ui<StackPanel>("ClipboardPanel").Visibility = Visibility.Collapsed;
         }
 
         private void StopShare()
@@ -371,6 +440,7 @@ namespace Romate.Desktop
 
         private void Status(string state, string title, string description)
         {
+            ClearClipboard();
             if (state != "共享中" && state != "恢复中") sharingScope = null;
             invitation = null;
             approvalCode = null;

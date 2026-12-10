@@ -37,3 +37,5 @@ Windows 通过可信渠道把高熵邀请交给预期的访客，Android 同时�
 系统声音需要另行批准。新版两端还需要 Android 在已认证的可靠通道上发出开启请求，Windows 才启动默认播放设备的环回采集。静音会立即关闭 Android 播放并请求主机停止发送。恢复会保留最新的声音开关状态与原有审批。音频通过 WebRTC SRTP 发送，采集进程与该次共享会话一起结束。 [声音控制协议](PROTOCOL.md#系统音频控制)
 
 Windows 主窗口通过子进程继承的标准管道传递设置、核对码和审批。图形选项仍由 Go 主机校验每次请求的范围和时限。点击复制邀请时使用 Windows 的剪贴板历史和云同步排除格式。确认请求时清除窗口中的邀请，关闭主窗口会结束当前会话。 [Windows 剪贴板格式](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats#cloud-clipboard-and-clipboard-history-formats)
+
+文本剪贴板权限默认关闭，并在每次 Windows 确认对话框中单独选择。只有本地操作才会读取或写入系统剪贴板。接收的文本仅进入当前会话预览，断网或结束时清空预览。Romate 不轮询剪贴板，也不在日志或审计中记录正文。用户主动复制接收内容时，Windows 使用剪贴板历史和云同步排除格式，Android 添加系统敏感内容标记。 [Windows 剪贴板格式](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats#cloud-clipboard-and-clipboard-history-formats) · [Android 剪贴板](https://developer.android.com/develop/ui/views/touch-and-input/copy-paste)

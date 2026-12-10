@@ -66,6 +66,17 @@
 - 使用 `python scripts/Test-LanEmulator.py --listen <Windows地址和端口> --desktop --desktop-events --stop-on-host`。脚本使用相同的本地管道连接隔离 Android 模拟器，核对实际 H.264 解码和 Windows 主动断开。另以 `--deny-session` 验证拒绝。`--signal <HTTPS地址> --signal-ca <测试证书>` 可代替 `--listen` 验证跨网邀请协议。
 - Windows 10 兼容和不同 DPI 下的窗口布局、系统 Acrylic 视觉效果以及托盘交互需要分别检查。 [图形版构建](BUILD_GUIDE.md#windows-图形被控端)
 
+## 文本剪贴板
+
+使用新构建的图形主机和专用 Android 模拟器。用以下命令验证批准和未批准两种会话。将地址替换为本机私有 IPv4 与端口。
+
+```powershell
+python scripts/Test-LanEmulator.py --listen 192.168.1.30:8443 --desktop --desktop-events --withhold-clipboard
+python scripts/Test-LanEmulator.py --listen 192.168.1.30:8443 --desktop --desktop-events --clipboard --loss-seconds 7 --stop-on-host
+```
+
+脚本只使用合成文本，通过 Android 输入框与 Windows 图形版管道验证双向收发。它检查未批准时的入口、断网时隐藏面板、恢复后重新收发，以及会话结束时关闭入口。Go 测试覆盖 UTF-8 上限、无效文本、旧轮次与通道关闭。WPF 自检覆盖默认未勾选、接收预览和恢复清空。系统剪贴板按钮的手工验收使用独立测试机上的合成内容。
+
 ## Windows 系统声音
 
 - 在隔离 Android 模拟器用 `--desktop --audio-capture <音频采集程序>` 验证实际桌面与系统声音。Windows 批准 `allow-audio` 后，脚本先确认采集进程尚未启动，再播放短时合成音，打开 Android 声音，检查实际正在播放的解码音轨出现非静音能量。随后静音，等候 Windows 停发回执并检查该进程已经退出。再开启声音后重复检测。与旧端点混用时，`--legacy-audio` 验证原有的接收端静音。

@@ -45,6 +45,9 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 	controls := make(chan *webrtc.DataChannel, 1)
 	input := newRemoteInput(lifetime)
 	recovery := &sessionRecovery{ctx: lifetime, stop: stop, input: input, restart: restart, report: report}
+	if sources.clipboard != nil {
+		recovery.clipboard = &sessionClipboard{desktop: sources.clipboard, ctx: lifetime}
+	}
 	if accepts, onDemand := acceptsSystemAudio(offerSDP); sources.audio != nil && accepts {
 		audio, err := webrtc.NewTrackLocalStaticRTP(opusCodec, "system-audio", "romate")
 		if err != nil {
@@ -79,6 +82,9 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 		var audioDone <-chan struct{}
 		defer func() {
 			stop()
+			if recovery.clipboard != nil {
+				recovery.clipboard.close()
+			}
 			if err := input.close(); err != nil {
 				log.Printf("Could not release all remote input: %v", err)
 			}
@@ -113,7 +119,7 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 
 		if factory == nil {
 			log.Print("Connected. Screen sharing is active. Type 'stop' to end.")
-			report.send(hostEvent{Type: "sharing", Audio: recovery.audio != nil})
+			recovery.sharing(false)
 			playSession(lifetime, sources.video, writeVideo, report)
 			return
 		}
@@ -132,7 +138,7 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 		}
 		input.start(device)
 		log.Print("Connected. Screen sharing is active. Remote keyboard and mouse approved. Type 'stop' to end.")
-		report.send(hostEvent{Type: "sharing", Control: true, Audio: recovery.audio != nil})
+		recovery.sharing(true)
 		var granted sync.Once
 		playSession(lifetime, sources.video, func(sample media.Sample) error {
 			if err := writeVideo(sample); err != nil {
@@ -177,7 +183,7 @@ func playSession(ctx context.Context, source mediaSource, sample func(media.Samp
 
 func bindSessionChannels(peer *webrtc.PeerConnection, stop context.CancelFunc,
 	ready chan<- *webrtc.DataChannel, controls chan<- *webrtc.DataChannel, recovery *sessionRecovery, canControl bool) {
-	var hasSession, hasHealth, hasInput, hasMotion atomic.Bool
+	var hasSession, hasHealth, hasInput, hasMotion, hasClipboard atomic.Bool
 	peer.OnDataChannel(func(channel *webrtc.DataChannel) {
 		reliable := channel.Ordered() && channel.MaxRetransmits() == nil && channel.MaxPacketLifeTime() == nil
 		retransmits := channel.MaxRetransmits()
@@ -206,6 +212,11 @@ func bindSessionChannels(peer *webrtc.PeerConnection, stop context.CancelFunc,
 						recovery.pulseReply(string(message.Data), time.Now())
 					}
 				})
+				return
+			}
+		case clipboardChannel:
+			if recovery.clipboard != nil && reliable && hasClipboard.CompareAndSwap(false, true) {
+				recovery.clipboard.bind(channel)
 				return
 			}
 		case inputChannel:
