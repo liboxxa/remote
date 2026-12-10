@@ -111,3 +111,13 @@ Android 模拟器对 Windows 测试主机发来的 UDP 临时配置 8% 随机丢
 RTX 4070 Laptop GPU 用 NVENC 输出 2560×1440 Level 5.1 和 3840×2160 Level 5.2，两个模式的本地合成流均测得 59.9 FPS。双端 Pion 分别接收 59.9 和 60.0 个访问单元每秒，RTP 时间戳节拍均为 60.00 FPS。该驱动的 H.264 最大 Level 返回 6.2，宏块吞吐量查询返回 983,040。实测 Level 5.2 能维持 4K60，因此 4K60 档在 4K30 的尺寸与码率能力基础上另按最大 Level 和屏幕刷新率判定。
 
 Windows 实体屏 2560×1600 保持原始比例，API 35 模拟器直接解码 2304×1440 画面达到 59.9 FPS，在原连接切回 30.0 FPS。模拟器未稳定呈现 4K60。Android 的 UHD60 档要求硬件解码器发布覆盖该尺寸和帧率的性能点。收紧协商后，API 35 模拟器通过 4K 播放回归。原生 4K 屏到 Android 真机的 60 FPS 待验收。 [测试](TEST_PLAN.md#1440p60-与-4k60) · [Android 解码能力](https://developer.android.com/reference/android/media/MediaCodecInfo.VideoCapabilities)
+## 2026-12-10 桌面小字清晰度
+
+使用 `Test-NvencTextQuality.py` 比较同一台 NVIDIA Windows 主机、相同分辨率和 30 FPS、同一张合成字形图案及同一 FFmpeg 7.1 解码器。仅提高相应的清晰档码率预算。FFmpeg 只用于本地测试，取自 `imageio-ffmpeg` 0.6.0 的已核对 SHA-256 的 Windows 轮子。
+
+| 分辨率 | 清晰档目标码率 | 第 15 帧 PSNR | 第 29 帧 PSNR |
+| --- | --- | --- | --- |
+| 1080p30 | 4 → 6 Mbps | 16.82 → 20.51 dB | 22.29 → 28.14 dB |
+| 4K30 | 18 → 24 Mbps | 18.50 → 21.01 dB | 24.63 → 28.56 dB |
+
+首帧 PSNR 在这张密集字形图案上均保持 12.50 dB。约一秒内的编码输出保持在 30 至 31 FPS。试验中的四分之一分辨率双遍调整未改变这些样本，最终未采用。指标只代表这组编码样本。 [NVENC 编程指南](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.0/nvenc-video-encoder-api-prog-guide/index.html) · [FFmpeg 测试轮子](https://pypi.org/project/imageio-ffmpeg/0.6.0/#imageio_ffmpeg-0.6.0-py3-none-win_amd64.whl)
