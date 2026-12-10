@@ -49,6 +49,23 @@ window.setReceiverAudio = function (id, enabled) {
     }
 };
 
+window.setReceiverQuality = function (id, mode) {
+    const receiver = session;
+    if (receiver?.id !== id || !receiver.qualityMode || !/^[a012]$/.test(mode)) return;
+    if (receiver.qualityMode === mode && !receiver.pendingQuality) return;
+    receiver.pendingQuality = { mode, sentAt: -Infinity };
+    sendQualityRequest(receiver);
+};
+
+function sendQualityRequest(receiver) {
+    const pending = receiver.pendingQuality;
+    if (!pending || receiver.recovering || receiver.peer.connectionState !== 'connected') return;
+    const now = performance.now();
+    if (now - pending.sentAt >= 1000 && sendSession(receiver.control, 'quality/set/' + pending.mode)) {
+        pending.sentAt = now;
+    }
+}
+
 window.sendReceiverClipboard = function (id, epoch, text) {
     const receiver = session;
     if (receiver?.id !== id || receiver.clipboardEpoch !== epoch || !epoch ||
@@ -212,11 +229,38 @@ async function reportStats(receiver) {
             RomateLink.updateVideo(receiver.id, inbound.framesDecoded,
                 screenVideo.videoWidth, screenVideo.videoHeight, path, protocol,
                 Number.isFinite(rtt) && rtt >= 0 ? Math.round(rtt * 1000) : -1);
+            reportQuality(receiver, inbound, pair?.id, rtt);
             reportAudio(receiver, reports);
         }
     } catch {
         // 统计读取可与关闭并发，连接状态负责发送断开事件。
     }
+}
+
+function reportQuality(receiver, inbound, pair, rtt) {
+    if (receiver.qualityMode !== 'a' || receiver.pendingQuality) {
+        receiver.qualitySample = null;
+        return;
+    }
+    const previous = receiver.qualitySample;
+    receiver.qualitySample = {
+        id: inbound.id, pair, timestamp: inbound.timestamp, received: inbound.packetsReceived,
+        lost: inbound.packetsLost, delay: inbound.jitterBufferDelay, emitted: inbound.jitterBufferEmittedCount,
+        nacks: inbound.nackCount
+    };
+    if (!previous || previous.id !== inbound.id || previous.pair !== pair ||
+        inbound.timestamp - previous.timestamp < 800 || inbound.timestamp - previous.timestamp > 3000) return;
+    const received = inbound.packetsReceived - previous.received;
+    const lost = Math.max(0, inbound.packetsLost - previous.lost);
+    if (!Number.isFinite(received + lost) || received < 0 || received + lost === 0) return;
+    const emitted = inbound.jitterBufferEmittedCount - previous.emitted;
+    const delay = inbound.jitterBufferDelay - previous.delay;
+    const nacks = (inbound.nackCount - previous.nacks) * 1000 / (inbound.timestamp - previous.timestamp);
+    const milliseconds = value => Number.isFinite(value) && value >= 0
+        ? Math.min(5000, Math.round(value * 1000)) : -1;
+    sendSession(receiver.control, 'quality/net/' + Math.round(1000 * lost / (received + lost)) +
+        '/' + milliseconds(rtt) + '/' + milliseconds(emitted > 0 ? delay / emitted : NaN) +
+        '/' + (Number.isFinite(nacks) && nacks >= 0 ? Math.min(999, Math.round(nacks)) : -1));
 }
 
 function sendSession(channel, value) {
@@ -234,6 +278,7 @@ function holdReceiver(receiver) {
     if (receiver.recovering) return;
     receiver.recovering = performance.now();
     receiver.resumeFrames = null;
+    receiver.qualitySample = null;
     screenVideo.muted = true;
     receiver.input.transport(false);
     clearReceiverClipboard(receiver);
@@ -299,7 +344,8 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
             supported: false, lastProbe: 0, recovering: 0, resumeFrames: null,
             canRestart: false, restartRound: 0, nextRound: 1, tryRestartAfter: 0, remoteSDP: null,
             remoteMedia: new MediaStream(), audioReady: false, playAudio: false, audioLogged: false, audioEnergy: 0,
-            audioOnDemand: false, audioSequence: 0, sentAudioSequence: 0
+            audioOnDemand: false, audioSequence: 0, sentAudioSequence: 0,
+            qualityMode: '', qualitySample: null, pendingQuality: null
         };
         receiver.files = new ReceiverFiles(id, peer, () => session === receiver && !receiver.recovering &&
             peer.connectionState === 'connected');
@@ -324,6 +370,12 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
                 RomateLink.enableRestart(id, data.slice('restart-key/'.length));
             } else if (data.startsWith('audio/')) {
                 handleAudioMessage(receiver, data);
+            } else if (/^quality\/[a012]\/[012]$/.test(data)) {
+                const [, mode, applied] = data.split('/');
+                if (receiver.qualityMode !== mode) receiver.qualitySample = null;
+                receiver.qualityMode = mode;
+                if (receiver.pendingQuality?.mode === mode) receiver.pendingQuality = null;
+                RomateLink.updateQuality(id, mode, Number(applied));
             }
         };
         pulse.onmessage = ({ data }) => {
@@ -336,6 +388,7 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
         receiver.monitor = setInterval(() => {
             if (session !== receiver) return;
             if (receiver.audioOnDemand) sendAudioRequest(receiver);
+            sendQualityRequest(receiver);
             if (!receiver.supported) return;
             const now = performance.now();
             if (receiver.recovering && now - receiver.recovering >= 20000) {

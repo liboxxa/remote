@@ -65,6 +65,11 @@ public class ControllerActivity extends Activity {
     private Button connect;
     private Button disconnect;
     private Button audioButton;
+    private Button qualityButton;
+    private static final String QUALITY_MODES = "a012";
+    private static final String[] QUALITY_LABELS = {"自动", "流畅", "均衡", "清晰"};
+    private int qualityMode;
+    private int appliedQuality = -1;
     private Button clipboardButton;
     private FileTransfer files;
     private String clipboardEpoch = "";
@@ -116,6 +121,10 @@ public class ControllerActivity extends Activity {
         mode.setPadding(appearance.dp(12), appearance.dp(5), appearance.dp(12), appearance.dp(5));
         mode.setBackground(appearance.shape(SessionAppearance.ACCENT_SURFACE, 0, 8));
         header.addView(mode);
+        qualityButton = appearance.button("画质", false, false);
+        qualityButton.setOnClickListener(view -> showQuality());
+        qualityButton.setVisibility(View.GONE);
+        addSessionAction(header, qualityButton, appearance);
         layout.addView(header, new LinearLayout.LayoutParams(-1, -2));
 
         var stage = new FrameLayout(this);
@@ -322,6 +331,9 @@ public class ControllerActivity extends Activity {
         controlGranted = false;
         recovering = false;
         playAudio = false;
+        qualityMode = 0;
+        appliedQuality = -1;
+        qualityButton.setVisibility(View.GONE);
         audioButton.setText("开启声音");
         audioButton.setVisibility(View.GONE);
         if (current != null) {
@@ -339,6 +351,17 @@ public class ControllerActivity extends Activity {
         landing.setVisibility(View.VISIBLE);
         footer.setVisibility(View.VISIBLE);
         status.setText(reason);
+    }
+
+    private void showQuality() {
+        if (appliedQuality < 0 || recovering) return;
+        new AlertDialog.Builder(this).setTitle("当前画质 · " + QUALITY_LABELS[appliedQuality + 1])
+                .setSingleChoiceItems(QUALITY_LABELS, qualityMode, (dialog, option) -> {
+                    dialog.dismiss();
+                    receiver.evaluateJavascript("window.setReceiverQuality(" + generation + ",'"
+                            + QUALITY_MODES.charAt(option) + "')", null);
+                })
+                .setNegativeButton("关闭", null).show();
     }
 
     private void showClipboard() {
@@ -668,6 +691,20 @@ public class ControllerActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void updateQuality(int id, String mode, int applied) {
+            if (mode == null || mode.length() != 1 || applied < 0 || applied > 2) return;
+            int selected = QUALITY_MODES.indexOf(mode);
+            if (selected < 0) return;
+            runOnUiThread(() -> {
+                if (id != generation || current == null) return;
+                qualityMode = selected;
+                appliedQuality = applied;
+                qualityButton.setEnabled(!recovering);
+                qualityButton.setVisibility(View.VISIBLE);
+            });
+        }
+
+        @JavascriptInterface
         public void report(int id, String message) {
             runOnUiThread(() -> {
                 if (id != generation || current == null) {
@@ -691,10 +728,12 @@ public class ControllerActivity extends Activity {
                         recovering = false;
                         Log.i("RomateRecovery", "Video resumed");
                     }
+                    qualityButton.setEnabled(true);
                     showDesktop();
                     status.setText("已连接 · 观看 Windows 桌面");
                 } else if ("recovering".equals(message)) {
                     recovering = true;
+                    qualityButton.setEnabled(false);
                     setClipboardEpoch("");
                     controlGranted = false;
                     mode.setText("正在恢复");

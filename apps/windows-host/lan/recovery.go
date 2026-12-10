@@ -26,6 +26,7 @@ type sessionRecovery struct {
 	stop      context.CancelFunc
 	input     *remoteInput
 	audio     *sessionAudio
+	quality   *videoQuality
 	clipboard *sessionClipboard
 	files     *sessionFiles
 	restart   chan<- restartRequest
@@ -107,6 +108,12 @@ func (s *sessionRecovery) message(channel *webrtc.DataChannel, message string, n
 	if command, audio := strings.CutPrefix(message, "audio/"); audio {
 		if s.audio != nil {
 			s.audio.command(command)
+		}
+		return
+	}
+	if command, quality := strings.CutPrefix(message, "quality/"); quality {
+		if s.quality != nil && !s.inRecovery() {
+			s.quality.command(command, now)
 		}
 		return
 	}

@@ -34,4 +34,5 @@
 | P1 | Windows 视觉及托盘兼容 | IMPLEMENTED | 浅色主界面及审批页已渲染检查。系统 Acrylic 视觉、托盘操作及 Windows 10 DPI 待实际桌面复验 |
 | P1 | 逐次授权的双向文本剪贴板 | IMPLEMENTED | WPF、双端 Pion 和 API 35 模拟器已验证授权、传输、断开及恢复。系统剪贴板按钮待独立手工验收 |
 | P1 | 双向文件传输 | IMPLEMENTED | 独立授权、逐文件接收、进度和取消。双端 Pion 验证校验、同名保护与断线清理 |
+| P1 | 会话内码率和帧率调节 | VERIFIED | Windows NVENC 与 API 35 模拟器实测三档切换及 22% 随机丢包下自动降档和回升 |
 | P1 | 弱网、产品功能与发布 | TODO | 见 [路线](ROADMAP.md) |

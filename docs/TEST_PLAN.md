@@ -76,6 +76,12 @@ python scripts/Test-SavedDeviceEmulator.py --signal https://192.168.1.30:4852 --
 
 脚本用合成账号和设备凭证完成首次审批，重开模拟器应用而无需再次输入账号密码。验证错误设备密码被拒绝、正确密码直接取得预设键鼠权限，以及密码启用期间，无密码申请也能在 Windows 明确批准后取得控制。关闭密码权限后，确认设备恢复全量逐次审批。使用已部署的本机 TURN UDP 测试中继时可追加 `--relay-udp-port 8478`。脚本先测直连，然后仅在专用模拟器对非中继端口临时屏蔽 UDP，验证同一入口自动选择 TURN。Go 测试覆盖信令重启续期、错误签名、重放、退出撤销、密码限速、持久化和更换密码。 [构建与设置](BUILD_GUIDE.md#已保存设备密码连接)
 
+## 会话内画质
+
+用同一版本的 Windows 主机、同目录的 NVENC 编码程序和 Android APK。在隔离模拟器运行 `Test-LanEmulator.py --adb <adb> --listen <Windows私有地址:端口> --desktop --desktop-events --expect-path direct --quality`。脚本等待 Windows 批准后播放真实桌面，在 Android 画质菜单切换三种手动档，核对编码器报告的实际档位，用解码帧计数比较流畅档和清晰档，再恢复自动模式并断开。Go 用例检查帧头、升降档阈值、节流和手动优先。
+
+加 `--quality-loss` 可在具备 `su 0` 的隔离模拟器复现弱网测试。脚本对来自指定 Windows 私有地址的 UDP 临时施加 22% 随机丢包，核对自动降档，再移除规则并验证原会话恢复清晰档。
+
 ## 文本剪贴板
 
 使用新构建的图形主机和专用 Android 模拟器。用以下命令验证批准和未批准两种会话。将地址替换为本机私有 IPv4 与端口。

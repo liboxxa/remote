@@ -1,0 +1,83 @@
+package main
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"io"
+	"testing"
+	"time"
+
+	"github.com/pion/webrtc/v4/pkg/media"
+)
+
+func TestVideoQualityTracksLossAndHonorsManualSelection(t *testing.T) {
+	quality := newVideoQuality()
+	now := time.Unix(100, 0)
+	quality.command("set/0", now) // Only a running RMA2 encoder enables negotiation.
+	check := func(applied, target int, status string) {
+		t.Helper()
+		gotStatus, gotTarget, _ := quality.frame(applied)
+		if gotStatus != status || gotTarget != target {
+			t.Fatalf("status %q, target %d; wanted %q, %d", gotStatus, gotTarget, status, target)
+		}
+	}
+	check(2, 2, "quality/a/2")
+	quality.command("net/50/30/10/0", now)
+	quality.command("net/50/30/10/0", now.Add(100*time.Millisecond))
+	check(2, 2, "quality/a/2")
+	quality.command("net/50/30/10/0", now.Add(time.Second))
+	check(2, 1, "quality/a/2")
+	quality.command("net/0/30/10/10", now.Add(2*time.Second))
+	quality.command("net/0/30/10/10", now.Add(6*time.Second))
+	check(1, 1, "quality/a/1")
+	quality.command("net/0/30/10/10", now.Add(7*time.Second))
+	check(0, 0, "quality/a/0")
+	for elapsed := 8; elapsed <= 14; elapsed++ {
+		quality.command("net/0/30/15/0", now.Add(time.Duration(elapsed)*time.Second))
+	}
+	check(0, 0, "quality/a/0")
+	quality.command("net/0/30/15/0", now.Add(15*time.Second))
+	check(0, 1, "quality/a/0")
+	quality.command("set/2", now.Add(16*time.Second))
+	quality.command("net/999/3000/3000/200", now.Add(17*time.Second))
+	quality.command("net/999/3000/3000/200", now.Add(18*time.Second))
+	check(1, 2, "quality/2/1")
+	quality.command("set/a", now.Add(19*time.Second))
+	quality.command("net/1001/0/0/0", now.Add(20*time.Second))
+	quality.command("net/50/0/-2/0", now.Add(21*time.Second))
+	check(2, 2, "quality/a/2")
+}
+
+func TestRMA2CarriesAppliedFramePacing(t *testing.T) {
+	var stream bytes.Buffer
+	stream.WriteString("RMA2")
+	appendWords := func(words ...uint32) {
+		for _, word := range words {
+			if err := binary.Write(&stream, binary.LittleEndian, word); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	appendWords(1280, 720)
+	for _, tier := range []uint32{2, 0, 1} {
+		appendWords(4, tier)
+		stream.Write([]byte{0, 0, 1, byte(tier)})
+	}
+	var tiers []int
+	err := readVideoFrames(bytes.NewReader(stream.Bytes()), func(sample media.Sample, tier int) error {
+		tiers = append(tiers, tier)
+		if sample.Duration != time.Second/time.Duration(qualityFPS[tier]) || sample.Data[3] != byte(tier) {
+			t.Fatalf("invalid frame at tier %d: %+v", tier, sample)
+		}
+		return nil
+	})
+	if !errors.Is(err, io.EOF) || len(tiers) != 3 || tiers[0] != 2 || tiers[1] != 0 || tiers[2] != 1 {
+		t.Fatalf("tiers %v, %v", tiers, err)
+	}
+	appendWords(4, 3)
+	err = readVideoFrames(&stream, func(media.Sample, int) error { return nil })
+	if err == nil || err.Error() != "invalid encoder quality tier" {
+		t.Fatalf("invalid tier was not rejected: %v", err)
+	}
+}

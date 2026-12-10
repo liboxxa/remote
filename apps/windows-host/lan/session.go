@@ -45,6 +45,9 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 	controls := make(chan *webrtc.DataChannel, 1)
 	input := newRemoteInput(lifetime)
 	recovery := &sessionRecovery{ctx: lifetime, stop: stop, input: input, restart: restart, report: report}
+	if sources.encoder != nil {
+		recovery.quality = newVideoQuality()
+	}
 	if sources.clipboard != nil {
 		recovery.clipboard = &sessionClipboard{desktop: sources.clipboard, ctx: lifetime}
 	}
@@ -110,6 +113,13 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 		if lifetime.Err() != nil {
 			return
 		}
+		video := sources.video
+		if sources.encoder != nil {
+			video = sources.encoder(recovery.quality, func(message string) bool {
+				return session.ReadyState() == webrtc.DataChannelStateOpen && session.BufferedAmount() < 1024 &&
+					session.SendText(message) == nil
+			})
+		}
 		if recovery.audio != nil {
 			done := make(chan struct{})
 			audioDone = done
@@ -126,7 +136,7 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 		if factory == nil {
 			log.Print("Connected. Screen sharing is active. Type 'stop' to end.")
 			recovery.sharing(false)
-			playSession(lifetime, sources.video, writeVideo, report)
+			playSession(lifetime, video, writeVideo, report)
 			return
 		}
 
@@ -146,7 +156,7 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 		log.Print("Connected. Screen sharing is active. Remote keyboard and mouse approved. Type 'stop' to end.")
 		recovery.sharing(true)
 		var granted sync.Once
-		playSession(lifetime, sources.video, func(sample media.Sample) error {
+		playSession(lifetime, video, func(sample media.Sample) error {
 			if err := writeVideo(sample); err != nil {
 				return err
 			}

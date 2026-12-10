@@ -69,6 +69,39 @@ struct FrameSize {
 
 enum class Mode { patternProbe, desktopProbe, patternStream, desktopStream };
 
+struct Quality {
+    unsigned bitrate;
+    unsigned fps;
+};
+
+constexpr std::array qualities{
+    Quality{1'000'000, 15}, Quality{2'200'000, 24}, Quality{4'000'000, 30},
+};
+constexpr unsigned defaultQuality = 2;
+
+// The host opens a private stdin pipe. Standalone callers keep the RMA1 format.
+HANDLE qualityPipe() {
+    const auto input = GetStdHandle(STD_INPUT_HANDLE);
+    return input != INVALID_HANDLE_VALUE && GetFileType(input) == FILE_TYPE_PIPE ? input : nullptr;
+}
+
+void readQuality(HANDLE input, unsigned& requested) {
+    DWORD available = 0;
+    if (!input || !PeekNamedPipe(input, nullptr, 0, nullptr, &available, nullptr) || !available) {
+        return;
+    }
+    std::array<char, 32> buffer{};
+    DWORD received = 0;
+    if (ReadFile(input, buffer.data(), std::min(available, static_cast<DWORD>(buffer.size())), &received, nullptr)) {
+        for (DWORD index = 0; index < received; ++index) {
+            const char command = buffer[index];
+            if (command >= '0' && command <= '2') {
+                requested = static_cast<unsigned>(command - '0');
+            }
+        }
+    }
+}
+
 FrameSize fitStream(FrameSize size) {
     if (size.width < 2 || size.height < 2) {
         throw std::runtime_error("Desktop dimensions cannot be encoded");
@@ -88,12 +121,12 @@ void writeWord(std::uint32_t value) {
     std::cout.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
 }
 
-void beginStream(FrameSize size) {
+void beginStream(FrameSize size, bool adaptive) {
     const int output = _fileno(stdout);
     if (_isatty(output) || _setmode(output, _O_BINARY) < 0) {
         throw std::runtime_error("Binary video requires a pipe or redirected output");
     }
-    std::cout.write("RMA1", 4);
+    std::cout.write(adaptive ? "RMA2" : "RMA1", 4);
     writeWord(size.width);
     writeWord(size.height);
     std::cout.flush();
@@ -102,11 +135,14 @@ void beginStream(FrameSize size) {
     }
 }
 
-void writeAccessUnit(const NV_ENC_LOCK_BITSTREAM& packet) {
+void writeAccessUnit(const NV_ENC_LOCK_BITSTREAM& packet, std::optional<unsigned> quality) {
     if (packet.bitstreamSizeInBytes > 1024 * 1024) {
         throw std::runtime_error("Encoded frame exceeds stream limit");
     }
     writeWord(packet.bitstreamSizeInBytes);
+    if (quality) {
+        writeWord(*quality);
+    }
     std::cout.write(static_cast<const char*>(packet.bitstreamBufferPtr), packet.bitstreamSizeInBytes);
     std::cout.flush();
     if (!std::cout) {
@@ -167,6 +203,8 @@ bool copyDesktopFrame(IDXGIOutputDuplication* duplication, ID3D11DeviceContext* 
 
 struct NvSession {
     NV_ENCODE_API_FUNCTION_LIST api{};
+    NV_ENC_CONFIG config{};
+    NV_ENC_INITIALIZE_PARAMS init{};
     void* encoder = nullptr;
     NV_ENC_REGISTERED_PTR resource = nullptr;
     NV_ENC_OUTPUT_PTR output = nullptr;
@@ -183,6 +221,33 @@ struct NvSession {
         }
     }
 };
+
+void applyRate(NV_ENC_CONFIG& config, Quality quality) {
+    auto& rate = config.rcParams;
+    rate.averageBitRate = quality.bitrate;
+    rate.maxBitRate = quality.bitrate;
+    rate.vbvBufferSize = quality.bitrate * 2 / quality.fps;
+    rate.vbvInitialDelay = rate.vbvBufferSize;
+}
+
+bool reconfigure(NvSession& session, Quality quality) {
+    auto config = session.config;
+    applyRate(config, quality);
+    NV_ENC_RECONFIGURE_PARAMS params{};
+    params.version = NV_ENC_RECONFIGURE_PARAMS_VER;
+    params.reInitEncodeParams = session.init;
+    params.reInitEncodeParams.frameRateNum = quality.fps;
+    params.reInitEncodeParams.encodeConfig = &config;
+    params.forceIDR = 1;
+    const auto status = session.api.nvEncReconfigureEncoder(session.encoder, &params);
+    if (status != NV_ENC_SUCCESS) {
+        std::cerr << "NVENC kept previous video quality, NVENCSTATUS=" << status << '\n';
+        return false;
+    }
+    session.config = config;
+    session.init.frameRateNum = quality.fps;
+    return true;
+}
 
 struct Map {
     NvSession& session;
@@ -228,10 +293,7 @@ void openSession(NvSession& session, HMODULE library, ID3D11Device* device, Fram
         config.profileGUID = NV_ENC_H264_PROFILE_BASELINE_GUID;
         config.gopLength = 60;
         config.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;
-        config.rcParams.averageBitRate = 4'000'000;
-        config.rcParams.maxBitRate = 4'000'000;
-        config.rcParams.vbvBufferSize = 266'666;
-        config.rcParams.vbvInitialDelay = 266'666;
+        applyRate(config, qualities[defaultQuality]);
         auto& h264 = config.encodeCodecConfig.h264Config;
         h264.level = NV_ENC_LEVEL_H264_31;
         h264.idrPeriod = config.gopLength;
@@ -239,7 +301,8 @@ void openSession(NvSession& session, HMODULE library, ID3D11Device* device, Fram
         h264.entropyCodingMode = NV_ENC_H264_ENTROPY_CODING_MODE_CAVLC;
     }
 
-    NV_ENC_INITIALIZE_PARAMS init{};
+    session.config = preset.presetCfg;
+    auto& init = session.init;
     init.version = NV_ENC_INITIALIZE_PARAMS_VER;
     init.encodeGUID = NV_ENC_CODEC_H264_GUID;
     init.presetGUID = NV_ENC_PRESET_P4_GUID;
@@ -248,10 +311,10 @@ void openSession(NvSession& session, HMODULE library, ID3D11Device* device, Fram
     init.encodeHeight = size.height;
     init.darWidth = size.width;
     init.darHeight = size.height;
-    init.frameRateNum = 30;
+    init.frameRateNum = qualities[defaultQuality].fps;
     init.frameRateDen = 1;
     init.enablePTD = 1;
-    init.encodeConfig = &preset.presetCfg;
+    init.encodeConfig = &session.config;
     checkNv(session.api.nvEncInitializeEncoder(session.encoder, &init), "initialize H.264");
 }
 
@@ -278,7 +341,8 @@ struct PacketResult {
     bool idr;
 };
 
-PacketResult encode(NvSession& session, unsigned frame, FrameSize size, bool streaming) {
+PacketResult encode(NvSession& session, unsigned frame, FrameSize size, bool streaming,
+                    std::optional<unsigned> quality) {
     NV_ENC_MAP_INPUT_RESOURCE mapped{};
     mapped.version = NV_ENC_MAP_INPUT_RESOURCE_VER;
     mapped.registeredResource = session.resource;
@@ -309,7 +373,7 @@ PacketResult encode(NvSession& session, unsigned frame, FrameSize size, bool str
         throw std::runtime_error("NVENC returned an empty packet or unexpected timestamp");
     }
     if (streaming) {
-        writeAccessUnit(bitstream);
+        writeAccessUnit(bitstream, quality);
     }
     return {bitstream.bitstreamSizeInBytes, bitstream.pictureType == NV_ENC_PIC_TYPE_IDR};
 }
@@ -317,6 +381,7 @@ PacketResult encode(NvSession& session, unsigned frame, FrameSize size, bool str
 void runProbe(Mode mode) {
     const bool desktop = mode == Mode::desktopProbe || mode == Mode::desktopStream;
     const bool streaming = mode == Mode::patternStream || mode == Mode::desktopStream;
+    const auto commands = streaming ? qualityPipe() : nullptr;
     const auto library = std::unique_ptr<std::remove_pointer_t<HMODULE>, decltype(&FreeLibrary)>(
         LoadLibraryExW(L"nvEncodeAPI64.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32), &FreeLibrary);
     if (!library) {
@@ -380,14 +445,24 @@ void runProbe(Mode mode) {
     const auto start = Clock::now();
     const auto deadline = start + std::chrono::seconds(5);
     if (streaming) {
-        beginStream(size);
+        beginStream(size, commands != nullptr);
     }
     bool haveDesktop = false;
     auto nextFrame = start;
-    constexpr auto frameInterval = std::chrono::nanoseconds(1'000'000'000 / 30);
+    auto requested = defaultQuality;
+    auto attempted = requested;
+    auto applied = requested;
     while (streaming || (frames < frameCount && (!desktop || Clock::now() < deadline))) {
         if (streaming) {
             std::this_thread::sleep_until(nextFrame);
+            readQuality(commands, requested);
+            if (requested != attempted) {
+                attempted = requested;
+                if (requested != applied && reconfigure(session, qualities[requested])) {
+                    applied = requested;
+                }
+            }
+            const auto frameInterval = std::chrono::nanoseconds(1'000'000'000 / qualities[applied].fps);
             nextFrame = std::max(nextFrame + frameInterval, Clock::now());
         }
         if (desktop) {
@@ -410,7 +485,8 @@ void runProbe(Mode mode) {
             context->ClearRenderTargetView(view.Get(), rgba.data());
         }
         context->Flush();
-        const auto packet = encode(session, frames, size, streaming);
+        const auto packet = encode(session, frames, size, streaming,
+                                   commands ? std::optional{applied} : std::nullopt);
         bytes += packet.bytes;
         idrFrames += packet.idr ? 1u : 0u;
         ++frames;

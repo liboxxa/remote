@@ -306,6 +306,75 @@ def verify_control(adb, find_node, tap, host, dimensions):
                     target.terminate()
 
 
+def verify_quality(adb, find_node, tap, loss_host=None):
+    def button(label, timeout=12):
+        return find_node(lambda node: node.get("text") == label, timeout)
+
+    def open_quality():
+        tap(button("画质"))
+
+    def change_quality(label, applied):
+        open_quality()
+        tap(button(label))
+        time.sleep(1)
+        open_quality()
+        button("当前画质 · " + applied)
+        tap(button("关闭"))
+
+    def decoded_frames():
+        node = find_node(lambda node: VIDEO_STATS.search(node.get("text", "")), 12)
+        return int(VIDEO_STATS.search(node["text"])[3]), time.monotonic()
+
+    def fps():
+        before, start = decoded_frames()
+        time.sleep(6)
+        after, end = decoded_frames()
+        return (after - before) / (end - start)
+
+    change_quality("流畅", "流畅")
+    low = fps()
+    change_quality("均衡", "均衡")
+    change_quality("清晰", "清晰")
+    high = fps()
+    if not 9 <= low <= 20 or not 20 <= high <= 38 or high <= 1.3 * low:
+        raise RuntimeError(f"Unexpected Android decode pacing: low={low:.1f}, high={high:.1f} FPS")
+    open_quality()
+    tap(button("自动"))
+    time.sleep(1)
+    open_quality()
+    if button("自动").get("checked") != "true":
+        raise RuntimeError("Windows did not acknowledge automatic quality mode")
+    tap(button("关闭"))
+    print(f"Android switched all quality modes without reconnecting; low={low:.1f}, high={high:.1f} decoded FPS.",
+          flush=True)
+    if loss_host is None:
+        return
+
+    token = "romate-quality-" + uuid.uuid4().hex
+    rule = ("INPUT", "-s", str(loss_host), "-p", "udp", "-m", "statistic", "--mode", "random",
+            "--probability", "0.22", "-m", "comment", "--comment", token, "-j", "DROP")
+    adb("shell", "su", "0", "iptables", "-I", *rule)
+    try:
+        time.sleep(10)
+        open_quality()
+        degraded = find_node(lambda node: node.get("text", "").startswith("当前画质"), 12)["text"]
+        if degraded not in ("当前画质 · 流畅", "当前画质 · 均衡"):
+            raise RuntimeError(f"Automatic quality did not downshift under UDP loss: {degraded}")
+        tap(button("关闭"))
+        rules = adb("shell", "su", "0", "iptables", "-L", "INPUT", "-n", "-v", "-x")
+        dropped = next(int(line.split()[0]) for line in rules.splitlines() if token in line)
+        if dropped <= 0:
+            raise RuntimeError("No packets matched the test loss rule")
+        print(f"Android downshifted under configured 22% UDP loss ({dropped} packets): {degraded}", flush=True)
+    finally:
+        adb("shell", "su", "0", "iptables", "-D", *rule)
+    time.sleep(22)
+    open_quality()
+    button("当前画质 · 清晰")
+    tap(button("关闭"))
+    print("Android returned to full quality in the same session after loss ended.", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Verify Romate video using the isolated Android emulator")
     parser.add_argument("--adb", default="adb")
@@ -334,6 +403,8 @@ def main():
     parser.add_argument("--stop-on-host", action="store_true", help="verify the local window's stop action")
     parser.add_argument("--control", action="store_true", help="test control with a dedicated Windows window")
     parser.add_argument("--expect-path", choices=("direct", "relay"))
+    parser.add_argument("--quality", action="store_true", help="verify live NVENC quality changes and Android decode pacing")
+    parser.add_argument("--quality-loss", action="store_true", help="also verify automatic quality under emulator UDP loss")
     recovery = parser.add_mutually_exclusive_group()
     recovery.add_argument("--loss-seconds", type=int, choices=[*range(5, 19), *range(25, 31)],
                           metavar="5-18|25-30", help="drop LAN UDP to test recovery or expiry")
@@ -346,6 +417,8 @@ def main():
         parser.error("--control requires --desktop")
     if args.desktop_events and not args.desktop:
         parser.error("--desktop-events requires --desktop")
+    if args.quality_loss and (not args.quality or not args.listen):
+        parser.error("--quality-loss requires --quality with a LAN host")
     if (args.deny_session or args.stop_on_host) and not args.desktop_events:
         parser.error("the window scenarios require --desktop-events")
     if (args.clipboard or args.withhold_clipboard) and (not args.desktop_events or args.control or args.restart_ports
@@ -360,15 +433,15 @@ def main():
     if ((args.device_dir and not args.signal)
             or ((args.pair_device or args.expect_revoked) and not args.device_dir)):
         parser.error("device binding requires --signal and --device-dir")
-    if args.loss_seconds is not None:
-        if not args.listen or args.control:
-            parser.error("--loss-seconds requires a LAN viewing session")
+    if args.loss_seconds is not None and (not args.listen or args.control):
+        parser.error("--loss-seconds requires a LAN viewing session")
+    if args.loss_seconds is not None or args.quality_loss:
         try:
             udp_host = ipaddress.IPv4Address(args.listen.rsplit(":", 1)[0])
         except ValueError:
-            parser.error("--loss-seconds requires a private IPv4 LAN host")
+            parser.error("UDP loss testing requires a private IPv4 LAN host")
         if not udp_host.is_private or udp_host.is_loopback:
-            parser.error("--loss-seconds requires a private IPv4 LAN host")
+            parser.error("UDP loss testing requires a private IPv4 LAN host")
     if (args.restart_ports or args.restart_relay) and (not args.signal or args.expect_path != "direct" or args.control):
         parser.error("ICE restart requires a direct WAN viewing session")
     if args.restart_relay == "udp":
@@ -566,6 +639,8 @@ def main():
             print(f"Android decoded H.264 {stats[1]}x{stats[2]}, frames={stats[3]}.", flush=True)
             if args.expect_path:
                 print(f"Android confirmed the {args.expect_path} WebRTC path.", flush=True)
+            if args.quality:
+                verify_quality(adb, find_node, tap, udp_host if args.quality_loss else None)
             clipboard_epoch = None
             if args.clipboard:
                 clipboard_epoch = verify_clipboard(adb, find_node, tap, host_event, host_command)

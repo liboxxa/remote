@@ -17,4 +17,5 @@
 - `apps/windows-host/lan/clipboard.go` 实现逐次批准的文本剪贴板，用独立可靠通道传输。Android 会话栏与 Windows 分享页提供手动读写入口。`--clipboard` 用合成文本验证双向传输，可与 `--loss-seconds 7` 一起测试恢复；`--withhold-clipboard` 验证未批准的会话。 [测试步骤](TEST_PLAN.md#文本剪贴板)
 - `apps/windows-host/lan/files.go`、`file-transfer.js` 和 Android `FileTransfer` 实现逐文件接收、限速、哈希校验及保存。`--files` 和 `--withhold-files` 测试本机专用模拟器。 [测试步骤](TEST_PLAN.md#文件传输)
 - `directory.go` 和 `DirectoryInvite` 支持 Windows 显式启用的设备密码连接，`wan.go` 与 ICE 管理连接路径。Windows 用 DPAPI 保护密码验证器和设置。Android `AccountVault` 配合信令 `remembered.go` 用已保存的设备签名自动续期账号。局域网直连和本机 TURN 实测均可用 `Test-SavedDeviceEmulator.py` 复现。 [测试步骤](TEST_PLAN.md#已保存设备密码连接)
+- `quality.go` 根据 WebView 反馈自动选择码率和帧率。Go 端从 NVENC 的 `RMA2` 管道读取实际生效的画质。复测时同时更新 Windows 主机和同目录的编码程序，再重装 Android 构建。 [画质验收](TEST_PLAN.md#会话内画质)
 - 真机测试按用户安排后置。独立公网端点的直连、中继和实际网络切换待测。
