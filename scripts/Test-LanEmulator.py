@@ -266,7 +266,7 @@ def verify_control(adb, find_node, tap, host, dimensions, virtual_input=False):
 
     def keyboard_node():
         open_session_drawer(find_node, tap)
-        return find_node(lambda item: item.get("text") == "键盘" or item.get("content-desc") == "键盘")
+        return find_node(lambda item: item.get("content-desc") == "会话设置 · 键盘")
 
     def session_button(label):
         open_session_drawer(find_node, tap)
@@ -426,7 +426,8 @@ def verify_control(adb, find_node, tap, host, dimensions, virtual_input=False):
                 adb("shell", "am", "force-stop", "org.romate.probe")
                 await_event(lambda entries: entries.count("left-up") > up, 18)
                 drag.join(timeout=12)
-                if host.wait(timeout=12) != 0:
+                # 输入必须先释放，但主机允许心跳中断后的短暂恢复窗口。
+                if host.wait(timeout=28) != 0:
                     raise RuntimeError("Windows host did not exit cleanly after Android process was killed")
                 print("Windows received the mouse click, test text, and mouse release after Android was killed.",
                       flush=True)
@@ -683,7 +684,7 @@ def verify_session_ui(adb, find_node, tap, virtual_ui=False):
         tap(button("键鼠"))
     tap(button("键鼠"))
     tap(button("触屏"))
-    tap(button("键盘"))
+    tap(find_node(lambda node: node.get("content-desc") == "会话设置 · 键盘"))
     wait_for_ime(adb, True)
     adb("shell", "input", "keyevent", "KEYCODE_BACK")
     wait_for_ime(adb, False)

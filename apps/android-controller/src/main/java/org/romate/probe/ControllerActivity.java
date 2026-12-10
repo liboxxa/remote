@@ -254,6 +254,7 @@ public class ControllerActivity extends Activity {
         });
         addSessionAction(toolbar, diagnosticButton, appearance);
         inputKeyboard = appearance.button("键盘", false, false);
+        inputKeyboard.setContentDescription("会话设置 · 键盘");
         inputKeyboard.setVisibility(View.GONE);
         inputKeyboard.setOnClickListener(view -> inputTool("keyboard"));
         addSessionAction(toolbar, inputKeyboard, appearance);
@@ -423,6 +424,8 @@ public class ControllerActivity extends Activity {
 
     private void openSessionSettings(boolean open) {
         settingsDrawer.setVisibility(open ? View.VISIBLE : View.GONE);
+        receiver.setImportantForAccessibility(open ? View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                : View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
         if (desktopShown) sessionSettings.setVisibility(open ? View.GONE : View.VISIBLE);
     }
 
