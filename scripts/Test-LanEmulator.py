@@ -410,6 +410,7 @@ def verify_control(adb, find_node, tap, host, dimensions, virtual_input=False):
                 adb("shell", "input", "keyevent", "KEYCODE_BACK")
                 wait_for_ime(adb, False)
                 if virtual_input:
+                    session_button("虚拟键鼠")
                     set_mouse_mapping("交换左右键")
                     tap(find_node(lambda item: item.get("text") == "关闭设置"))
                     tap(find_node(lambda item: "主鼠标键：右键" in (item.get("text"), item.get("content-desc"))))
@@ -688,12 +689,20 @@ def verify_session_ui(adb, find_node, tap, virtual_ui=False):
         node = find_node(lambda item: VIDEO_STATS.search(item.get("text", "")))
         return int(VIDEO_STATS.search(node["text"])[3])
 
+    wait_for_ime(adb, False)
+    if virtual_ui:
+        try:
+            find_node(lambda node: "主鼠标键：左键" in (node.get("text"), node.get("content-desc")), 3)
+        except RuntimeError:
+            pass
+        else:
+            raise RuntimeError("Virtual controls were visible before opening them")
     open_session_drawer(find_node, tap)
     button("退出全屏")
     tap(button("触屏"))
     tap(button("键鼠"))
     if virtual_ui:
-        tap(button("关闭设置"))
+        tap(button("虚拟键鼠"))
         find_node(lambda node: "主鼠标键：左键" in (node.get("text"), node.get("content-desc")))
         button("右键")
         open_session_drawer(find_node, tap)

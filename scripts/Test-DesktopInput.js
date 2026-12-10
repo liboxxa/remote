@@ -74,6 +74,15 @@ function pointer(event, id, x, pointerType = 'touch', button = 0, y = 400) {
     video.dispatch(event, { button, pointerType, pointerId: id, clientX: x, clientY: y });
 }
 
+function horizontalSwipe(first, second, delta) {
+    pointer('pointerdown', 1, first);
+    pointer('pointerdown', 2, second);
+    pointer('pointermove', 1, first + delta);
+    pointer('pointermove', 2, second + delta);
+    pointer('pointerup', 1, first + delta);
+    pointer('pointerup', 2, second + delta);
+}
+
 function clicks(since) {
     return sent.slice(since).filter(packet => typeof packet !== 'string' && new Uint8Array(packet)[0] === 2)
         .map(packet => [...new Uint8Array(packet).slice(9, 11)]);
@@ -91,6 +100,9 @@ function clickX() {
 }
 
 message('enabled');
+const panel = elements.get('#virtual-mouse');
+assert.equal(panel.hidden, true, 'virtual controls start hidden in a new connection');
+assert.equal(elements.get('#remote-text').hidden, true, 'the software keyboard starts closed');
 tap(300, 0);
 tap(300, 200);
 assert.equal(sent.some(packet => typeof packet === 'string'), false, 'older hosts receive no focus request');
@@ -112,7 +124,7 @@ assert.equal(keyboard, 1, 'a paused session discards previous focus results');
 
 message('enabled');
 input.mapButtons(true);
-const panel = elements.get('#virtual-mouse');
+input.useTool('virtual-mouse');
 assert.equal(panel.hidden, false);
 assert.equal(elements.get('#virtual-primary').textContent, '右键');
 panel.dispatch('click', { target: { closest: () => ({ dataset: { mouse: '0' } }) } });
@@ -276,6 +288,13 @@ pointer('pointermove', 1, 750);
 pointer('pointermove', 2, 1050);
 pointer('pointerup', 1, 750);
 pointer('pointerup', 2, 1050);
+horizontalSwipe(1100, 1400, -850);
+horizontalSwipe(1100, 1400, -850);
+assert.equal(video.style.transform, 'translate(-1920px, -400px) scale(2)', 'two fingers can reveal the far right edge');
+for (let swipe = 0; swipe < 3; swipe++) horizontalSwipe(250, 600, 850);
+assert.equal(video.style.transform, 'translate(0px, -400px) scale(2)', 'two fingers can reveal the far left edge without showing an empty strip');
+horizontalSwipe(1050, 1400, -900);
+assert.equal(sent.length, start, 'panning to both zoomed edges sends no input');
 input.useLocalControl(true);
 advance(now + 700);
 pointer('pointerdown', 1, 900);
@@ -373,5 +392,20 @@ pointer('pointerup', 1, 670);
 pointer('pointerup', 2, 1070);
 assert.equal(video.style.transform, 'translate(-30px, 0px) scale(1)', 'viewer panning survives the host closing its unapproved input channel');
 assert.equal(sent.length, start, 'a viewing session still sends no input');
+viewer.display(false);
+viewer.display(true);
+video.videoWidth = 1080;
+pointer('pointerdown', 1, 760);
+pointer('pointerdown', 2, 1160);
+pointer('pointermove', 1, 560);
+pointer('pointermove', 2, 1360);
+pointer('pointerup', 1, 560);
+pointer('pointerup', 2, 1360);
+assert.equal(video.style.transform, 'translate(-960px, -400px) scale(2)');
+horizontalSwipe(760, 1160, -300);
+assert.equal(video.style.transform, 'translate(-1080px, -400px) scale(2)', 'the right edge accounts for the fitted horizontal inset');
+horizontalSwipe(760, 1160, 300);
+assert.equal(video.style.transform, 'translate(-840px, -400px) scale(2)', 'the left edge accounts for the fitted horizontal inset');
+assert.equal(sent.length, start, 'zoom and panning in viewing mode send no input');
 viewer.close();
 console.log('Verified cursor acknowledgment, touch and mouse changes, horizontal panning, scrolling, zoom and input release.');

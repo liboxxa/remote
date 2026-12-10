@@ -179,11 +179,13 @@ python scripts/Test-LanEmulator.py --listen 192.168.1.30:8443 --desktop --deskto
 
 ## 虚拟键鼠
 
-`Test-LanEmulator.py --listen 192.168.1.30:8443 --desktop --control --virtual-input` 通过专用 WinForms 编辑窗口实测双击后的文字输入及映射后的虚拟右键。仅使用 `--desktop --control` 时，额外验证 Android 被强制结束后释放远端鼠标。脚本只在测试窗口可见且目标坐标可达时输入。
+`Test-LanEmulator.py --listen 192.168.1.30:8443 --desktop --control --virtual-input` 通过专用 WinForms 编辑窗口实测双击后的文字输入，再从侧栏打开虚拟键鼠验证映射后的右键。`--session-ui --virtual-ui` 核对初次进入会话时系统键盘和虚拟键鼠均收起。仅使用 `--desktop --control` 时，额外验证 Android 被强制结束后释放远端鼠标。脚本只在测试窗口可见且目标坐标可达时输入。
 
 ## 触控手势
 
 `node scripts/Test-DesktopInput.js` 验证短触留在原光标位置、单指滑动只移动、静止长按松开为右键、长按后移动拖拽、双指轻点为右键及断连释放。双指同向竖滑发送滚轮，改变间距才缩放。缩放保持中点对应的画面，限制在适应窗口的尺寸至四倍。使用实体鼠标时隐藏 Android 叠加光标，切回触屏后恢复。仅观看可双指缩放，会话内切换捕获画面时恢复适应窗口。模拟手指抬起前最后一帧未发、无效触点移动以及重绘后旧位置回跳。Go 用例验证可靠的滑动结束坐标和丢弃上一轮包。
+
+双指横移按放大后的内容边界裁剪，包含等比例适应窗口后两侧留黑的画面。回归用例放大至两倍，连续滑动至桌面右边缘和左边缘，并检查观看模式下横移和放缩都不会发送键鼠输入。
 
 ## Windows 控制 Windows
 
@@ -191,7 +193,7 @@ python scripts/Test-LanEmulator.py --listen 192.168.1.30:8443 --desktop --deskto
 
 先无密码申请，仅批准观看并验证真实桌面和直连状态。再用固定密码连接，从 Windows 控制窗口向专用编辑器发送点击和指定文本。关闭控制窗口后检查被控端重新上线。最后用保存的授权直接重连。测试仅向可见的专用编辑器注入测试输入。
 
-`Test-LanEmulator.py --desktop --control --virtual-input` 通过双击唤起 Android 系统键盘并向 Windows 测试编辑框输入，检查收起键盘后恢复虚拟键鼠，并验证触屏和相对触控板模式的长按只发右键。只加 `--desktop --control` 可检查从侧栏主动打开键盘，以及 Android 进程结束后的按键释放。
+`Test-LanEmulator.py --desktop --control --virtual-input` 通过双击唤起 Android 系统键盘并向 Windows 测试编辑框输入，验证手动打开虚拟键鼠，以及触屏和相对触控板模式的长按只发右键。只加 `--desktop --control` 可检查从侧栏主动打开键盘，以及 Android 进程结束后的按键释放。
 
 在 Android 模拟器向专用 Windows 编辑窗口双指轻点，核对收到一次右键。再以编辑窗口中点为缩放中心，改变两指距离到两倍及原距离，分别点击同一目标在放大和还原后的显示位置，核对 Windows 指针落在同一物理像素附近。0.1.11 最终 APK 在 API 35 模拟器用 Android 系统触摸事件通过上述检查。
 

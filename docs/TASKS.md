@@ -57,8 +57,8 @@
 | P1 | 最高 1080p、120 FPS | IMPLEMENTED | NVIDIA 1080p 编码及 Windows 桌面 WebRTC 环回达标，60 Hz 模拟器通过常规档回归，120 Hz 安卓真机待验收 |
 | P1 | 4K 30 FPS 画面 | IMPLEMENTED | Windows NVENC 输出 3840×2160，Pion 双端收到 29.9 FPS，Android API 35 模拟器直连解码 3840×2160。实体 4K 桌面和 Android 真机解码待验收 |
 | P1 | 1440p60 与 4K60 | IMPLEMENTED | 两种尺寸的 NVENC 和双端 WebRTC 均接近 60 FPS。实际 2560×1600 桌面在 API 35 模拟器以 2304×1440 解码 59.9 FPS。4K60 安卓真机待验收 |
-| P1 | 虚拟键鼠及编辑框双击 | VERIFIED | API 35 模拟器在真实 Windows 测试窗口双击打开原生键盘、输入文字及验证交换映射后的虚拟右键。Node 和 WPF 自检验证旧回执及非编辑控件 |
-| P1 | Android 右键手势与画面缩放 | VERIFIED | Node 验证手势分流和输入保护。API 35 模拟器实测双指轻点、双指缩放后的 Windows 坐标、两种模式的长按及原生键盘直输 |
+| P1 | 虚拟键鼠及编辑框双击 | VERIFIED | Node 和 API 35 模拟器核对新会话默认收起虚拟键鼠和输入法。真实 Windows 测试窗口验证双击唤起键盘、文字输入及手动开启后的虚拟右键映射 |
+| P1 | Android 右键手势与画面缩放 | VERIFIED | Node 验证留黑画面和输入保护。API 35 模拟器实测两倍放大后横移到画面两侧、缩放后的 Windows 坐标及两种模式的长按 |
 | P1 | 外接鼠标与远端光标 | VERIFIED | API 35 模拟器以鼠标来源事件切换键鼠模式，Go 与 Node 自检核对多屏坐标、仅观看显示及乱序处理 |
 | P1 | 桌面小字画质与候选收集 | VERIFIED | 1080p30 和 4K30 合成字形编码对照，Node 核对保留直连和所需 TURN 候选并提前结束收集 |
 | P1 | Windows 本机卡片滚动及键鼠默认值 | VERIFIED | WPF 紧凑布局验证细滚动条、可拖动区域和滚轮露出键鼠按钮，验证新配置、缺少键鼠字段的旧配置及显式关闭 |

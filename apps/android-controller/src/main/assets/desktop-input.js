@@ -43,7 +43,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     let right = false;
     let composing = false;
     let physicalMouse = false;
-    let virtualEnabled = true;
+    let virtualEnabled = false;
     let swapButtons = false;
     let focusSupport = false;
     let motionEndSupport = false;
@@ -135,6 +135,14 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         paintRemoteCursor();
     }
 
+    function axisBounds(available, image, scale) {
+        const size = image * scale;
+        // 缩放原点是元素左上角，contain 留出的空白也会随元素缩放。
+        const inset = (available - image) / 2 * scale;
+        return { size, inset, center: (available - size) / 2 - inset,
+            min: available - size - inset, max: -inset };
+    }
+
     function setZoom(scale, center, anchor) {
         scale = Math.max(1, Math.min(maxZoom, scale));
         if (scale === 1) {
@@ -143,24 +151,25 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
             return;
         }
         const { viewport, width, height } = anchor;
-        function translation(edge, available, image, focal, fraction) {
-            const size = image * scale;
-            const desired = focal - fraction * size;
-            const position = size <= available ? edge + (available - size) / 2
-                : Math.max(edge + available - size, Math.min(edge, desired));
-            return position - edge - (available - image) / 2 * scale;
+        function translation(available, image, focal, fraction) {
+            const axis = axisBounds(available, image, scale);
+            if (axis.size <= available) return axis.center;
+            const desired = focal - fraction * axis.size - axis.inset;
+            return Math.max(axis.min, Math.min(axis.max, desired));
         }
-        zoom = { scale, x: translation(viewport.left, viewport.width, width, center.x, anchor.x),
-            y: translation(viewport.top, viewport.height, height, center.y, anchor.y) };
+        zoom = { scale, x: translation(viewport.width, width, center.x - viewport.left, anchor.x),
+            y: translation(viewport.height, height, center.y - viewport.top, anchor.y) };
         // pictureBounds 读取变换后的绘制矩形，输入仍按真实图像坐标发送。
         renderZoom();
     }
 
     function panHorizontally(gesture, delta) {
-        const width = gesture.anchor.width * gesture.startScale;
-        const available = gesture.anchor.viewport.width;
-        const limit = width > available ? (width - available) / 2 : width / 3;
-        zoom.x = Math.max(-limit, Math.min(limit, gesture.startPan + delta));
+        const { viewport, width } = gesture.anchor;
+        const axis = axisBounds(viewport.width, width, gesture.startScale);
+        const fits = axis.size <= viewport.width;
+        const min = fits ? axis.center - axis.size / 3 : axis.min;
+        const max = fits ? axis.center + axis.size / 3 : axis.max;
+        zoom.x = Math.max(min, Math.min(max, gesture.startPan + delta));
         renderZoom();
     }
 
