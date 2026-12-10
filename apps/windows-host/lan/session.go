@@ -20,16 +20,17 @@ const (
 )
 
 func prepareSession(request, lifetime context.Context, stop context.CancelFunc, ip net.IP,
-	sources sessionSources, offerSDP string, factory inputFactory) (string, <-chan struct{}, error) {
+	sources sessionSources, offerSDP string, factory inputFactory, report hostEvents) (string, <-chan struct{}, error) {
 	peer, err := newLANPeer(ip)
 	if err != nil {
 		return "", nil, err
 	}
-	return prepareSessionWithPeer(request, lifetime, stop, peer, sources, offerSDP, factory, nil)
+	return prepareSessionWithPeer(request, lifetime, stop, peer, sources, offerSDP, factory, nil, report)
 }
 
 func prepareSessionWithPeer(request, lifetime context.Context, stop context.CancelFunc, peer *webrtc.PeerConnection,
-	sources sessionSources, offerSDP string, factory inputFactory, restart chan<- restartRequest) (string, <-chan struct{}, error) {
+	sources sessionSources, offerSDP string, factory inputFactory, restart chan<- restartRequest,
+	report hostEvents) (string, <-chan struct{}, error) {
 	negotiated := false
 	defer func() {
 		if !negotiated {
@@ -43,7 +44,7 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 	ready := make(chan *webrtc.DataChannel, 1)
 	controls := make(chan *webrtc.DataChannel, 1)
 	input := newRemoteInput(lifetime)
-	recovery := &sessionRecovery{ctx: lifetime, stop: stop, input: input, restart: restart}
+	recovery := &sessionRecovery{ctx: lifetime, stop: stop, input: input, restart: restart, report: report}
 	if accepts, onDemand := acceptsSystemAudio(offerSDP); sources.audio != nil && accepts {
 		audio, err := webrtc.NewTrackLocalStaticRTP(opusCodec, "system-audio", "romate")
 		if err != nil {
@@ -112,7 +113,8 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 
 		if factory == nil {
 			log.Print("Connected. Screen sharing is active. Type 'stop' to end.")
-			playSession(lifetime, sources.video, writeVideo)
+			report.send(hostEvent{Type: "sharing", Audio: recovery.audio != nil})
+			playSession(lifetime, sources.video, writeVideo, report)
 			return
 		}
 
@@ -125,10 +127,12 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 		device, err := factory(lifetime, stop)
 		if err != nil {
 			log.Printf("Remote input unavailable: %v", err)
+			report.send(hostEvent{Type: "error", Text: err.Error()})
 			return
 		}
 		input.start(device)
 		log.Print("Connected. Screen sharing is active. Remote keyboard and mouse approved. Type 'stop' to end.")
+		report.send(hostEvent{Type: "sharing", Control: true, Audio: recovery.audio != nil})
 		var granted sync.Once
 		playSession(lifetime, sources.video, func(sample media.Sample) error {
 			if err := writeVideo(sample); err != nil {
@@ -136,7 +140,7 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 			}
 			granted.Do(func() { recovery.grant(channel) })
 			return nil
-		})
+		}, report)
 	}()
 	return answer, closed, nil
 }
@@ -164,9 +168,10 @@ func addSessionTrack(peer *webrtc.PeerConnection, track webrtc.TrackLocal) error
 	return nil
 }
 
-func playSession(ctx context.Context, source mediaSource, sample func(media.Sample) error) {
+func playSession(ctx context.Context, source mediaSource, sample func(media.Sample) error, report hostEvents) {
 	if err := source(ctx, sample); err != nil && ctx.Err() == nil {
 		log.Printf("Video stopped: %v", err)
+		report.send(hostEvent{Type: "error", Text: err.Error()})
 	}
 }
 

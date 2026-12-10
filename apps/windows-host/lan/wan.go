@@ -22,7 +22,7 @@ import (
 const declinedAnswer = "ROMATE2:DECLINED"
 
 func runWAN(parent context.Context, endpoint, ca string, sources sessionSources, pattern, enableControl, directory bool,
-	device *hostDevice, commands <-chan string) error {
+	device *hostDevice, commands <-chan string, report hostEvents) error {
 	origin, err := rendezvous.Origin(endpoint)
 	if err != nil {
 		return err
@@ -47,7 +47,7 @@ func runWAN(parent context.Context, endpoint, ca string, sources sessionSources,
 	defer httpClient.CloseIdleConnections()
 	client := rendezvous.Client{Origin: origin, HTTP: httpClient}
 	if directory {
-		return runDirectory(parent, client, deviceToken, device, sources, pattern, enableControl, commands)
+		return runDirectory(parent, client, deviceToken, device, sources, pattern, enableControl, commands, report)
 	}
 	if deviceToken != "" {
 		lease, err := rendezvous.RandomToken(16)
@@ -64,12 +64,12 @@ func runWAN(parent context.Context, endpoint, ca string, sources sessionSources,
 	if err != nil {
 		return err
 	}
-	return runWANRoom(parent, client, enrollment, pin, invitation, "", device, sources, pattern, enableControl, commands, nil)
+	return runWANRoom(parent, client, enrollment, pin, invitation, "", device, sources, pattern, enableControl, commands, nil, report)
 }
 
 func runWANRoom(parent context.Context, client rendezvous.Client, enrollment, pin string,
 	invitation rendezvous.Invitation, expectedController string, device *hostDevice, sources sessionSources,
-	pattern, enableControl bool, commands <-chan string, ready func(context.Context) error) error {
+	pattern, enableControl bool, commands <-chan string, ready func(context.Context) error, report hostEvents) error {
 	lifetime, stop := context.WithCancel(parent)
 	defer stop()
 	host, err := rendezvous.RandomToken(32)
@@ -95,13 +95,16 @@ func runWANRoom(parent context.Context, client rendezvous.Client, enrollment, pi
 			return err
 		}
 	} else {
-		announce(pattern)
-		fmt.Println("Copy this one-use signaling invitation directly to the controller. Expires in three minutes.")
 		code := invitation.Code(client.Origin, pin)
 		if device != nil {
 			code = "romate3" + strings.TrimPrefix(code, "romate2") + " " + device.id + " " + device.mode
 		}
-		fmt.Println(code)
+		if report == nil {
+			announce(pattern)
+			fmt.Println("Copy this one-use signaling invitation directly to the controller. Expires in three minutes.")
+			fmt.Println(code)
+		}
+		report.send(hostEvent{Type: "invitation", Text: code})
 	}
 
 	wait := exchange
@@ -112,6 +115,10 @@ func runWANRoom(parent context.Context, client rendezvous.Client, enrollment, pi
 	}
 	box, err := client.Await(wait, invitation.ID, rendezvous.Offer, host)
 	if err != nil {
+		if report != nil && expectedController == "" && errors.Is(err, context.DeadlineExceeded) && exchange.Err() != nil {
+			report.send(hostEvent{Type: "expired"})
+			return nil
+		}
 		return err
 	}
 	description, err := invitation.Open(rendezvous.Offer, box)
@@ -144,7 +151,7 @@ func runWANRoom(parent context.Context, client rendezvous.Client, enrollment, pi
 		digest = rendezvous.DeviceTranscript(rendezvous.Offer, device.mode, invitation.ID,
 			controllerID, device.id, description)
 	}
-	approval, approved := approveSession(exchange, peerLabel, hex.EncodeToString(digest[:4]), enableControl, sources.audio != nil, commands)
+	approval, approved := approveSession(exchange, peerLabel, hex.EncodeToString(digest[:4]), enableControl, sources.audio != nil, commands, report)
 	if !approved {
 		if exchange.Err() != nil {
 			return exchange.Err()
@@ -160,7 +167,7 @@ func runWANRoom(parent context.Context, client rendezvous.Client, enrollment, pi
 		return err
 	}
 	restart := make(chan restartRequest, 1)
-	answer, closed, err := prepareSessionWithPeer(exchange, lifetime, stop, peer, sources, description, approval.input, restart)
+	answer, closed, err := prepareSessionWithPeer(exchange, lifetime, stop, peer, sources, description, approval.input, restart, report)
 	if err != nil {
 		return err
 	}

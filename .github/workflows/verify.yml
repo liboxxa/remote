@@ -42,10 +42,16 @@ jobs:
           go build -trimpath -o out/windows/Release/romate-lan-host.exe ./apps/windows-host/lan
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go build -trimpath -o out/windows/Release/romate-signaling.exe ./cmd/romate-signaling
+      - name: Build the Windows desktop app
+        run: |
+          ./scripts/Build-WindowsDesktop.ps1
+          $smoke = ./scripts/Build-WindowsDesktop.ps1 -Smoke
+          & $smoke out/windows/desktop-smoke
       - uses: actions/upload-artifact@v4
         with:
           name: romate-windows-lan
           path: |
+            out/windows/Release/Romate.exe
             out/windows/Release/romate-lan-host.exe
             out/windows/Release/romate-nvenc-probe.exe
             out/windows/Release/romate-audio-capture.exe

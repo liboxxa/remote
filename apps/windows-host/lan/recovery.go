@@ -27,6 +27,7 @@ type sessionRecovery struct {
 	input   *remoteInput
 	audio   *sessionAudio
 	restart chan<- restartRequest
+	report  hostEvents
 
 	mu          sync.Mutex
 	connected   bool
@@ -171,6 +172,7 @@ func (s *sessionRecovery) pause(now time.Time) {
 		_ = s.controls.SendText("paused")
 	}
 	log.Print("Network interrupted; remote input suspended.")
+	s.report.send(hostEvent{Type: "recovering"})
 }
 
 func (s *sessionRecovery) resume() {
@@ -182,6 +184,7 @@ func (s *sessionRecovery) resume() {
 		s.audio.setPaused(false)
 	}
 	log.Print("Network recovered; sharing continues.")
+	s.report.send(hostEvent{Type: "recovered"})
 	if s.controls == nil {
 		return
 	}

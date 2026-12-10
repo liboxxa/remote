@@ -29,4 +29,6 @@
 | P1 | 独立公网端点和真实网络切换 | TODO | 分开记录 NAT、直连、TURN UDP、TURN TCP/TLS 和 Wi-Fi/移动数据交接 |
 | P1 | Windows 系统音频与 Android 播放 | VERIFIED | 模拟器使用实际 WASAPI → Opus 链路验证独立审批、播放、静音和只批准画面的回归 |
 | P1 | 按需启动和停止系统音频发送 | VERIFIED | 隔离模拟器核实默认停发、两次开关、真实 Opus 解码及静音后回收进程 |
+| P1 | Windows 图形窗口与本机审批 | VERIFIED | WPF 自检覆盖界面状态及真实环回启动和停止。Android 模拟器验证图形后端的同码批准、拒绝及断开 |
+| P1 | Windows 视觉及托盘兼容 | IMPLEMENTED | 深色渲染已检查。系统 Acrylic 视觉、托盘操作及 Windows 10 DPI 待实际桌面复验 |
 | P1 | 弱网、产品功能与发布 | TODO | 见 [路线](ROADMAP.md) |

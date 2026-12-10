@@ -19,6 +19,7 @@ import (
 )
 
 func main() {
+	desktop := flag.Bool("desktop-ui", false, "read graphical host settings and commands from standard input")
 	address := flag.String("listen", "", "explicit LAN IPv4 address and port, e.g. 192.168.1.30:8443")
 	encoder := flag.String("encoder", "", "local path to romate-nvenc-probe.exe")
 	audio := flag.String("audio-capture", "", "local path to romate-audio-capture.exe for optional system audio approval")
@@ -32,6 +33,12 @@ func main() {
 	listDevices := flag.Bool("list-devices", false, "list trusted controller IDs without starting a session")
 	forgetDevice := flag.String("forget-device", "", "revoke a controller ID without starting a session")
 	flag.Parse()
+	if *desktop {
+		if err := runDesktop(context.Background(), os.Stdin, os.Stdout); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	if *listDevices || *forgetDevice != "" {
 		if err := manageDevices(*deviceDir, *forgetDevice, *listDevices); err != nil {
 			log.Print(err)
@@ -52,14 +59,14 @@ func main() {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
-	if err := run(ctx, *address, *signaling, *signalCA, *encoder, *audio, *pattern, *control, *directory, device, os.Stdin); err != nil {
+	if err := run(ctx, *address, *signaling, *signalCA, *encoder, *audio, *pattern, *control, *directory, device, os.Stdin, nil); err != nil {
 		log.Print(err)
 		os.Exit(1)
 	}
 }
 
 func run(parent context.Context, address, signaling, ca, encoder, audioCapture string, pattern, enableControl, directory bool,
-	device *hostDevice, console io.Reader) error {
+	device *hostDevice, console io.Reader, report hostEvents) error {
 	if pattern && enableControl {
 		return errors.New("keyboard and mouse require live desktop capture")
 	}
@@ -100,7 +107,7 @@ func run(parent context.Context, address, signaling, ca, encoder, audioCapture s
 		if address != "" {
 			return errors.New("-listen and -signal are mutually exclusive")
 		}
-		return runWAN(ctx, signaling, ca, sources, pattern, enableControl, directory, device, readConsole(ctx, stop, console))
+		return runWAN(ctx, signaling, ca, sources, pattern, enableControl, directory, device, readConsole(ctx, stop, console), report)
 	}
 	if directory {
 		return errors.New("-directory requires -signal")
@@ -108,11 +115,11 @@ func run(parent context.Context, address, signaling, ca, encoder, audioCapture s
 	if ca != "" {
 		return errors.New("-signal-ca requires -signal")
 	}
-	return runLAN(ctx, stop, address, sources, pattern, enableControl, readConsole(ctx, stop, console))
+	return runLAN(ctx, stop, address, sources, pattern, enableControl, readConsole(ctx, stop, console), report)
 }
 
 func runLAN(ctx context.Context, stop context.CancelFunc, address string, sources sessionSources, pattern,
-	enableControl bool, commands <-chan string) error {
+	enableControl bool, commands <-chan string, report hostEvents) error {
 	endpoint, err := net.ResolveTCPAddr("tcp4", address)
 	if err != nil || endpoint == nil || endpoint.IP.To4() == nil || endpoint.Port == 0 ||
 		(!endpoint.IP.IsPrivate() && !endpoint.IP.IsLoopback()) {
@@ -136,7 +143,7 @@ func runLAN(ctx context.Context, stop context.CancelFunc, address string, source
 	var approval sessionApproval
 	pairing, err := newPairServer(
 		func(request context.Context, ip, confirmation string) bool {
-			approved, allowed := approveSession(request, ip, confirmation, enableControl, sources.audio != nil, commands)
+			approved, allowed := approveSession(request, ip, confirmation, enableControl, sources.audio != nil, commands, report)
 			if !allowed {
 				stop()
 			}
@@ -148,9 +155,10 @@ func runLAN(ctx context.Context, stop context.CancelFunc, address string, source
 			if !approval.audio {
 				allowed.audio = nil
 			}
-			answer, closed, err := prepareSession(request, ctx, stop, endpoint.IP, allowed, description, approval.input)
+			answer, closed, err := prepareSession(request, ctx, stop, endpoint.IP, allowed, description, approval.input, report)
 			if err != nil {
 				log.Printf("Session negotiation failed: %v", err)
+				report.send(hostEvent{Type: "error", Text: err.Error()})
 				stop()
 			} else {
 				session <- closed
@@ -161,9 +169,13 @@ func runLAN(ctx context.Context, stop context.CancelFunc, address string, source
 	if err != nil {
 		return err
 	}
-	announce(pattern)
-	fmt.Println("Copy this one-use invitation directly to the controller. Expires in two minutes.")
-	fmt.Println(pairing.invitation(listener.Addr().String(), pin))
+	invitation := pairing.invitation(listener.Addr().String(), pin)
+	if report == nil {
+		announce(pattern)
+		fmt.Println("Copy this one-use invitation directly to the controller. Expires in two minutes.")
+		fmt.Println(invitation)
+	}
+	report.send(hostEvent{Type: "invitation", Text: invitation})
 
 	server := &http.Server{
 		Handler:           pairing,
@@ -184,6 +196,7 @@ func runLAN(ctx context.Context, stop context.CancelFunc, address string, source
 		select {
 		case <-timer.C:
 			if !pairing.claimed.Load() {
+				report.send(hostEvent{Type: "expired"})
 				stop()
 			}
 			<-ctx.Done()
@@ -249,25 +262,35 @@ type sessionApproval struct {
 }
 
 func approveSession(ctx context.Context, peer, confirmation string, enableControl, enableAudio bool,
-	commands <-chan string) (sessionApproval, bool) {
-	fmt.Printf("Incoming session request from %s. Compare code %s with Android.\n", peer, confirmation)
-	fmt.Printf("Type 'allow %s' to share view only, or type 'deny'.\n", confirmation)
-	if enableControl {
-		fmt.Printf("Type 'control %s' to grant keyboard and mouse for this session.\n", confirmation)
-	}
-	if enableAudio {
-		fmt.Printf("Type 'allow-audio %s' to share the desktop and Windows system audio.\n", confirmation)
+	commands <-chan string, report hostEvents) (approval sessionApproval, allowed bool) {
+	if report == nil {
+		fmt.Printf("Incoming session request from %s. Compare code %s with Android.\n", peer, confirmation)
+		fmt.Printf("Type 'allow %s' to share view only, or type 'deny'.\n", confirmation)
 		if enableControl {
-			fmt.Printf("Type 'control-audio %s' to share system audio and grant keyboard and mouse.\n", confirmation)
+			fmt.Printf("Type 'control %s' to grant keyboard and mouse for this session.\n", confirmation)
+		}
+		if enableAudio {
+			fmt.Printf("Type 'allow-audio %s' to share the desktop and Windows system audio.\n", confirmation)
+			if enableControl {
+				fmt.Printf("Type 'control-audio %s' to share system audio and grant keyboard and mouse.\n", confirmation)
+			}
 		}
 	}
+	report.send(hostEvent{Type: "request", Text: peer, Code: confirmation, Control: enableControl, Audio: enableAudio})
+	defer func() {
+		if allowed {
+			report.send(hostEvent{Type: "connecting"})
+		} else {
+			report.send(hostEvent{Type: "declined"})
+		}
+	}()
 	prompt, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	select {
 	case <-prompt.Done():
 		return sessionApproval{}, false
 	case command := <-commands:
-		if ctx.Err() != nil {
+		if prompt.Err() != nil {
 			return sessionApproval{}, false
 		}
 		if enableControl && command == "control "+confirmation {

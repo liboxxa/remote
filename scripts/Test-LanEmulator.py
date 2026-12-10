@@ -1,5 +1,6 @@
 import argparse
 import ipaddress
+import json
 import math
 import os
 import queue
@@ -234,6 +235,9 @@ def main():
     parser.add_argument("--withhold-audio", action="store_true", help="approve video while withholding system audio")
     parser.add_argument("--legacy-audio", action="store_true", help="verify local mute against a host without capture control")
     parser.add_argument("--desktop", action="store_true", help="verify the actual supervised desktop")
+    parser.add_argument("--desktop-events", action="store_true", help="use the Windows app's local event and command interface")
+    parser.add_argument("--deny-session", action="store_true", help="verify the local window's refusal path")
+    parser.add_argument("--stop-on-host", action="store_true", help="verify the local window's stop action")
     parser.add_argument("--control", action="store_true", help="test control with a dedicated Windows window")
     parser.add_argument("--expect-path", choices=("direct", "relay"))
     recovery = parser.add_mutually_exclusive_group()
@@ -246,6 +250,10 @@ def main():
     args = parser.parse_args()
     if args.control and not args.desktop:
         parser.error("--control requires --desktop")
+    if args.desktop_events and not args.desktop:
+        parser.error("--desktop-events requires --desktop")
+    if (args.deny_session or args.stop_on_host) and not args.desktop_events:
+        parser.error("the window scenarios require --desktop-events")
     if (args.audio_capture and not args.desktop) or ((args.withhold_audio or args.legacy_audio) and not args.audio_capture):
         parser.error("audio testing requires --desktop and --audio-capture")
     if args.withhold_audio and args.legacy_audio:
@@ -315,23 +323,29 @@ def main():
         adb("shell", "input", "keyevent", "KEYCODE_BACK")
         tap(find_node(lambda n: n.get("text") == "连接" and n.get("enabled") == "true", 12))
 
-    command = [args.host, "-encoder", args.encoder]
-    if args.audio_capture:
-        command += ["-audio-capture", args.audio_capture]
-    if args.signal:
-        command += ["-signal", args.signal]
-        if args.signal_ca:
-            command += ["-signal-ca", args.signal_ca]
-        if args.device_dir:
-            command += ["-device-dir", args.device_dir]
-        if args.pair_device:
-            command.append("-pair-device")
+    if args.desktop_events:
+        command = [args.host, "-desktop-ui"]
+        settings = dict(address=args.listen or "", signal=args.signal or "", certificate=args.signal_ca or "",
+                        deviceDir=args.device_dir or "", pairDevice=args.pair_device,
+                        control=args.control, audio=bool(args.audio_capture))
     else:
-        command += ["-listen", args.listen]
-    if not args.desktop:
-        command.append("-test-pattern")
-    if args.desktop:
-        command.append("-enable-control")
+        command = [args.host, "-encoder", args.encoder]
+        if args.audio_capture:
+            command += ["-audio-capture", args.audio_capture]
+        if args.signal:
+            command += ["-signal", args.signal]
+            if args.signal_ca:
+                command += ["-signal-ca", args.signal_ca]
+            if args.device_dir:
+                command += ["-device-dir", args.device_dir]
+            if args.pair_device:
+                command.append("-pair-device")
+        else:
+            command += ["-listen", args.listen]
+        if not args.desktop:
+            command.append("-test-pattern")
+        if args.desktop:
+            command.append("-enable-control")
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, text=True, encoding="utf-8") as host:
         messages = queue.Queue()
@@ -364,8 +378,22 @@ def main():
             host.stdin.write(text + "\n")
             host.stdin.flush()
 
+        def host_event(event_type):
+            def matches(line):
+                if not line.startswith("{"):
+                    return False
+                event = json.loads(line)
+                if event["type"] == "error":
+                    raise RuntimeError("Windows reported a desktop session error: " + event["text"])
+                return event["type"] == event_type
+            return json.loads(host_line(matches))
+
         try:
-            invitation = host_line(lambda line: line.startswith(("romate1 ", "romate2 ", "romate3 ")))
+            if args.desktop_events:
+                host_command(json.dumps(settings, ensure_ascii=False))
+                invitation = host_event("invitation")["text"]
+            else:
+                invitation = host_line(lambda line: line.startswith(("romate1 ", "romate2 ", "romate3 ")))
             fields = invitation.split()
             pin_index = 3 if fields[0] == "romate1" else 4
             pin = fields[pin_index]
@@ -385,20 +413,42 @@ def main():
                 print("Windows rejected the revoked controller before approval.", flush=True)
                 return
             awaiting = find_node(lambda n: n.get("text", "").startswith("等待主机确认"), 15)
-            request = host_line(lambda line: line.startswith("Incoming session request"))
-            code = re.search(r"Compare code ([a-f0-9]{8})", request)
-            if not code or code[1] not in awaiting["text"]:
+            if args.desktop_events:
+                event = host_event("request")
+                request, code = event["text"], event["code"]
+                if event.get("control", False) != args.control or event.get("audio", False) != bool(args.audio_capture):
+                    raise RuntimeError("desktop request advertised incorrect permission choices")
+            else:
+                request = host_line(lambda line: line.startswith("Incoming session request"))
+                match = re.search(r"Compare code ([a-f0-9]{8})", request)
+                code = match[1] if match else ""
+            if not re.fullmatch(r"[a-f0-9]{8}", code) or code not in awaiting["text"]:
                 raise RuntimeError("Android and Windows displayed different confirmation codes")
             if args.device_dir:
                 expected = "new controller" if args.pair_device else "bound controller"
                 if expected not in request:
                     raise RuntimeError("Windows did not recognize the expected controller binding state")
             print("Both endpoints displayed the same approval code.", flush=True)
+            if args.deny_session:
+                host_command("deny")
+                host_event("declined")
+                find_node(lambda n: n.get("text", "").startswith("连接失败"), 20)
+                host_event("closed")
+                if host.wait(timeout=12) != 0:
+                    raise RuntimeError("Windows did not exit cleanly after refusing the session")
+                print("The desktop interface refused the request and closed the session.", flush=True)
+                return
             approval = "control" if args.control else "allow"
             if args.audio_capture and not args.withhold_audio:
                 approval += "-audio"
-            host_command(f"{approval} {code[1]}")
-            host_line(lambda line: "Screen sharing is active" in line)
+            host_command(f"{approval} {code}")
+            if args.desktop_events:
+                host_event("connecting")
+                session = host_event("sharing")
+                if session.get("control", False) != args.control or session.get("audio", False) != (approval.endswith("-audio")):
+                    raise RuntimeError("Windows reported unexpected approved sharing permissions")
+            else:
+                host_line(lambda line: "Screen sharing is active" in line)
             expected_path = {"direct": "直连", "relay": "中继"}.get(args.expect_path, "")
             video = find_node(lambda n: expected_path in n.get("text", "")
                               and re.search(r"已解码 [1-9][0-9]* 帧", n.get("text", "")), 25)
@@ -530,11 +580,17 @@ def main():
                         print(f"Android monotonic log confirmed recovery after {resumed - timestamp:.2f}s.", flush=True)
                 print(f"Android showed resumed decoding {observed:.2f}s after UDP returned. "
                       f"{result['text']}", flush=True)
-            tap(find_node(lambda n: n.get("text") == "断开" and n.get("enabled") == "true"))
-            find_node(lambda n: n.get("text") == "已断开。", 12)
+            if args.stop_on_host:
+                host_command("stop")
+                find_node(lambda n: n.get("text") == "主机会话已结束。", 18)
+            else:
+                tap(find_node(lambda n: n.get("text") == "断开" and n.get("enabled") == "true"))
+                find_node(lambda n: n.get("text") == "已断开。", 12)
+            if args.desktop_events:
+                host_event("closed")
             if host.wait(timeout=12) != 0:
                 raise RuntimeError("Windows host did not exit cleanly")
-            print("Android disconnect stopped the Windows session.", flush=True)
+            print(f"{'Windows Stop' if args.stop_on_host else 'Android disconnect'} ended the session.", flush=True)
         finally:
             if host.poll() is None:
                 try:

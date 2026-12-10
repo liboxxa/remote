@@ -35,3 +35,5 @@ Windows 通过可信渠道把高熵邀请交给预期的访客，Android 同时�
 跨网 ICE Restart 的加密种子由 Windows 独立生成，经已经批准的 DTLS 通道发给 Android。提议与应答按轮次及方向分别认证。两端校验原 DTLS 身份和媒体描述，换路沿用该次审批的权限。信令服务只处理密文，主机会在退出时结束短期租约。 [信令 API](API.md)
 
 系统声音需要另行批准。新版两端还需要 Android 在已认证的可靠通道上发出开启请求，Windows 才启动默认播放设备的环回采集。静音会立即关闭 Android 播放并请求主机停止发送。恢复会保留最新的声音开关状态与原有审批。音频通过 WebRTC SRTP 发送，采集进程与该次共享会话一起结束。 [声音控制协议](PROTOCOL.md#系统音频控制)
+
+Windows 主窗口通过子进程继承的标准管道传递设置、核对码和审批。图形选项仍由 Go 主机校验每次请求的范围和时限。点击复制邀请时使用 Windows 的剪贴板历史和云同步排除格式。确认请求时清除窗口中的邀请，关闭主窗口会结束当前会话。 [Windows 剪贴板格式](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats#cloud-clipboard-and-clipboard-history-formats)

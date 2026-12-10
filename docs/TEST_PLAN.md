@@ -60,6 +60,12 @@
 - 在 `RomateLanApi35` 内封堵到该 Windows 测试进程 IPv4 地址的直连 UDP。UDP 用例保留测试 TURN 监听端口，TCP 用例保持该地址的 UDP 封堵。旧路径继续封堵时，连续读取两次增加的解码帧数，要求状态栏显示预期的 `中继 UDP` 或 `中继 TCP`，且仅观看权限依然生效。Android 主动断开后检查 Windows 正常退出，脚本清理测试规则。
 - 在实际部署环境另测 Coturn、TURN TLS 及两端跨公网的可达性。 [复现命令](BUILD_GUIDE.md#在模拟器验证-turn-兜底)
 
+## Windows 图形被控端
+
+- `./scripts/Build-WindowsDesktop.ps1 -Smoke` 编译 WPF 自检。运行生成的 `Romate.DesktopSmoke.exe out/windows/desktop-smoke`，检查布局、核对码、权限默认未选、审批只能消费一次、以及恢复后的权限文字。自检同时在环回地址启动真实主机，验证读取邀请以及停止和回收。
+- 使用 `python scripts/Test-LanEmulator.py --listen <Windows地址和端口> --desktop --desktop-events --stop-on-host`。脚本使用相同的本地管道连接隔离 Android 模拟器，核对实际 H.264 解码和 Windows 主动断开。另以 `--deny-session` 验证拒绝。`--signal <HTTPS地址> --signal-ca <测试证书>` 可代替 `--listen` 验证跨网邀请协议。
+- Windows 10 兼容和不同 DPI 下的窗口布局、系统 Acrylic 视觉效果以及托盘交互需要分别检查。 [图形版构建](BUILD_GUIDE.md#windows-图形被控端)
+
 ## Windows 系统声音
 
 - 在隔离 Android 模拟器用 `--desktop --audio-capture <音频采集程序>` 验证实际桌面与系统声音。Windows 批准 `allow-audio` 后，脚本先确认采集进程尚未启动，再播放短时合成音，打开 Android 声音，检查实际正在播放的解码音轨出现非静音能量。随后静音，等候 Windows 停发回执并检查该进程已经退出。再开启声音后重复检测。与旧端点混用时，`--legacy-audio` 验证原有的接收端静音。

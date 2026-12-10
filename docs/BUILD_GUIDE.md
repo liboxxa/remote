@@ -28,6 +28,20 @@ cmake --build out/windows --config Release
 
 默认使用 90 张 D3D11 测试纹理。`--desktop` 在 Windows 交互桌面采样最多五秒或 90 帧，直接将显卡上的 DXGI 帧送入 NVENC。该模式要求 NVIDIA 适配器驱动主显示器。程序验证非空编码输出和 IDR，并输出计数及耗时。画面与码流不写盘或发送到网络。
 
+## Windows 图形被控端
+
+构建 `romate-nvenc-probe.exe` 后，从仓库根目录执行下列命令。`Romate.exe` 需要 Windows 自带的 .NET Framework，并从同一个目录启动主机和采集程序。系统音频需要同目录的 `romate-audio-capture.exe`。
+
+```powershell
+go build -trimpath -o out/windows/Release/romate-lan-host.exe ./apps/windows-host/lan
+./scripts/Build-WindowsDesktop.ps1
+./out/windows/Release/Romate.exe
+```
+
+选择「局域网邀请」时，核对本机 IPv4 地址和端口。点击「开始共享」后把一次性邀请复制给 Android。收到请求后核对两端显示的代码，选择本次允许的键鼠或系统声音权限，再点击「允许连接」。窗口和托盘菜单都能停止共享，关闭主窗口也会结束会话。
+
+使用「跨网邀请」或「在线设备目录」时，从已注入 `ROMATE_ENROLLMENT_TOKEN` 或 `ROMATE_DEVICE_TOKEN` 的终端打开 `Romate.exe`。在窗口填写 HTTPS 信令地址，按需在「证书与设备绑定」填写私有证书和设备身份目录。在线设备目录需要已登记的主机凭证及已绑定的端点。 [账号准备](#使用账号查看在线设备) · [图形版验收](TEST_PLAN.md#windows-图形被控端)
+
 ## Android 验证 APK
 
 需要 JDK 17、SDK API 36 和 Build Tools 35.0.0。仓库根目录可执行 SDK 离线构建。

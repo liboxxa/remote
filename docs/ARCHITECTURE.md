@@ -22,4 +22,4 @@ Windows 本地 NVENC 编码进程、Go/Pion 端点和 Android WebView 建立媒�
 
 ## 界面方向
 
-Android 连接页与会话控件使用深色磨砂玻璃，搭配蓝绿光晕、半透明卡片、细边框与稳定的深色对比。状态用文字标明连接中、仅观看和键鼠控制，断开入口在会话期间持续可见。磨砂用于连接区域和控件，保留远程画面清晰度。Windows 11 控制状态窗口采用可用的系统 Acrylic，其他环境保留原生窗口。后续 Windows 正式界面延续同一材质、配色和权限可见性。
+Android 连接页与会话控件使用深色磨砂玻璃，搭配蓝绿光晕、半透明卡片和细边框。Windows 的 WPF 主窗口延续同一配色，用系统 Acrylic 和深色渐变回退显示连接状态、逐次审批与退出入口。窗口通过继承的标准管道与 Go 主机交换状态和本机审批命令。开始分享前清除窗口里的一次性邀请码，关闭窗口或到达管道 EOF 时收回会话。 [Windows 图形版](BUILD_GUIDE.md#windows-图形被控端) · [Windows Acrylic](https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/ne-dwmapi-dwm_systembackdrop_type)

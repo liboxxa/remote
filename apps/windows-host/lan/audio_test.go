@@ -29,7 +29,7 @@ func TestAudioRequiresSeparateApproval(t *testing.T) {
 	} {
 		commands := make(chan string, 1)
 		commands <- test.command
-		approval, allowed := approveSession(context.Background(), "test", "abc12345", true, test.enabled, commands)
+		approval, allowed := approveSession(context.Background(), "test", "abc12345", true, test.enabled, commands, nil)
 		if allowed != test.accepted || approval.audio != test.shares {
 			t.Errorf("%q (audio available %t): approved=%t audio=%t", test.command, test.enabled, allowed, approval.audio)
 		}

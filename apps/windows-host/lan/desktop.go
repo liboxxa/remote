@@ -1,0 +1,100 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"sync"
+)
+
+const maxDesktopSettings = 16 * 1024
+
+type hostEvent struct {
+	Type    string `json:"type"`
+	Text    string `json:"text,omitempty"`
+	Code    string `json:"code,omitempty"`
+	Control bool   `json:"control,omitempty"`
+	Audio   bool   `json:"audio,omitempty"`
+}
+
+type hostEvents func(hostEvent)
+
+func (report hostEvents) send(event hostEvent) {
+	if report != nil {
+		report(event)
+	}
+}
+
+type desktopOptions struct {
+	Address     string `json:"address"`
+	Signal      string `json:"signal"`
+	Certificate string `json:"certificate"`
+	DeviceDir   string `json:"deviceDir"`
+	Directory   bool   `json:"directory"`
+	PairDevice  bool   `json:"pairDevice"`
+	Control     bool   `json:"control"`
+	Audio       bool   `json:"audio"`
+}
+
+func runDesktop(ctx context.Context, input io.Reader, output io.Writer) error {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	var writeMu sync.Mutex
+	encoder := json.NewEncoder(output)
+	report := hostEvents(func(event hostEvent) {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		if err := encoder.Encode(event); err != nil {
+			stop()
+		}
+	})
+	reader := bufio.NewReaderSize(input, maxDesktopSettings)
+	err := startDesktopSession(ctx, reader, report)
+	if err != nil && !errors.Is(err, context.Canceled) {
+		report.send(hostEvent{Type: "error", Text: err.Error()})
+	}
+	report.send(hostEvent{Type: "closed"})
+	return err
+}
+
+func startDesktopSession(ctx context.Context, input *bufio.Reader, report hostEvents) error {
+	line, err := input.ReadSlice('\n')
+	if err != nil {
+		return errors.New("invalid desktop session settings")
+	}
+	var options desktopOptions
+	decoder := json.NewDecoder(bytes.NewReader(line))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&options); err != nil {
+		return errors.New("invalid desktop session settings")
+	}
+	if err := decoder.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
+		return errors.New("invalid desktop session settings")
+	}
+	if options.PairDevice && options.DeviceDir == "" || options.DeviceDir != "" && options.Signal == "" {
+		return errors.New("device binding requires an identity directory and signaling server")
+	}
+	var device *hostDevice
+	if options.DeviceDir != "" {
+		device, err = loadHostDevice(options.DeviceDir, options.PairDevice)
+		if err != nil {
+			return err
+		}
+	}
+	path, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	folder := filepath.Dir(path)
+	audio := ""
+	if options.Audio {
+		audio = filepath.Join(folder, "romate-audio-capture.exe")
+	}
+	return run(ctx, options.Address, options.Signal, options.Certificate, filepath.Join(folder, "romate-nvenc-probe.exe"),
+		audio, false, options.Control, options.Directory, device, input, report)
+}

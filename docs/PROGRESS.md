@@ -17,4 +17,5 @@
 - 已验证：两个独立会话分别从直连切换至本机 TURN UDP 和 TURN TCP。直连被封堵期间，Android 继续解码同一获批会话的 1152×720 H.264，状态栏显示实际中继协议。 [实测](PERFORMANCE.md)
 - 已验证：Windows 用 WASAPI 环回采集系统播放的声音，并在同一个批准会话传输 Opus 和 H.264。Android 模拟器默认静音，开启后检测到实际非静音解码，随后可静音。Windows 只批准画面时 Android 不显示声音开关。 [复现步骤](BUILD_GUIDE.md#windows-系统声音)
 - 已验证：在同一个获批会话中两次开启系统声音并静音。开启前 Windows 无采集进程，静音时 Android 收到停发回执并核实进程退出，画面仍可观看。 [音频验收步骤](TEST_PLAN.md#windows-系统声音)
+- 已验证：Windows 图形版可启动真实环回主机、显示邀请并停止主机。Android 隔离模拟器通过同一图形后端完成局域网与本机 HTTPS 跨网邀请，核对批准、拒绝和双端断开。WPF 自检保留待连接和审批页面渲染。 [图形版验收](TEST_PLAN.md#windows-图形被控端)
 - 下一步：验证分别位于独立网络的端点、实际 Coturn 部署中的 TURN TLS 与网络切换。 [任务](TASKS.md)

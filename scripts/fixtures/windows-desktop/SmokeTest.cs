@@ -1,0 +1,123 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+
+namespace Romate.Desktop
+{
+    internal static class SmokeTest
+    {
+        [STAThread]
+        private static int Main(string[] arguments)
+        {
+            if (arguments.Length != 1) return 2;
+            var app = new Application();
+            var window = DesktopHost.LoadWindow();
+            try
+            {
+                var controller = new DesktopHost(window);
+                var address = (ComboBox)window.FindName("LanAddress");
+                address.ItemsSource = new[] { "192.168.1.20" };
+                address.SelectedIndex = 0;
+                ((CheckBox)window.FindName("EnableAudio")).IsEnabled = true;
+                var target = (FrameworkElement)window.Content;
+                Directory.CreateDirectory(arguments[0]);
+                Capture(target, Path.Combine(arguments[0], "ready.png"));
+
+                var request = new Dictionary<string, object> {
+                    { "type", "request" }, { "text", "测试控制端" }, { "code", "cafe1234" },
+                    { "control", true }, { "audio", true }
+                };
+                controller.ShowRunning(true);
+                controller.Receive(request);
+                var control = (CheckBox)window.FindName("GrantControl");
+                var audio = (CheckBox)window.FindName("GrantAudio");
+                var code = (TextBlock)window.FindName("ApprovalCode");
+                if (code.Text != "cafe1234" || control.IsChecked != false || audio.IsChecked != false ||
+                    control.Visibility != Visibility.Visible || audio.Visibility != Visibility.Visible)
+                    throw new InvalidOperationException("A new request must show its code with unselected permissions.");
+                Capture(target, Path.Combine(arguments[0], "approval.png"));
+                if (controller.TakeDecision(true) != "allow cafe1234" || controller.TakeDecision(true) != null)
+                    throw new InvalidOperationException("An approval reused its code or granted extra permissions.");
+                controller.Receive(request);
+                control.IsChecked = true;
+                audio.IsChecked = true;
+                if (controller.TakeDecision(true) != "control-audio cafe1234")
+                    throw new InvalidOperationException("Selected permissions were missing from the request.");
+                controller.Receive(request);
+                if (controller.TakeDecision(false) != "deny") throw new InvalidOperationException("Missing deny command.");
+
+                controller.Receive(new Dictionary<string, object> { { "type", "sharing" } });
+                controller.Receive(new Dictionary<string, object> { { "type", "recovering" } });
+                controller.Receive(new Dictionary<string, object> { { "type", "recovered" } });
+                if (((TextBlock)window.FindName("SessionText")).Text != "桌面观看")
+                    throw new InvalidOperationException("Recovery lost the approved sharing scope.");
+
+                TestHostProcess(window, controller);
+                Console.WriteLine("Windows desktop XAML and approval state verified.");
+                return 0;
+            }
+            finally { window.Close(); app.Shutdown(); }
+        }
+
+        private static void TestHostProcess(Window window, DesktopHost controller)
+        {
+            var probe = new TcpListener(IPAddress.Loopback, 0);
+            probe.Start();
+            int port = ((IPEndPoint)probe.LocalEndpoint).Port;
+            probe.Stop();
+            controller.ShowRunning(false);
+            ((ComboBox)window.FindName("LanAddress")).ItemsSource = new[] { "127.0.0.1" };
+            ((ComboBox)window.FindName("LanAddress")).SelectedIndex = 0;
+            ((TextBox)window.FindName("LanPort")).Text = port.ToString();
+            var start = (Button)window.FindName("StartShare");
+            var stop = (Button)window.FindName("StopShare");
+            start.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            try
+            {
+                WaitForState(window, "等待连接");
+                if (!((TextBlock)window.FindName("InviteText")).Text.StartsWith("romate1 127.0.0.1:" + port + " ", StringComparison.Ordinal))
+                    throw new InvalidOperationException("The desktop app did not display the host's real invitation.");
+            }
+            finally { stop.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); }
+            WaitForState(window, "未共享");
+            Console.WriteLine("Windows desktop app started and stopped the real host on loopback.");
+        }
+
+        private static void WaitForState(Window window, string expected)
+        {
+            var current = (TextBlock)window.FindName("StateLabel");
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(25) };
+            var deadline = DateTime.UtcNow.AddSeconds(12);
+            var frame = new DispatcherFrame();
+            timer.Tick += delegate {
+                if (current.Text == expected || DateTime.UtcNow >= deadline) frame.Continue = false;
+            };
+            timer.Start();
+            try { Dispatcher.PushFrame(frame); }
+            finally { timer.Stop(); }
+            if (current.Text != expected)
+                throw new InvalidOperationException("The desktop app timed out in state " + current.Text + " while waiting for " + expected);
+        }
+
+        private static void Capture(FrameworkElement content, string path)
+        {
+            const int width = 824;
+            const int height = 560;
+            content.Measure(new Size(width, height));
+            content.Arrange(new Rect(0, 0, width, height));
+            content.UpdateLayout();
+            var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+            bitmap.Render(content);
+            var image = new PngBitmapEncoder();
+            image.Frames.Add(BitmapFrame.Create(bitmap));
+            using (var stream = File.Create(path)) image.Save(stream);
+        }
+    }
+}

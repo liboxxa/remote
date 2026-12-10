@@ -143,7 +143,7 @@ func testPairedPeers(t *testing.T, control, recoverControl bool) {
 		approved.Store(true)
 		return true
 	}, func(request context.Context, sdp string) (string, error) {
-		answer, closed, err := prepareSession(request, ctx, stop, ip, sessionSources{video: relay}, sdp, factory)
+		answer, closed, err := prepareSession(request, ctx, stop, ip, sessionSources{video: relay}, sdp, factory, nil)
 		sessionDone <- closed
 		return answer, err
 	})

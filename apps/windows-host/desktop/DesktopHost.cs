@@ -1,0 +1,414 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Interop;
+using System.Windows.Markup;
+using System.Windows.Media;
+using Dialogs = System.Windows.Forms;
+
+namespace Romate.Desktop
+{
+    internal sealed class DesktopHost
+    {
+        private readonly Window window;
+        private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 8192 };
+        private readonly Dialogs.NotifyIcon tray;
+        private readonly Dialogs.ToolStripMenuItem trayStop;
+        private StreamWriter commands;
+        private bool running;
+        private bool stopping;
+        private bool closeAfterStop;
+        private bool directoryMode;
+        private string invitation;
+        private string approvalCode;
+        private string sharingScope;
+
+        [STAThread]
+        private static void Main()
+        {
+            var app = new Application();
+            try
+            {
+                var view = LoadWindow();
+                new DesktopHost(view);
+                app.Run(view);
+            }
+            catch (Exception error)
+            {
+                MessageBox.Show("无法打开 Romate。\n" + error.Message, "Romate", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+
+        internal static Window LoadWindow()
+        {
+            using (var stream = typeof(DesktopHost).Assembly.GetManifestResourceStream("Romate.MainWindow.xaml"))
+                return (Window)XamlReader.Load(stream);
+        }
+
+        internal DesktopHost(Window view)
+        {
+            window = view;
+            var mode = Ui<ComboBox>("ConnectionMode");
+            mode.SelectionChanged += delegate { SelectMode(); };
+            var addresses = Ui<ComboBox>("LanAddress");
+            addresses.ItemsSource = LocalAddresses();
+            if (addresses.Items.Count != 0) addresses.SelectedIndex = 0;
+            Ui<CheckBox>("EnableAudio").IsEnabled = File.Exists(ProgramPath("romate-audio-capture.exe"));
+            Ui<Button>("StartShare").Click += StartShare;
+            Ui<Button>("StopShare").Click += delegate { StopShare(); };
+            Ui<Button>("CopyInvitation").Click += delegate { CopyInvitation(); };
+            Ui<Button>("Decline").Click += delegate { Respond(false); };
+            Ui<Button>("Approve").Click += delegate { Respond(true); };
+            window.SourceInitialized += delegate { ApplyBackdrop(); };
+            window.Closing += CloseWindow;
+
+            tray = new Dialogs.NotifyIcon { Icon = System.Drawing.SystemIcons.Application, Text = "Romate · 未共享" };
+            var trayMenu = new Dialogs.ContextMenuStrip();
+            trayMenu.Items.Add("打开 Romate", null, delegate { window.Dispatcher.BeginInvoke(new Action(Activate)); });
+            trayStop = (Dialogs.ToolStripMenuItem)trayMenu.Items.Add("停止共享", null,
+                delegate { window.Dispatcher.BeginInvoke(new Action(StopShare)); });
+            trayStop.Enabled = false;
+            tray.ContextMenuStrip = trayMenu;
+            tray.DoubleClick += delegate { window.Dispatcher.BeginInvoke(new Action(Activate)); };
+            tray.Visible = true;
+            window.Closed += delegate { tray.Dispose(); trayMenu.Dispose(); };
+        }
+
+        private T Ui<T>(string name) where T : FrameworkElement { return (T)window.FindName(name); }
+
+        private static string ProgramPath(string file) { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, file); }
+
+        private static string[] LocalAddresses()
+        {
+            var networkInterfaces = NetworkInterface.GetAllNetworkInterfaces().Where(adapter =>
+                adapter.OperationalStatus == OperationalStatus.Up && adapter.NetworkInterfaceType != NetworkInterfaceType.Loopback);
+            return networkInterfaces.Select(adapter => adapter.GetIPProperties())
+                .OrderByDescending(properties => properties.GatewayAddresses.Any(gateway =>
+                    gateway.Address.AddressFamily == AddressFamily.InterNetwork && !gateway.Address.Equals(IPAddress.Any)))
+                .SelectMany(properties => properties.UnicastAddresses)
+                .Select(unicast => unicast.Address)
+                .Where(IsPrivateV4)
+                .Select(address => address.ToString()).Distinct().ToArray();
+        }
+
+        private static bool IsPrivateV4(IPAddress address)
+        {
+            var bytes = address.GetAddressBytes();
+            return bytes.Length == 4 && (bytes[0] == 10 || bytes[0] == 127 ||
+                (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) || (bytes[0] == 192 && bytes[1] == 168));
+        }
+
+        private void SelectMode()
+        {
+            var mode = Ui<ComboBox>("ConnectionMode").SelectedIndex;
+            Ui<StackPanel>("LanSettings").Visibility = mode == 0 ? Visibility.Visible : Visibility.Collapsed;
+            Ui<StackPanel>("WanSettings").Visibility = mode == 0 ? Visibility.Collapsed : Visibility.Visible;
+            Ui<CheckBox>("PairDevice").Visibility = mode == 2 ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        private string Settings()
+        {
+            var mode = Ui<ComboBox>("ConnectionMode").SelectedIndex;
+            var address = "";
+            var signal = "";
+            var certificate = "";
+            var identity = "";
+            var pair = false;
+            directoryMode = mode == 2;
+            if (mode == 0)
+            {
+                string value = Ui<ComboBox>("LanAddress").Text.Trim();
+                IPAddress parsed;
+                ushort port;
+                if (!IPAddress.TryParse(value, out parsed) || !IsPrivateV4(parsed) || parsed.ToString() != value ||
+                    !ushort.TryParse(Ui<TextBox>("LanPort").Text, NumberStyles.None, CultureInfo.InvariantCulture, out port) || port == 0)
+                    throw new InvalidOperationException("请填写本机的私有 IPv4 地址及 1–65535 的监听端口。");
+                address = value + ":" + port.ToString(CultureInfo.InvariantCulture);
+            }
+            else
+            {
+                signal = Ui<TextBox>("SignalAddress").Text.Trim();
+                Uri endpoint;
+                if (!Uri.TryCreate(signal, UriKind.Absolute, out endpoint) || endpoint.Scheme != Uri.UriSchemeHttps)
+                    throw new InvalidOperationException("请输入 HTTPS 信令地址。");
+                certificate = Ui<TextBox>("CertificatePath").Text.Trim();
+                identity = Ui<TextBox>("DeviceDirectory").Text.Trim();
+                pair = !directoryMode && Ui<CheckBox>("PairDevice").IsChecked == true;
+                if ((directoryMode || pair) && identity.Length == 0)
+                    throw new InvalidOperationException("请在证书与设备绑定中填写设备身份目录。");
+            }
+            return json.Serialize(new {
+                address = address, signal = signal, certificate = certificate, deviceDir = identity,
+                directory = directoryMode, pairDevice = pair, control = Ui<CheckBox>("EnableControl").IsChecked == true,
+                audio = Ui<CheckBox>("EnableAudio").IsChecked == true,
+            });
+        }
+
+        private async void StartShare(object sender, RoutedEventArgs args)
+        {
+            if (running) return;
+            string settings;
+            try { settings = Settings(); }
+            catch (InvalidOperationException error) { Detail(error.Message); return; }
+
+            running = true;
+            stopping = false;
+            Detail("");
+            Status("启动中", "正在启动共享", "请稍候，正在准备连接。");
+            ShowRunning(true);
+            using (var host = new Process())
+            {
+                var started = false;
+                try
+                {
+                    host.StartInfo = new ProcessStartInfo {
+                        FileName = ProgramPath("romate-lan-host.exe"), Arguments = "-desktop-ui",
+                        WorkingDirectory = AppDomain.CurrentDomain.BaseDirectory, UseShellExecute = false, CreateNoWindow = true,
+                        RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+                        StandardOutputEncoding = Encoding.UTF8
+                    };
+                    started = host.Start();
+                    if (!started) throw new InvalidOperationException("未能启动共享程序。");
+                    host.BeginErrorReadLine();
+                    commands = new StreamWriter(host.StandardInput.BaseStream, new UTF8Encoding(false)) { AutoFlush = true };
+                    commands.WriteLine(settings);
+                    string line;
+                    while ((line = await host.StandardOutput.ReadLineAsync()) != null)
+                    {
+                        if (line.Length > 8192) throw new InvalidDataException("共享程序发回了无效的状态消息。");
+                        Receive(json.Deserialize<Dictionary<string, object>>(line));
+                    }
+                }
+                catch (Exception error) { Detail("共享程序出错 · " + error.Message); }
+                CloseCommands();
+                if (started)
+                {
+                    await Task.Run(() => host.WaitForExit());
+                    if (!stopping && host.ExitCode != 0 && Ui<TextBlock>("Detail").Text.Length == 0)
+                        Detail("共享程序意外退出。请检查网络配置和程序文件。");
+                }
+                running = false;
+                ResetSession();
+                ShowRunning(false);
+                if (closeAfterStop) window.Close();
+            }
+        }
+
+        private static string Text(Dictionary<string, object> data, string key)
+        {
+            object value;
+            return data.TryGetValue(key, out value) ? value as string ?? "" : "";
+        }
+
+        private static bool Flag(Dictionary<string, object> data, string key)
+        {
+            object value;
+            return data.TryGetValue(key, out value) && value is bool && (bool)value;
+        }
+
+        internal void Receive(Dictionary<string, object> data)
+        {
+            if (data == null || stopping) return;
+            switch (Text(data, "type"))
+            {
+                case "invitation":
+                    Status("等待连接", "一次性邀请", "复制完整邀请，在 Android 的连接页面粘贴。");
+                    invitation = Text(data, "text");
+                    Ui<TextBlock>("InviteText").Text = invitation;
+                    Ui<Border>("InvitationBox").Visibility = Visibility.Visible;
+                    Ui<Button>("CopyInvitation").Visibility = Visibility.Visible;
+                    break;
+                case "online":
+                    Status("在线", "等待连接请求", "请从 Android 的在线设备列表选择这台电脑。");
+                    Detail("");
+                    break;
+                case "request":
+                    var code = Text(data, "code");
+                    if (!Regex.IsMatch(code, @"\A[0-9a-f]{8}\z")) return;
+                    Status("待确认", "", "");
+                    approvalCode = code;
+                    Ui<TextBlock>("ApprovalCode").Text = approvalCode;
+                    Ui<TextBlock>("ApprovalPeer").Text = Text(data, "text");
+                    var control = Ui<CheckBox>("GrantControl");
+                    var audio = Ui<CheckBox>("GrantAudio");
+                    control.IsChecked = false;
+                    audio.IsChecked = false;
+                    control.Visibility = Flag(data, "control") ? Visibility.Visible : Visibility.Collapsed;
+                    audio.Visibility = Flag(data, "audio") ? Visibility.Visible : Visibility.Collapsed;
+                    Ui<StackPanel>("SessionOverview").Visibility = Visibility.Collapsed;
+                    Ui<StackPanel>("Approval").Visibility = Visibility.Visible;
+                    break;
+                case "connecting":
+                    Status("连接中", "正在建立连接", "已在 Windows 确认本次共享。");
+                    break;
+                case "sharing":
+                    sharingScope = Flag(data, "control") ? "桌面和键鼠控制" : "桌面观看";
+                    if (Flag(data, "audio")) sharingScope += " · 已授权系统声音";
+                    Status("共享中", "已连接", sharingScope);
+                    break;
+                case "recovering":
+                    if (sharingScope != null) Status("恢复中", "网络暂时中断", "正在恢复本次连接。");
+                    break;
+                case "recovered":
+                    if (sharingScope != null) Status("共享中", "已重新连接", sharingScope);
+                    break;
+                case "declined":
+                    Status("无法连接", "连接未获批准", "");
+                    Detail("连接被拒绝或确认已超时。");
+                    break;
+                case "retrying":
+                    Status("恢复中", "正在重新上线", "正在连接信令服务。");
+                    Detail(Text(data, "text"));
+                    break;
+                case "expired":
+                    Detail("邀请已过期，请重新开始共享。");
+                    break;
+                case "error":
+                    Detail(Text(data, "text"));
+                    break;
+            }
+        }
+
+        private void Respond(bool approved)
+        {
+            string command = TakeDecision(approved);
+            if (command == null) return;
+            Status("处理中", "正在处理请求", "请稍候。");
+            SendCommand(command);
+        }
+
+        internal string TakeDecision(bool approved)
+        {
+            if (approvalCode == null || stopping || !Regex.IsMatch(approvalCode, @"\A[0-9a-f]{8}\z")) return null;
+            string command = "deny";
+            if (approved)
+            {
+                command = Ui<CheckBox>("GrantControl").IsChecked == true ? "control" : "allow";
+                if (Ui<CheckBox>("GrantAudio").IsChecked == true) command += "-audio";
+                command += " " + approvalCode;
+            }
+            approvalCode = null;
+            return command;
+        }
+
+        private void CopyInvitation()
+        {
+            if (invitation == null) return;
+            var clip = new DataObject(DataFormats.UnicodeText, invitation);
+            clip.SetData("ExcludeClipboardContentFromMonitorProcessing", new MemoryStream(new byte[4]), false);
+            try { Clipboard.SetDataObject(clip, true); Detail("已复制邀请。请只交给本次连接的控制端。"); }
+            catch (ExternalException) { Detail("剪贴板正被占用，请再试一次。"); }
+        }
+
+        private void StopShare()
+        {
+            if (!running || stopping) return;
+            stopping = true;
+            Ui<Button>("StopShare").IsEnabled = false;
+            trayStop.Enabled = false;
+            Status("正在停止", "正在结束共享", "正在关闭会话并释放远程输入。");
+            Detail("");
+            SendCommand("stop");
+            CloseCommands();
+        }
+
+        private void SendCommand(string command)
+        {
+            try { if (commands != null) commands.WriteLine(command); }
+            catch (IOException) { CloseCommands(); }
+        }
+
+        private void CloseCommands()
+        {
+            if (commands == null) return;
+            try { commands.Dispose(); }
+            catch (IOException) { }
+            commands = null;
+        }
+
+        private void CloseWindow(object sender, CancelEventArgs args)
+        {
+            if (!running) return;
+            args.Cancel = true;
+            closeAfterStop = true;
+            StopShare();
+        }
+
+        private void Activate()
+        {
+            window.Show();
+            if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
+            window.Activate();
+        }
+
+        internal void ShowRunning(bool nowRunning)
+        {
+            Ui<StackPanel>("Settings").IsEnabled = !nowRunning;
+            Ui<Button>("StartShare").Visibility = nowRunning ? Visibility.Collapsed : Visibility.Visible;
+            Ui<Button>("StopShare").Visibility = nowRunning ? Visibility.Visible : Visibility.Collapsed;
+            Ui<Button>("StopShare").IsEnabled = nowRunning;
+            trayStop.Enabled = nowRunning;
+        }
+
+        private void ResetSession()
+        {
+            Status("未共享", "开始连接", "开始共享后，将一次性邀请交给 Android。每次连接都需要在这台电脑确认。");
+        }
+
+        private void Status(string state, string title, string description)
+        {
+            if (state != "共享中" && state != "恢复中") sharingScope = null;
+            invitation = null;
+            approvalCode = null;
+            Ui<TextBlock>("InviteText").Text = "";
+            Ui<Border>("InvitationBox").Visibility = Visibility.Collapsed;
+            Ui<Button>("CopyInvitation").Visibility = Visibility.Collapsed;
+            Ui<StackPanel>("Approval").Visibility = Visibility.Collapsed;
+            Ui<StackPanel>("SessionOverview").Visibility = Visibility.Visible;
+            Ui<TextBlock>("StateLabel").Text = state;
+            Ui<TextBlock>("PanelTitle").Text = title;
+            Ui<TextBlock>("SessionText").Text = description;
+            tray.Text = "Romate · " + state;
+        }
+
+        private void Detail(string detail) { Ui<TextBlock>("Detail").Text = detail; }
+
+        private void ApplyBackdrop()
+        {
+            if (SystemParameters.HighContrast) return;
+            var hwnd = new WindowInteropHelper(window).Handle;
+            var dark = 1;
+            DwmSetWindowAttribute(hwnd, 20, ref dark, sizeof(int));
+            var acrylic = 3;
+            if (DwmSetWindowAttribute(hwnd, 38, ref acrylic, sizeof(int)) < 0) return;
+            var margins = new Margins { Left = -1, Right = -1, Top = -1, Bottom = -1 };
+            if (DwmExtendFrameIntoClientArea(hwnd, ref margins) < 0) return;
+            var source = HwndSource.FromHwnd(hwnd);
+            source.CompositionTarget.BackgroundColor = Colors.Transparent;
+            window.Background = Brushes.Transparent;
+            var canvas = Ui<Grid>("Canvas");
+            canvas.Background = new LinearGradientBrush(Color.FromArgb(204, 14, 33, 49), Color.FromArgb(230, 9, 20, 35), 55);
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct Margins { public int Left, Right, Top, Bottom; }
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmExtendFrameIntoClientArea(IntPtr window, ref Margins margins);
+    }
+}
