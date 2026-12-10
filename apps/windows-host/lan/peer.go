@@ -28,6 +28,8 @@ func receiverVideoModes(offer string) videoModes {
 	version, _ := description.Attribute("x-romate-quality")
 	tuning, _ := description.Attribute("x-romate-video-settings")
 	ultraHD, _ := description.Attribute("x-romate-uhd")
+	ultraHD60, _ := description.Attribute("x-romate-uhd60")
+	quadHD, _ := description.Attribute("x-romate-qhd")
 	fastDisplay, _ := description.Attribute("x-romate-high-refresh")
 	resolution, _ := description.Attribute("x-romate-resolution")
 	var modes videoModes
@@ -53,8 +55,10 @@ func receiverVideoModes(offer string) videoModes {
 				slices.Contains(parameters, "packetization-mode=1") &&
 				slices.Contains(parameters, "level-asymmetry-allowed=1") &&
 				slices.Contains(parameters, "profile-level-id=42e01f") {
-				level51 := slices.Contains(parameters, "max-recv-level=e033")
-				highRefresh := level51 && (ultraHD != "1" || fastDisplay == "1")
+				level52 := slices.Contains(parameters, "max-recv-level=e034")
+				level51 := level52 || slices.Contains(parameters, "max-recv-level=e033")
+				legacyHighRefresh := ultraHD == "" && quadHD == "" && ultraHD60 == ""
+				highRefresh := level51 && (fastDisplay == "1" || legacyHighRefresh)
 				if highRefresh {
 					modes |= videoHighRefresh
 				}
@@ -65,6 +69,12 @@ func receiverVideoModes(offer string) videoModes {
 					modes |= videoIndependent
 					if ultraHD == "1" && level51 {
 						modes |= videoUltraHD
+						if ultraHD60 == "1" && level52 {
+							modes |= videoUltraHD60
+						}
+					}
+					if quadHD == "1" && level51 {
+						modes |= videoQuadHD
 					}
 					if resolution == "1" {
 						modes |= videoResize

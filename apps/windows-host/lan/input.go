@@ -75,6 +75,19 @@ func (r *remoteInput) enable() bool {
 	return r.enabled
 }
 
+func (r *remoteInput) focusProbe() (func(context.Context) bool, uint32) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.enabled && r.ctx.Err() == nil {
+		if d, ok := r.device.(interface {
+			editableFocusProbe() func(context.Context) bool
+		}); ok {
+			return d.editableFocusProbe(), r.epoch
+		}
+	}
+	return nil, r.epoch
+}
+
 func (r *remoteInput) suspend() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

@@ -26,6 +26,8 @@ const (
 	videoIndependent
 	videoUltraHD
 	videoResize
+	videoQuadHD
+	videoUltraHD60
 )
 
 func (m videoModes) supports(tier uint32) bool {
@@ -33,7 +35,7 @@ func (m videoModes) supports(tier uint32) bool {
 	case quality120:
 		return m&videoHighRefresh != 0
 	case quality60:
-		return m&videoFullHD != 0
+		return m&(videoFullHD|videoQuadHD|videoUltraHD60) != 0
 	default:
 		return tier <= qualityHigh
 	}
@@ -156,7 +158,7 @@ func (q *videoQuality) command(command string, now time.Time) {
 		if q.good == 8 {
 			if q.target < qualityHigh {
 				q.target++
-			} else if q.target == qualityHigh && q.modes&videoFullHD != 0 {
+			} else if q.target == qualityHigh && q.modes.supports(quality60) {
 				q.target = quality60
 			}
 			q.good = 0
@@ -217,7 +219,7 @@ func (q *videoQuality) settingsFrame(applied, appliedRate int, modes videoModes)
 	if modes&videoHighRefresh != 0 {
 		status += "3"
 	}
-	if modes&videoFullHD != 0 {
+	if modes.supports(quality60) {
 		status += "4"
 	}
 	return status, rate, fps, q.revision, q.fpsChoice == 'a'

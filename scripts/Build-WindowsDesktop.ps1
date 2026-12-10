@@ -11,7 +11,8 @@ $source = Join-Path $PSScriptRoot '../apps/windows-host/desktop'
 $destination = New-Item -ItemType Directory -Path $OutputDirectory -Force
 $binary = Join-Path $destination.FullName $(if ($Smoke) { 'Romate.DesktopSmoke.exe' } else { 'Romate.exe' })
 $references = @('System.Web.Extensions.dll', 'System.Windows.Forms.dll', 'System.Drawing.dll', 'System.Xaml.dll', 'System.Security.dll',
-    'WPF/WindowsBase.dll', 'WPF/PresentationCore.dll', 'WPF/PresentationFramework.dll')
+    'WPF/WindowsBase.dll', 'WPF/PresentationCore.dll', 'WPF/PresentationFramework.dll',
+    'WPF/UIAutomationClient.dll', 'WPF/UIAutomationTypes.dll')
 $target = if ($Smoke) { '/target:exe' } else { '/target:winexe' }
 $compilerArguments = @('/nologo', $target, '/platform:x64', '/optimize+', '/codepage:65001', "/out:$binary")
 $compilerArguments += $references | ForEach-Object { '/reference:' + (Join-Path $framework $_) }

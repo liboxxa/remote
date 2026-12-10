@@ -19,6 +19,8 @@ using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Markup;
 using System.Windows.Media;
+using System.Windows.Threading;
+using Automation = System.Windows.Automation;
 using Dialogs = System.Windows.Forms;
 
 namespace Romate.Desktop
@@ -46,10 +48,22 @@ namespace Romate.Desktop
         private string sharingScope;
         private string clipboardEpoch;
         private string remoteText;
+        private readonly DispatcherTimer clipboardTimer;
+        private uint clipboardSequence;
+        private bool peerClipboardSync;
+        private bool clipboardSyncPreferred = true;
+
+        [DllImport("user32.dll")]
+        private static extern uint GetClipboardSequenceNumber();
 
         [STAThread]
         private static void Main(string[] arguments)
         {
+            if (arguments.Length == 1 && arguments[0] == "--probe-editable-focus")
+            {
+                Environment.ExitCode = HasEditableFocus() ? 0 : 1;
+                return;
+            }
             try
             {
                 if (!InstallChoices.Run(arguments, ProgramPath("Romate.exe"))) return;
@@ -86,6 +100,31 @@ namespace Romate.Desktop
             }
         }
 
+        private static bool HasEditableFocus()
+        {
+            try
+            {
+                var focused = Automation.AutomationElement.FocusedElement;
+                return focused != null && focused.Current.HasKeyboardFocus && IsEditableControl(focused);
+            }
+            catch (Automation.ElementNotAvailableException) { return false; }
+            catch (COMException) { return false; }
+            catch (InvalidOperationException) { return false; }
+        }
+
+        internal static bool IsEditableControl(Automation.AutomationElement element)
+        {
+            if (!element.Current.IsEnabled) return false;
+            var type = element.Current.ControlType;
+            if (type != Automation.ControlType.Edit && type != Automation.ControlType.Document) return false;
+            object pattern;
+            if (element.TryGetCurrentPattern(Automation.ValuePattern.Pattern, out pattern))
+                return !((Automation.ValuePattern)pattern).Current.IsReadOnly;
+            return element.TryGetCurrentPattern(Automation.TextPattern.Pattern, out pattern) &&
+                object.Equals(((Automation.TextPattern)pattern).DocumentRange.GetAttributeValue(
+                    Automation.TextPattern.IsReadOnlyAttribute), false);
+        }
+
         internal static Window LoadWindow()
         {
             using (var stream = typeof(DesktopHost).Assembly.GetManifestResourceStream("Romate.MainWindow.xaml"))
@@ -104,6 +143,7 @@ namespace Romate.Desktop
             {
                 mode.SelectedIndex = 2;
                 Ui<CheckBox>("EnableControl").IsChecked = true;
+                Ui<CheckBox>("EnableClipboard").IsChecked = true;
             }
             mode.SelectionChanged += delegate { SelectMode(); };
             var addresses = Ui<ComboBox>("LanAddress");
@@ -132,6 +172,11 @@ namespace Romate.Desktop
             Ui<Button>("EditControlAccess").Click += delegate { EditControlAccess(); };
             Ui<Button>("CopyInvitation").Click += delegate { CopyInvitation(); };
             Ui<Button>("SendClipboard").Click += delegate { SendClipboard(); };
+            clipboardTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
+            clipboardTimer.Tick += delegate { SyncLocalClipboard(); };
+            var syncClipboard = Ui<CheckBox>("SyncClipboard");
+            syncClipboard.Checked += delegate { PublishClipboardSync(); };
+            syncClipboard.Unchecked += delegate { PublishClipboardSync(); };
             Ui<Button>("CopyRemoteText").Click += delegate {
                 if (clipboardEpoch != null && remoteText != null) CopyPrivateText(remoteText, "已复制收到的文字。");
             };
@@ -182,6 +227,15 @@ namespace Romate.Desktop
             {
                 var button = Ui<Button>("OpenSettings");
                 var menu = new ContextMenu { PlacementTarget = button };
+                bool idle = !stopping && Ui<TextBlock>("StateLabel").Text == "在线";
+                var control = new MenuItem { Header = Ui<CheckBox>("EnableControl").IsChecked == true ?
+                    "关闭键鼠控制" : "启用键鼠控制", IsEnabled = idle };
+                control.Click += delegate { EditControlAccess(); };
+                var clipboard = new MenuItem { Header = Ui<CheckBox>("EnableClipboard").IsChecked == true ?
+                    "关闭剪贴板共享" : "启用剪贴板共享", IsEnabled = idle };
+                clipboard.Click += delegate { EditClipboardAccess(); };
+                menu.Items.Add(control);
+                menu.Items.Add(clipboard);
                 var pause = new MenuItem { Header = "暂停接收连接" };
                 pause.Click += delegate { StopShare(); };
                 menu.Items.Add(pause);
@@ -257,6 +311,15 @@ namespace Romate.Desktop
                 "启用键鼠控制", MessageBoxButton.OKCancel, MessageBoxImage.Information) != MessageBoxResult.OK) return;
             if (!running || stopping || Ui<TextBlock>("StateLabel").Text != "在线") return;
             Ui<CheckBox>("EnableControl").IsChecked = allow;
+            resumeAfterStop = true;
+            StopShare();
+        }
+
+        private void EditClipboardAccess()
+        {
+            if (!running || stopping || Ui<TextBlock>("StateLabel").Text != "在线") return;
+            var option = Ui<CheckBox>("EnableClipboard");
+            option.IsChecked = option.IsChecked != true;
             resumeAfterStop = true;
             StopShare();
         }
@@ -469,7 +532,7 @@ namespace Romate.Desktop
                     var files = Ui<CheckBox>("GrantFiles");
                     control.IsChecked = rememberSettings && Flag(data, "control");
                     audio.IsChecked = false;
-                    clipboard.IsChecked = false;
+                    clipboard.IsChecked = rememberSettings && Flag(data, "clipboard");
                     files.IsChecked = false;
                     control.Visibility = Flag(data, "control") ? Visibility.Visible : Visibility.Collapsed;
                     audio.Visibility = Flag(data, "audio") ? Visibility.Visible : Visibility.Collapsed;
@@ -485,6 +548,7 @@ namespace Romate.Desktop
                         "已核验设备签名和连接密码。" : "已在 Windows 确认本次共享。");
                     break;
                 case "sharing":
+                    clipboardSyncPreferred = true;
                     sharingScope = Flag(data, "control") ? "桌面和键鼠控制" : "桌面观看";
                     if (Flag(data, "audio")) sharingScope += " · 已授权系统声音";
                     if (Flag(data, "clipboard")) sharingScope += " · 已授权文本剪贴板";
@@ -497,6 +561,13 @@ namespace Romate.Desktop
                     ClearClipboard();
                     clipboardEpoch = epoch;
                     Ui<StackPanel>("ClipboardPanel").Visibility = Visibility.Visible;
+                    Ui<CheckBox>("SyncClipboard").IsChecked = clipboardSyncPreferred;
+                    if (!clipboardSyncPreferred) PublishClipboardSync();
+                    break;
+                case "clipboard-sync":
+                    if (clipboardEpoch == null || clipboardEpoch != Text(data, "code")) return;
+                    peerClipboardSync = Flag(data, "clipboard");
+                    RefreshClipboardSync();
                     break;
                 case "clipboard-text":
                     var text = Text(data, "text");
@@ -504,6 +575,8 @@ namespace Romate.Desktop
                     remoteText = text;
                     Ui<TextBlock>("RemoteText").Text = text;
                     Ui<Button>("CopyRemoteText").IsEnabled = true;
+                    if (clipboardTimer.IsEnabled)
+                        CopySynchronizedText(text, clipboardEpoch);
                     break;
                 case "clipboard-unavailable":
                     ClearClipboard();
@@ -512,7 +585,11 @@ namespace Romate.Desktop
                     if (clipboardEpoch != null) Detail("文字已交给传输通道。");
                     break;
                 case "clipboard-busy":
-                    if (clipboardEpoch != null) Detail("剪贴板通道繁忙，请稍后再试。");
+                    if (clipboardEpoch != null)
+                    {
+                        if (clipboardTimer.IsEnabled) clipboardSequence = 0;
+                        Detail("剪贴板通道繁忙，请稍后再试。");
+                    }
                     break;
                 case "recovering":
                     if (sharingScope != null) Status("恢复中", "网络暂时中断", "正在恢复本次连接。");
@@ -608,10 +685,32 @@ namespace Romate.Desktop
 
         private void CopyPrivateText(string text, string message)
         {
+            try { WritePrivateClipboard(text); Detail(message); }
+            catch (ExternalException) { Detail("剪贴板正被占用，请再试一次。"); }
+        }
+
+        private static void WritePrivateClipboard(string text)
+        {
             var clip = new DataObject(DataFormats.UnicodeText, text);
             clip.SetData("ExcludeClipboardContentFromMonitorProcessing", new MemoryStream(new byte[4]), false);
-            try { Clipboard.SetDataObject(clip, true); Detail(message); }
-            catch (ExternalException) { Detail("剪贴板正被占用，请再试一次。"); }
+            Clipboard.SetDataObject(clip, true);
+        }
+
+        private async void CopySynchronizedText(string text, string epoch)
+        {
+            for (int attempt = 0; attempt < 5; attempt++)
+            {
+                if (!clipboardTimer.IsEnabled || clipboardEpoch != epoch || remoteText != text) return;
+                try
+                {
+                    WritePrivateClipboard(text);
+                    Detail("已同步 Android 剪贴板文字。");
+                    return;
+                }
+                catch (ExternalException) { }
+                if (attempt == 4) Detail("剪贴板正被占用，可手动复制收到的文字。");
+                else await Task.Delay(140);
+            }
         }
 
         private void SendClipboard()
@@ -620,21 +719,74 @@ namespace Romate.Desktop
             try
             {
                 var text = Clipboard.GetText(TextDataFormat.UnicodeText);
-                if (text.Length == 0 || text.Length > ClipboardLimit || text.IndexOf('\0') >= 0 ||
-                    ClipboardUtf8.GetByteCount(text) > ClipboardLimit)
+                if (!ValidClipboardText(text))
                 {
                     Detail("请使用 1–1000 UTF-8 字节的纯文本。");
                     return;
                 }
-                SendCommand("clipboard-send " + clipboardEpoch + " " + Convert.ToBase64String(ClipboardUtf8.GetBytes(text)));
+                SendClipboardText(text);
             }
             catch (EncoderFallbackException) { Detail("剪贴板中的文字格式无效。"); }
             catch (ExternalException) { Detail("剪贴板正被占用，请再试一次。"); }
         }
 
+        private static bool ValidClipboardText(string text)
+        {
+            return !string.IsNullOrEmpty(text) && text.Length <= ClipboardLimit && text.IndexOf('\0') < 0 &&
+                ClipboardUtf8.GetByteCount(text) <= ClipboardLimit;
+        }
+
+        private void SendClipboardText(string text)
+        {
+            SendCommand("clipboard-send " + clipboardEpoch + " " + Convert.ToBase64String(ClipboardUtf8.GetBytes(text)));
+        }
+
+        private void SyncLocalClipboard()
+        {
+            if (clipboardEpoch == null) return;
+            uint sequence = GetClipboardSequenceNumber();
+            if (sequence == 0 || sequence == clipboardSequence) return;
+            try
+            {
+                var clip = Clipboard.GetDataObject();
+                if (GetClipboardSequenceNumber() != sequence) return;
+                clipboardSequence = sequence;
+                if (clip == null || clip.GetDataPresent("ExcludeClipboardContentFromMonitorProcessing", false)) return;
+                var text = clip.GetData(DataFormats.UnicodeText, false) as string;
+                if (ValidClipboardText(text) && GetClipboardSequenceNumber() == sequence) SendClipboardText(text);
+            }
+            catch (EncoderFallbackException) { }
+            catch (ExternalException) { clipboardSequence = 0; }
+        }
+
+        private void PublishClipboardSync()
+        {
+            if (clipboardEpoch != null)
+            {
+                clipboardSyncPreferred = Ui<CheckBox>("SyncClipboard").IsChecked == true;
+                SendCommand("clipboard-sync " + clipboardEpoch + (clipboardSyncPreferred ? "/1" : "/0"));
+            }
+            RefreshClipboardSync();
+        }
+
+        private void RefreshClipboardSync()
+        {
+            bool enabled = clipboardEpoch != null && peerClipboardSync && Ui<CheckBox>("SyncClipboard").IsChecked == true;
+            if (enabled == clipboardTimer.IsEnabled) return;
+            if (enabled)
+            {
+                clipboardSequence = GetClipboardSequenceNumber();
+                clipboardTimer.Start();
+            }
+            else clipboardTimer.Stop();
+        }
+
         private void ClearClipboard()
         {
+            clipboardTimer.Stop();
             clipboardEpoch = null;
+            peerClipboardSync = false;
+            Ui<CheckBox>("SyncClipboard").IsChecked = false;
             remoteText = null;
             Ui<TextBlock>("RemoteText").Text = "";
             Ui<Button>("CopyRemoteText").IsEnabled = false;

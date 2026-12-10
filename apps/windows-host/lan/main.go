@@ -247,6 +247,10 @@ func readConsole(ctx context.Context, stop context.CancelFunc, input io.Reader, 
 				sources.clipboard.sendLocal(ctx, payload)
 				continue
 			}
+			if payload, ok := strings.CutPrefix(command, "clipboard-sync "); ok && sources.clipboard != nil {
+				sources.clipboard.advertiseSync(ctx, payload)
+				continue
+			}
 			if payload, ok := strings.CutPrefix(command, "file "); ok && sources.files != nil {
 				sources.files.command(payload)
 				continue

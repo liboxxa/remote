@@ -54,6 +54,14 @@ window.setReceiverMouseMode = function (id, enabled) {
     if (session?.id === id && typeof enabled === 'boolean') session.input.useMouse(enabled);
 };
 
+window.setReceiverLocalControl = function (id, enabled) {
+    if (session?.id === id && typeof enabled === 'boolean') session.input.useLocalControl(enabled);
+};
+
+window.setReceiverMouseMapping = function (id, swapped) {
+    if (session?.id === id && typeof swapped === 'boolean') session.input.mapButtons(swapped);
+};
+
 window.receiverInputTool = function (id, tool) {
     return session?.id === id && session.input.useTool(tool);
 };
@@ -164,9 +172,22 @@ window.sendReceiverClipboard = function (id, epoch, text) {
     }
 };
 
+window.setReceiverClipboardPreference = function (id, enabled) {
+    if (session?.id !== id || typeof enabled !== 'boolean') return;
+    session.clipboardWanted = enabled;
+    announceClipboardPreference(session);
+};
+
+function announceClipboardPreference(receiver) {
+    if (!receiver.clipboardEpoch || receiver.recovering || receiver.clipboardWanted === undefined) return;
+    const mode = 'sync/' + receiver.clipboardEpoch + '/' + (receiver.clipboardWanted ? '1' : '0');
+    if (receiver.clipboardSent !== mode && sendSession(receiver.clipboard, mode)) receiver.clipboardSent = mode;
+}
+
 function clearReceiverClipboard(receiver) {
     if (receiver.clipboardEpoch) receiver.previousClipboardEpoch = receiver.clipboardEpoch;
     receiver.clipboardEpoch = '';
+    receiver.clipboardSent = '';
     RomateLink.clipboardState(receiver.id, '');
 }
 
@@ -178,6 +199,11 @@ function handleClipboardMessage(receiver, data) {
             receiver.clipboardEpoch = ready[1];
             receiver.lastClipboardReceive = receiver.lastClipboardSend = -Infinity;
             if (!receiver.recovering) RomateLink.clipboardState(receiver.id, ready[1]);
+            announceClipboardPreference(receiver);
+        } else if (receiver.clipboardEpoch && data === 'sync/' + receiver.clipboardEpoch + '/1') {
+            RomateLink.clipboardSyncFromPeer(receiver.id, receiver.clipboardEpoch, true);
+        } else if (receiver.clipboardEpoch && data === 'sync/' + receiver.clipboardEpoch + '/0') {
+            RomateLink.clipboardSyncFromPeer(receiver.id, receiver.clipboardEpoch, false);
         } else if (data === 'paused/' + receiver.clipboardEpoch) {
             clearReceiverClipboard(receiver);
         }
@@ -430,9 +456,9 @@ function sameSessionRestart(before, after) {
             next.every(value => value && !previous.includes(value)));
 }
 
-function describeReceiver(sdp, highRefresh, fullHD, ultraHD) {
-    if (!highRefresh && !fullHD && !ultraHD) return sdp;
-    const receiveLevel = highRefresh || ultraHD ? 'e033' : 'e02a';
+function describeReceiver(sdp, { highRefresh, fullHD, ultraHD, quadHD, ultraHD60 }) {
+    const receiveLevel = ultraHD60 ? 'e034' : highRefresh || ultraHD || quadHD ? 'e033' : fullHD ? 'e02a' : '';
+    if (!receiveLevel) return sdp;
     return sdp.replace(/^a=fmtp:\d+ [^\r\n]+/gm, line => {
         const parameters = line.slice(line.indexOf(' ') + 1).toLowerCase().split(';').map(value => value.trim());
         return parameters.includes('profile-level-id=42e01f') &&
@@ -442,7 +468,8 @@ function describeReceiver(sdp, highRefresh, fullHD, ultraHD) {
 }
 
 window.connectReceiver = async function (id, iceServers = [], signalRestart = false, highRefresh = false,
-                                         fullHD = false, ultraHD = false) {
+                                         fullHD = false, ultraHD = false, quadHD = false, ultraHD60 = false,
+                                         localControl = true) {
     window.stopReceiver();
     try {
         const peer = new RTCPeerConnection({ iceServers });
@@ -452,7 +479,7 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
         clipboard.binaryType = 'arraybuffer';
         const input = openDesktopInput(peer, () => RomateLink.report(id, 'control'),
             () => RomateLink.report(id, 'control-paused'),
-            () => RomateLink.report(id, 'ended'));
+            () => RomateLink.report(id, 'ended'), () => RomateLink.keyboardRequested(id), localControl);
         const receiver = {
             id, peer, control, pulse, input, clipboard, metrics: null, monitor: null,
             clipboardEpoch: '', previousClipboardEpoch: '', lastClipboardReceive: -Infinity, lastClipboardSend: -Infinity,
@@ -463,8 +490,9 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
             qualityMode: '', qualityTiers: '', qualitySample: null, pendingQuality: null, videoSettings: null, videoSample: null,
             resolutionMode: '', pendingResolution: null,
             displays: [], displayActive: '', displayWaiting: false,
-            highRefresh, fullHD, ultraHD
+            highRefresh, fullHD, ultraHD, quadHD, ultraHD60
         };
+        const canReceive60 = fullHD || quadHD || ultraHD60;
         receiver.files = new ReceiverFiles(id, peer, () => session === receiver && !receiver.recovering &&
             peer.connectionState === 'connected');
         session = receiver;
@@ -506,7 +534,7 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
                 RomateLink.updateResolution(id, selection, Number(width), Number(height));
             } else if (/^quality\/settings\/[a01234]\/[a01234]\/[01234]\/[01234]\/3?4?$/.test(data)) {
                 const [, , rate, fps, appliedRate, appliedFps, advertised] = data.split('/');
-                const tiers = advertised.replace('3', highRefresh ? '3' : '').replace('4', fullHD ? '4' : '');
+                const tiers = advertised.replace('3', highRefresh ? '3' : '').replace('4', canReceive60 ? '4' : '');
                 const options = 'a012' + tiers;
                 if (![rate, fps, appliedRate, appliedFps].every(option => options.includes(option))) return;
                 if (receiver.videoSettings?.rate !== rate || receiver.videoSettings?.fps !== fps) receiver.qualitySample = null;
@@ -532,6 +560,7 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
         receiver.monitor = setInterval(() => {
             if (session !== receiver) return;
             if (receiver.audioOnDemand) sendAudioRequest(receiver);
+            announceClipboardPreference(receiver);
             sendQualityRequest(receiver);
             if (!receiver.supported) return;
             const now = performance.now();
@@ -580,10 +609,12 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
         await peer.setLocalDescription(await peer.createOffer());
         const offer = await localOffer(peer, iceServers.length ? 15000 : 8000);
         if (session?.id === id) {
-            const description = describeReceiver(offer.sdp, highRefresh, fullHD, ultraHD)
+            const description = describeReceiver(offer.sdp, receiver)
                 .replace(/^m=/m, 'a=x-romate-audio-control:1\r\na=x-romate-video-settings:1\r\na=x-romate-saved-access:1\r\n' +
                     (typeof screenVideo.requestVideoFrameCallback === 'function' ? 'a=x-romate-resolution:1\r\n' : '') +
                     (ultraHD ? 'a=x-romate-uhd:1\r\n' : '') +
+                    (ultraHD60 ? 'a=x-romate-uhd60:1\r\n' : '') +
+                    (quadHD ? 'a=x-romate-qhd:1\r\n' : '') +
                     (highRefresh ? 'a=x-romate-high-refresh:1\r\n' : '') +
                     (fullHD ? 'a=x-romate-quality:4\r\n' : '') + 'm=');
             RomateLink.sendOffer(id, description);
@@ -629,7 +660,7 @@ window.createReceiverRestart = async function (id, round, iceServers) {
         await peer.setLocalDescription(offer);
         const complete = await localOffer(peer, iceServers.length ? 10000 : 7000);
         if (session === receiver) RomateLink.sendRestart(id, round,
-            describeReceiver(complete.sdp, receiver.highRefresh, receiver.fullHD, receiver.ultraHD));
+            describeReceiver(complete.sdp, receiver));
     } catch (error) {
         if (session === receiver) RomateLink.report(id, error.message);
     }

@@ -18,6 +18,8 @@ Windows 主机明确展示连接请求，手动批准、Pion 连接及可靠数�
 
 可靠通道只接受受限键码、按键状态、三种鼠标按键、滚轮、有限长度 Unicode 文字和清理命令。移动通道按独立序号丢弃陈旧数据，不能驱动按键。输入速率有上限，僵持释放在权限可用时短暂重试并记录失败。主机只跟踪本会话成功注入的按下状态。实体键鼠同时介入时共享 Windows 输入状态。 [Microsoft SendInput](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-sendinput)
 
+焦点查询限于已获键鼠权限的正常交互桌面。Windows UI Automation 只核对当前焦点是否可编辑，限时返回布尔结果。协议不传递控件名称、文字或所属应用，过期的输入轮次不能唤起 Android 键盘。
+
 ## 跨网邀请
 
 Windows 通过可信渠道把高熵邀请交给预期的访客，Android 同时核对信令服务的 TLS 身份。凭借仅端点持有的邀请种子验证 SDP 及其中的 DTLS 指纹，信令服务保管角色凭证的哈希和加密内容。Windows 先验证提议，再展示本地授权及核对码。TURN 传输受 WebRTC 的 DTLS/SRTP 保护。邀请一旦泄露，取得它的人可发起待批准的访客请求。邀请应在三分钟内使用，避免写入共享日志。 [会合 API](API.md) · [RFC 8827](https://www.rfc-editor.org/rfc/rfc8827.html)
@@ -44,6 +46,6 @@ Windows 图形版上线时生成只保存在主机进程中的十二位数字临
 
 Windows 主窗口通过子进程继承的标准管道传递设置、核对码和审批。图形选项仍由 Go 主机校验每次请求的范围和时限。点击复制邀请时使用 Windows 的剪贴板历史和云同步排除格式。确认请求时清除窗口中的邀请，关闭主窗口会结束当前会话。 [Windows 剪贴板格式](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats#cloud-clipboard-and-clipboard-history-formats)
 
-文本剪贴板权限默认关闭，并在每次 Windows 确认对话框中单独选择。只有本地操作才会读取或写入系统剪贴板。接收的文本仅进入当前会话预览，断网或结束时清空预览。Romate 不轮询剪贴板，也不在日志或审计中记录正文。用户主动复制接收内容时，Windows 使用剪贴板历史和云同步排除格式，Android 添加系统敏感内容标记。 [Windows 剪贴板格式](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats#cloud-clipboard-and-clipboard-history-formats) · [Android 剪贴板](https://developer.android.com/develop/ui/views/touch-and-input/copy-paste)
+文本剪贴板权限在 Windows 设置和本次确认中独立配置。新安装默认选中键鼠和剪贴板，升级时沿用用户已保存的权限。获准的连接需收到双端的自动同步允许，只读取此后新复制的纯文本，跳过本地敏感和排除标记。Android 只在会话界面获得焦点时读取。同步写入沿用系统敏感标记或剪贴板历史和云同步排除格式，以防回发。断网和结束时停用自动处理并清空预览，日志及审计不记录正文。 [Windows 剪贴板格式](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats#cloud-clipboard-and-clipboard-history-formats) · [Android 剪贴板](https://developer.android.com/develop/ui/views/touch-and-input/copy-paste)
 
 文件传输需要 Windows 单独授权，接收每个文件时仍需在本机确认。网络消息只提供文件名和长度，目标路径由本地系统选择器提供。Windows 数据先写入临时文件，通过完整性校验后以不覆盖模式发布。Android 暂存在应用私有缓存，校验后由用户通过系统文件选择器保存。应用不请求广泛存储权限或持久化文件选择器的访问授权。断开会清理未完成传输，程序不会执行收到的文件。 [Android 存储访问框架](https://developer.android.com/training/data-storage/shared/documents-files)

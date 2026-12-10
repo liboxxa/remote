@@ -28,10 +28,12 @@ $form.add_Shown({
 $box.add_MouseDown({
     param($sender, $event)
     if ($event.Button -eq [Windows.Forms.MouseButtons]::Left) { Record 'left-down' }
+    if ($event.Button -eq [Windows.Forms.MouseButtons]::Right) { Record 'right-down' }
 })
 $box.add_MouseUp({
     param($sender, $event)
     if ($event.Button -eq [Windows.Forms.MouseButtons]::Left) { Record 'left-up' }
+    if ($event.Button -eq [Windows.Forms.MouseButtons]::Right) { Record 'right-up' }
 })
 $box.add_TextChanged({
     if ($box.Text -eq 'romate-smoke') { Record 'expected-text' }

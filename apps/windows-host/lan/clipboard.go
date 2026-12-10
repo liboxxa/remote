@@ -37,6 +37,7 @@ type sessionClipboard struct {
 	sharing     bool
 	suspended   bool
 	closed      bool
+	peerSync    bool
 	lastReceive time.Time
 	lastSend    time.Time
 }
@@ -53,8 +54,17 @@ func (c *sessionClipboard) bind(channel *webrtc.DataChannel) {
 	channel.OnMessage(func(message webrtc.DataChannelMessage) {
 		c.desktop.mu.Lock()
 		defer c.desktop.mu.Unlock()
-		if c.desktop.active != c || c.ctx.Err() != nil || message.IsString ||
-			len(message.Data) <= clipboardEpoch || len(message.Data) > clipboardEpoch+clipboardLimit ||
+		if c.desktop.active != c || c.ctx.Err() != nil {
+			return
+		}
+		if message.IsString {
+			if enabled, ok := clipboardSyncChoice(string(message.Data), c.epoch); ok && c.peerSync != enabled {
+				c.peerSync = enabled
+				c.desktop.report.send(hostEvent{Type: "clipboard-sync", Code: c.epoch, Clipboard: enabled})
+			}
+			return
+		}
+		if len(message.Data) <= clipboardEpoch || len(message.Data) > clipboardEpoch+clipboardLimit ||
 			string(message.Data[:clipboardEpoch]) != c.epoch {
 			return
 		}
@@ -124,6 +134,28 @@ func (c *sessionClipboard) clear() {
 		c.desktop.report.send(hostEvent{Type: "clipboard-unavailable"})
 	}
 	c.epoch = ""
+	c.peerSync = false
+}
+
+func clipboardSyncChoice(message, epoch string) (bool, bool) {
+	if len(epoch) != clipboardEpoch || len(message) != len("sync/")+clipboardEpoch+2 {
+		return false, false
+	}
+	choice, ok := strings.CutPrefix(message, "sync/"+epoch+"/")
+	return choice == "1", ok && (choice == "0" || choice == "1")
+}
+
+func (d *desktopClipboard) advertiseSync(ctx context.Context, payload string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	c := d.active
+	if c == nil || c.ctx.Err() != nil || ctx.Err() != nil || c.channel.ReadyState() != webrtc.DataChannelStateOpen {
+		return
+	}
+	message := "sync/" + payload
+	if _, ok := clipboardSyncChoice(message, c.epoch); ok {
+		_ = c.channel.SendText(message)
+	}
 }
 
 func (d *desktopClipboard) sendLocal(ctx context.Context, payload string) {

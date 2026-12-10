@@ -105,3 +105,9 @@ Windows 11 与 RTX 4070 Laptop GPU 以 H.264 Constrained Baseline Level 5.1 编�
 Windows 11 与 RTX 4070 Laptop GPU 通过同一个 NVENC 会话，将 D3D11 画面从 3840×2160 切换到 1920×1080、2560×1440 和返回 3840×2160。每次切换的首个 IDR 都含实际新尺寸的 SPS 和 PPS，三次切换中编码端收到命令到输出首个 IDR 最长约 37.2 毫秒。该测量涵盖本地编码管道，Android API 35 模拟器另在同一 WebRTC 直连实测渲染了三个尺寸。固定尺寸回归实测 1080p 119.8 FPS 和 4K 30.0 FPS。 [验收步骤](TEST_PLAN.md#会话内分辨率切换)
 
 Android 模拟器对 Windows 测试主机发来的 UDP 临时配置 8% 随机丢包，规则命中并丢弃 223 个包。固定码率档和 30 FPS 时，实际桌面源由 1728×1080 降到 864×540。撤销规则后在原连接恢复 1728×1080。 [验收步骤](TEST_PLAN.md#会话内分辨率切换)
+
+## 2026-12-10 1440p60 与 4K60
+
+RTX 4070 Laptop GPU 用 NVENC 输出 2560×1440 Level 5.1 和 3840×2160 Level 5.2，两个模式的本地合成流均测得 59.9 FPS。双端 Pion 分别接收 59.9 和 60.0 个访问单元每秒，RTP 时间戳节拍均为 60.00 FPS。该驱动的 H.264 最大 Level 返回 6.2，宏块吞吐量查询返回 983,040。实测 Level 5.2 能维持 4K60，因此 4K60 档在 4K30 的尺寸与码率能力基础上另按最大 Level 和屏幕刷新率判定。
+
+Windows 实体屏 2560×1600 保持原始比例，API 35 模拟器直接解码 2304×1440 画面达到 59.9 FPS，在原连接切回 30.0 FPS。模拟器未稳定呈现 4K60。Android 的 UHD60 档要求硬件解码器发布覆盖该尺寸和帧率的性能点。收紧协商后，API 35 模拟器通过 4K 播放回归。原生 4K 屏到 Android 真机的 60 FPS 待验收。 [测试](TEST_PLAN.md#1440p60-与-4k60) · [Android 解码能力](https://developer.android.com/reference/android/media/MediaCodecInfo.VideoCapabilities)

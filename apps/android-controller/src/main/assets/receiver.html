@@ -10,6 +10,16 @@
     <button id="keyboard" type="button">键盘</button>
     <button id="right-click" type="button" aria-pressed="false">下次点击用右键</button>
 </div>
+<div id="virtual-mouse" aria-label="虚拟键鼠" hidden>
+    <button type="button" data-mouse="0" id="virtual-primary" aria-label="主鼠标键：左键">左键</button>
+    <button type="button" data-mouse="1">中键</button>
+    <button type="button" data-mouse="2" id="virtual-secondary">右键</button>
+    <button type="button" data-wheel="1" aria-label="向上滚动">↑</button>
+    <button type="button" data-wheel="-1" aria-label="向下滚动">↓</button>
+    <button type="button" data-key="9">Tab</button>
+    <button type="button" data-key="27">Esc</button>
+    <button type="button" data-keyboard="true">键盘</button>
+</div>
 <textarea id="remote-text" rows="1" aria-label="远程文字输入" placeholder="输入显示在 Windows" hidden></textarea>
 <script src="/desktop-input.js" defer></script>
 <script src="/file-transfer.js" defer></script>

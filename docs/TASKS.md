@@ -35,14 +35,16 @@
 | P1 | 按需启动和停止系统音频发送 | VERIFIED | 隔离模拟器核实默认停发、两次开关、真实 Opus 解码及静音后回收进程 |
 | P1 | Windows 图形窗口与本机审批 | VERIFIED | WPF 自检覆盖界面状态及真实环回启动和停止。Android 模拟器验证图形后端的同码批准、拒绝及断开 |
 | P1 | Windows 视觉及托盘兼容 | IMPLEMENTED | 浅色主界面及审批页已渲染检查。系统 Acrylic 视觉、托盘操作及 Windows 10 DPI 待实际桌面复验 |
-| P1 | 逐次授权的双向文本剪贴板 | IMPLEMENTED | WPF、双端 Pion 和 API 35 模拟器已验证授权、传输、断开及恢复。系统剪贴板按钮待独立手工验收 |
-| P1 | 双向文件传输 | IMPLEMENTED | 独立授权、逐文件接收、进度和取消。双端 Pion 验证校验、同名保护与断线清理 |
+| P1 | 逐次授权的双向文本剪贴板 | VERIFIED | WPF 实测系统剪贴板自动收发及抑制回传，API 35 模拟器实测自动发送和写入 Android 剪贴板 |
+| P1 | 双向文件传输 | DEFERRED | 按用户要求后置产品验收，已有逐文件授权、进度和取消的实验实现 |
 | P1 | 会话内码率和帧率调节 | VERIFIED | Windows NVENC 与 API 35 模拟器实测三档切换及 22% 随机丢包下自动降档和回升 |
 | P1 | 会话内动态分辨率 | VERIFIED | Windows NVENC 与 API 35 模拟器实测 1080p、1440p、4K 切换，实际桌面在模拟丢包下自动降档和恢复，双端 Pion 验证输入释放及呈现回执 |
 | P1 | 会话内选择 NVIDIA 显示器 | IMPLEMENTED | 单块实体屏枚举与采集，以及 Windows + API 35 模拟器对同分辨率双测试屏的切换及切回通过。实体副屏和竖屏待验收 |
 | P1 | 接收端关键帧请求 | VERIFIED | 双端 Pion 实发 RTCP PLI，NVENC 管道实测按请求生成 IDR，模拟器通过短断恢复回归 |
 | P1 | 最高 1080p、120 FPS | IMPLEMENTED | NVIDIA 1080p 编码及 Windows 桌面 WebRTC 环回达标，60 Hz 模拟器通过常规档回归，120 Hz 安卓真机待验收 |
 | P1 | 4K 30 FPS 画面 | IMPLEMENTED | Windows NVENC 输出 3840×2160，Pion 双端收到 29.9 FPS，Android API 35 模拟器直连解码 3840×2160。实体 4K 桌面和 Android 真机解码待验收 |
+| P1 | 1440p60 与 4K60 | IMPLEMENTED | 两种尺寸的 NVENC 和双端 WebRTC 均接近 60 FPS。实际 2560×1600 桌面在 API 35 模拟器以 2304×1440 解码 59.9 FPS。4K60 安卓真机待验收 |
+| P1 | 虚拟键鼠及编辑框双击 | VERIFIED | API 35 模拟器在真实 Windows 测试窗口双击打开原生键盘、输入文字及验证交换映射后的虚拟右键。Node 和 WPF 自检验证旧回执及非编辑控件 |
 | P1 | DXGI 暂时不可用后的捕获恢复 | IMPLEMENTED | Go 测试验证原显示器重开和拒绝变更后的输入坐标，真实锁屏和显示设备变更场景待验收 |
 | P1 | 1080p60 和画质自动调节 | VERIFIED | Windows 桌面环回实收 60.0 FPS，API 35 模拟器在 1728×1080 下解码 54.3 FPS，原会话切回 30 FPS 档通过 |
 | P1 | 静止桌面降帧 | VERIFIED | NVENC 验证静止、变化与手动档节拍，Go 用例验证额外的静止时间计入 RTP 时钟 |

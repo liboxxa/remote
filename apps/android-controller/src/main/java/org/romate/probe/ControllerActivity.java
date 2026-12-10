@@ -14,6 +14,8 @@ import android.net.ConnectivityManager;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.PersistableBundle;
 import android.text.InputFilter;
 import android.text.InputType;
@@ -31,6 +33,7 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -71,6 +74,8 @@ public class ControllerActivity extends Activity {
     private View settingsDrawer;
     private Button inputKeyboard;
     private Button inputRightClick;
+    private Button virtualMouseButton;
+    private Button mouseMappingButton;
     private ConnectionProgress progress;
     private boolean desktopShown;
     private boolean showMetrics;
@@ -92,6 +97,8 @@ public class ControllerActivity extends Activity {
     private int stageMargin;
     private boolean fullscreen;
     private boolean mouseMode;
+    private boolean localViewOnly;
+    private boolean swapMouseButtons;
     private String[] displayNames = {};
     private String[] displayLabels = {};
     private int activeDisplay;
@@ -118,6 +125,14 @@ public class ControllerActivity extends Activity {
     private AlertDialog clipboardDialog;
     private TextView clipboardPreview;
     private Button copyRemoteText;
+    private final Handler clipboardHandler = new Handler(Looper.getMainLooper());
+    private final Runnable pendingClipboard = this::sendClipboardChange;
+    private final ClipboardManager.OnPrimaryClipChangedListener clipboardListener = this::queueClipboardChange;
+    private boolean clipboardSync;
+    private boolean clipboardPreferred = true;
+    private boolean peerClipboardSync;
+    private long clipboardTimestamp;
+    private int clipboardAttempts;
     private boolean playAudio;
     private WebView receiver;
     private SessionOffer current;
@@ -212,6 +227,9 @@ public class ControllerActivity extends Activity {
         displayButton.setOnClickListener(view -> showDisplays());
         addSessionAction(toolbar, displayButton, appearance);
         var sessionPreferences = getSharedPreferences("session-view-v1", MODE_PRIVATE);
+        clipboardPreferred = sessionPreferences.getBoolean("clipboard-sync", true);
+        localViewOnly = sessionPreferences.getBoolean("local-view-only", false);
+        swapMouseButtons = sessionPreferences.getBoolean("swap-mouse-buttons", false);
         showMetrics = sessionPreferences.getBoolean("show-session-metrics", true);
         metricsToggle = appearance.button(showMetrics ? "隐藏状态信息" : "显示状态信息", false, false);
         metricsToggle.setOnClickListener(view -> {
@@ -229,6 +247,14 @@ public class ControllerActivity extends Activity {
         inputRightClick.setVisibility(View.GONE);
         inputRightClick.setOnClickListener(view -> inputTool("right"));
         addSessionAction(toolbar, inputRightClick, appearance);
+        virtualMouseButton = appearance.button("虚拟键鼠", false, false);
+        virtualMouseButton.setVisibility(View.GONE);
+        virtualMouseButton.setOnClickListener(view -> inputTool("virtual-mouse"));
+        addSessionAction(toolbar, virtualMouseButton, appearance);
+        mouseMappingButton = appearance.button("鼠标映射", false, false);
+        mouseMappingButton.setVisibility(View.GONE);
+        mouseMappingButton.setOnClickListener(view -> showMouseMapping());
+        addSessionAction(toolbar, mouseMappingButton, appearance);
 
         var stage = new FrameLayout(this);
         stageLayout = new LinearLayout.LayoutParams(-1, 0, 1);
@@ -373,7 +399,7 @@ public class ControllerActivity extends Activity {
         receiver.setVisibility(View.VISIBLE);
         sessionSettings.setVisibility(View.VISIBLE);
         updateInputTools();
-        mode.setText(controlGranted ? "键鼠控制" : "仅观看");
+        mode.setText(controlAvailable() ? "键鼠控制" : "仅观看");
         setFullscreen(true);
     }
 
@@ -383,26 +409,48 @@ public class ControllerActivity extends Activity {
     }
 
     private void updateInputTools() {
-        String label = controlGranted ? (mouseMode ? "键鼠" : "触屏") : "控制模式";
+        String label = controlGranted ? (localViewOnly ? "仅观看" : mouseMode ? "键鼠" : "触屏") : "控制模式";
         controlModeButton.setText(label);
         controlModeButton.setContentDescription(controlGranted ? "控制模式 · " + label : "控制模式");
         controlModeButton.setVisibility(View.VISIBLE);
         controlModeButton.setEnabled(!recovering && !displayWaiting);
-        inputKeyboard.setVisibility(controlGranted ? View.VISIBLE : View.GONE);
-        inputRightClick.setVisibility(controlGranted ? View.VISIBLE : View.GONE);
+        inputKeyboard.setVisibility(controlAvailable() ? View.VISIBLE : View.GONE);
+        inputRightClick.setVisibility(controlAvailable() ? View.VISIBLE : View.GONE);
+        virtualMouseButton.setVisibility(controlAvailable() ? View.VISIBLE : View.GONE);
+        mouseMappingButton.setVisibility(controlAvailable() ? View.VISIBLE : View.GONE);
+    }
+
+    private boolean controlAvailable() {
+        return controlGranted && !localViewOnly && !recovering && !displayWaiting;
     }
 
     private void inputTool(String tool) {
-        if (!controlGranted || recovering) return;
+        if (!controlAvailable()) return;
         openSessionSettings(false);
         receiver.requestFocus();
         int id = generation;
         receiver.evaluateJavascript("window.receiverInputTool(" + id + ",'" + tool + "')", active -> {
-            if (generation != id || !"keyboard".equals(tool) || !controlGranted || recovering) return;
+            if (generation != id || !tool.startsWith("keyboard") || !controlAvailable()) return;
             var im = getSystemService(InputMethodManager.class);
             if ("true".equals(active)) im.showSoftInput(receiver, InputMethodManager.SHOW_IMPLICIT);
             else im.hideSoftInputFromWindow(receiver.getWindowToken(), 0);
         });
+    }
+
+    private void showMouseMapping() {
+        if (!controlAvailable()) return;
+        new AlertDialog.Builder(this).setTitle("鼠标映射")
+                .setSingleChoiceItems(new String[]{"标准左右键", "交换左右键"}, swapMouseButtons ? 1 : 0, (dialog, choice) -> {
+                    dialog.dismiss();
+                    swapMouseButtons = choice == 1;
+                    getSharedPreferences("session-view-v1", MODE_PRIVATE).edit()
+                            .putBoolean("swap-mouse-buttons", swapMouseButtons).apply();
+                    applyMouseMapping();
+                }).setNegativeButton("关闭", null).show();
+    }
+
+    private void applyMouseMapping() {
+        receiver.evaluateJavascript("window.setReceiverMouseMapping(" + generation + "," + swapMouseButtons + ")", null);
     }
 
     private void setFullscreen(boolean enabled) {
@@ -444,12 +492,18 @@ public class ControllerActivity extends Activity {
             return;
         }
         new AlertDialog.Builder(this).setTitle("控制模式")
-                .setSingleChoiceItems(new String[]{"触屏", "键鼠"}, mouseMode ? 1 : 0, (dialog, option) -> {
+                .setSingleChoiceItems(new String[]{"触屏", "键鼠", "仅观看"}, localViewOnly ? 2 : mouseMode ? 1 : 0, (dialog, option) -> {
                     dialog.dismiss();
-                    if (!controlGranted || recovering) return;
+                    if (!controlGranted || recovering || displayWaiting) return;
+                    localViewOnly = option == 2;
                     mouseMode = option == 1;
+                    getSharedPreferences("session-view-v1", MODE_PRIVATE).edit()
+                            .putBoolean("local-view-only", localViewOnly).apply();
+                    mode.setText(localViewOnly ? "仅观看" : "键鼠控制");
                     updateInputTools();
                     receiver.evaluateJavascript("window.setReceiverMouseMode(" + generation + "," + mouseMode + ")", null);
+                    receiver.evaluateJavascript("window.setReceiverLocalControl(" + generation + "," + !localViewOnly + ")", null);
+                    if (localViewOnly) getSystemService(InputMethodManager.class).hideSoftInputFromWindow(receiver.getWindowToken(), 0);
                 }).setNegativeButton("关闭", null).show();
     }
 
@@ -510,11 +564,16 @@ public class ControllerActivity extends Activity {
                         1920, 1080, 60, 8_000_000, MediaCodecInfo.CodecProfileLevel.AVCLevel42, false);
                 boolean canReceiveUltraHD = supportsAvcDecoder(
                         3840, 2160, 30, 18_000_000, MediaCodecInfo.CodecProfileLevel.AVCLevel51, false);
+                boolean canReceiveQuadHD = supportsAvcDecoder(
+                        2560, 1440, 60, 18_000_000, MediaCodecInfo.CodecProfileLevel.AVCLevel51, false);
+                boolean canReceiveUltraHD60 = canReceiveUltraHD && supportsAvcDecoder(
+                        3840, 2160, 60, 32_000_000, MediaCodecInfo.CodecProfileLevel.AVCLevel52, true);
                 runOnUiThread(() -> {
                     if (id == generation && current == offered) {
                         receiver.evaluateJavascript("window.connectReceiver(" + id + "," + ice + ","
                                 + (offered instanceof WanOffer) + "," + canReceiveHighRefresh
-                                + "," + canReceiveFullHD + "," + canReceiveUltraHD + ")", null);
+                                + "," + canReceiveFullHD + "," + canReceiveUltraHD + "," + canReceiveQuadHD
+                                + "," + canReceiveUltraHD60 + "," + !localViewOnly + ")", null);
                     }
                 });
             } catch (Exception failure) {
@@ -558,6 +617,8 @@ public class ControllerActivity extends Activity {
         controlModeButton.setVisibility(View.GONE);
         inputKeyboard.setVisibility(View.GONE);
         inputRightClick.setVisibility(View.GONE);
+        virtualMouseButton.setVisibility(View.GONE);
+        mouseMappingButton.setVisibility(View.GONE);
         mouseMode = false;
         controlModeButton.setText("触屏");
         controlModeButton.setContentDescription("控制模式 · 触屏");
@@ -695,6 +756,11 @@ public class ControllerActivity extends Activity {
                 var video = capabilities.getVideoCapabilities();
                 if (video == null || !video.areSizeAndRateSupported(width, height, frameRate)
                         || !video.getBitrateRange().contains(bitRate)) continue;
+                if (width == 3840 && frameRate == 60) {
+                    var required = new MediaCodecInfo.VideoCapabilities.PerformancePoint(width, height, frameRate);
+                    var points = video.getSupportedPerformancePoints();
+                    if (points == null || points.stream().noneMatch(point -> point.covers(required))) continue;
+                }
                 for (var profile : capabilities.profileLevels) {
                     if ((profile.profile == MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline
                             || profile.profile == MediaCodecInfo.CodecProfileLevel.AVCProfileConstrainedBaseline)
@@ -720,6 +786,15 @@ public class ControllerActivity extends Activity {
         var panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(appearance.dp(20), appearance.dp(10), appearance.dp(20), 0);
+        var sync = new CheckBox(this);
+        sync.setText("同步本次会话中新复制的文本");
+        sync.setChecked(clipboardPreferred);
+        sync.setOnCheckedChangeListener((view, enabled) -> {
+            clipboardPreferred = enabled;
+            getSharedPreferences("session-view-v1", MODE_PRIVATE).edit().putBoolean("clipboard-sync", enabled).apply();
+            syncClipboardPreference();
+        });
+        panel.addView(sync);
         clipboardPreview = appearance.label("", 14, SessionAppearance.INK, false);
         clipboardPreview.setMaxLines(3);
         clipboardPreview.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -742,17 +817,11 @@ public class ControllerActivity extends Activity {
         var read = appearance.button("读取本机剪贴板", false, false);
         read.setOnClickListener(view -> {
             if (clipboardEpoch.isEmpty() || recovering) return;
-            var manager = getSystemService(ClipboardManager.class);
-            var clip = manager.getPrimaryClip();
-            ClipData.Item item = clip != null && clip.getItemCount() == 1
-                    && clip.getDescription().hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN)
-                    ? clip.getItemAt(0) : null;
-            CharSequence text = item != null && item.getHtmlText() == null && item.getUri() == null && item.getIntent() == null
-                    ? item.getText() : null;
-            if (text == null || !validClipboard(text.toString())) {
+            String text = plainClipboard(getSystemService(ClipboardManager.class).getPrimaryClip());
+            if (text == null) {
                 clipboardNotice("请使用 1–1000 UTF-8 字节的纯文本。");
             } else {
-                outgoing.setText(text.toString());
+                outgoing.setText(text);
                 outgoing.setSelection(outgoing.length());
             }
         });
@@ -801,12 +870,84 @@ public class ControllerActivity extends Activity {
 
     private void copyReceivedClipboard() {
         if (clipboardEpoch.isEmpty() || recovering || receivedClipboard == null) return;
-        var clip = ClipData.newPlainText("Romate", receivedClipboard);
+        writePrivateClipboard(receivedClipboard);
+        clipboardNotice("已复制收到的文字。");
+    }
+
+    private void writePrivateClipboard(String text) {
+        var clip = ClipData.newPlainText("Romate", text);
         var extras = new PersistableBundle();
         extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
         clip.getDescription().setExtras(extras);
         getSystemService(ClipboardManager.class).setPrimaryClip(clip);
-        clipboardNotice("已复制收到的文字。");
+    }
+
+    private static String plainClipboard(ClipData clip) {
+        if (clip == null || clip.getItemCount() != 1 ||
+                !clip.getDescription().hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN)) return null;
+        var item = clip.getItemAt(0);
+        if (item.getHtmlText() != null || item.getUri() != null || item.getIntent() != null || item.getText() == null) return null;
+        String text = item.getText().toString();
+        return validClipboard(text) ? text : null;
+    }
+
+    private void setClipboardSync(boolean enabled) {
+        enabled = enabled && clipboardPreferred && peerClipboardSync && !clipboardEpoch.isEmpty() && !recovering;
+        if (clipboardSync == enabled) return;
+        clipboardSync = enabled;
+        clipboardHandler.removeCallbacks(pendingClipboard);
+        var manager = getSystemService(ClipboardManager.class);
+        if (enabled) {
+            var description = manager.getPrimaryClipDescription();
+            clipboardTimestamp = description == null ? System.currentTimeMillis() : description.getTimestamp();
+            manager.addPrimaryClipChangedListener(clipboardListener);
+        } else manager.removePrimaryClipChangedListener(clipboardListener);
+    }
+
+    private void syncClipboardPreference() {
+        if (!clipboardEpoch.isEmpty()) {
+            receiver.evaluateJavascript("window.setReceiverClipboardPreference(" + generation + "," + clipboardPreferred + ")", null);
+        }
+        setClipboardSync(true);
+    }
+
+    private boolean clipboardWindowFocused() {
+        return hasWindowFocus() || (clipboardDialog != null && clipboardDialog.getWindow() != null &&
+                clipboardDialog.getWindow().getDecorView().hasWindowFocus());
+    }
+
+    private void queueClipboardChange() {
+        clipboardAttempts = 0;
+        clipboardHandler.removeCallbacks(pendingClipboard);
+        clipboardHandler.postDelayed(pendingClipboard, 320);
+    }
+
+    private void sendClipboardChange() {
+        if (!clipboardSync || recovering || !clipboardWindowFocused()) return;
+        var manager = getSystemService(ClipboardManager.class);
+        var description = manager.getPrimaryClipDescription();
+        if (description == null || description.getTimestamp() <= clipboardTimestamp) return;
+        long stamp = description.getTimestamp();
+        var extras = description.getExtras();
+        if (extras != null && extras.getBoolean("android.content.extra.IS_SENSITIVE")) {
+            clipboardTimestamp = stamp;
+            return;
+        }
+        var clip = manager.getPrimaryClip();
+        if (clip == null || clip.getDescription().getTimestamp() != stamp) return;
+        String text = plainClipboard(clip);
+        if (text == null) return;
+        String epoch = clipboardEpoch;
+        int id = generation;
+        receiver.evaluateJavascript("window.sendReceiverClipboard(" + id + "," + JSONObject.quote(epoch)
+                + "," + JSONObject.quote(text) + ")", result -> {
+            if (!clipboardSync || id != generation || !epoch.equals(clipboardEpoch)) return;
+            if ("true".equals(result)) clipboardTimestamp = Math.max(clipboardTimestamp, stamp);
+            else if (++clipboardAttempts <= 3) {
+                clipboardHandler.removeCallbacks(pendingClipboard);
+                clipboardHandler.postDelayed(pendingClipboard, 400);
+            }
+        });
     }
 
     private void clipboardNotice(String message) {
@@ -815,10 +956,13 @@ public class ControllerActivity extends Activity {
 
     private void setClipboardEpoch(String epoch) {
         if (clipboardEpoch.equals(epoch)) return;
+        setClipboardSync(false);
+        peerClipboardSync = false;
         clipboardEpoch = epoch;
         receivedClipboard = null;
         if (clipboardDialog != null) clipboardDialog.dismiss();
         clipboardButton.setVisibility(epoch.isEmpty() ? View.GONE : View.VISIBLE);
+        syncClipboardPreference();
     }
 
     private void updateClipboardPreview() {
@@ -853,6 +997,7 @@ public class ControllerActivity extends Activity {
 
     @Override
     protected void onPause() {
+        setClipboardSync(false);
         var monitor = networkMonitor;
         networkMonitor = null;
         networkPath = null;
@@ -940,6 +1085,16 @@ public class ControllerActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void clipboardSyncFromPeer(int id, String epoch, boolean enabled) {
+            runOnUiThread(() -> {
+                if (id == generation && current != null && !clipboardEpoch.isEmpty() && clipboardEpoch.equals(epoch)) {
+                    peerClipboardSync = enabled;
+                    setClipboardSync(true);
+                }
+            });
+        }
+
+        @JavascriptInterface
         public void clipboardText(int id, String epoch, String text) {
             if (text == null || !validClipboard(text)) return;
             runOnUiThread(() -> {
@@ -947,6 +1102,7 @@ public class ControllerActivity extends Activity {
                         && !clipboardEpoch.isEmpty() && clipboardEpoch.equals(epoch)) {
                     receivedClipboard = text;
                     updateClipboardPreview();
+                    if (clipboardSync && clipboardWindowFocused()) writePrivateClipboard(text);
                 }
             });
         }
@@ -1050,7 +1206,7 @@ public class ControllerActivity extends Activity {
                 runOnUiThread(() -> {
                     if (id == generation && current != null && !displayWaiting) {
                         showDesktop();
-                        String description = (controlGranted ? "键鼠已授权" : "已连接") + " · H.264 "
+                        String description = (controlAvailable() ? "键鼠已授权" : "已连接") + " · H.264 "
                                 + width + "×" + height + " · 已解码 " + frames + " 帧" + pacing + network;
                         String fps = decodedFps >= 0 ? decodedFps + " FPS" : "";
                         String latency = rttMillis >= 0 ? rttMillis + " ms" : "";
@@ -1164,6 +1320,13 @@ public class ControllerActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void keyboardRequested(int id) {
+            runOnUiThread(() -> {
+                if (id == generation && current != null && controlGranted && !displayWaiting) inputTool("keyboard-open");
+            });
+        }
+
+        @JavascriptInterface
         public void report(int id, String message) {
             runOnUiThread(() -> {
                 if (id != generation || current == null) {
@@ -1180,6 +1343,7 @@ public class ControllerActivity extends Activity {
                     audioButton.setText("重试声音");
                 } else if ("control".equals(message)) {
                     controlGranted = true;
+                    applyMouseMapping();
                     if (desktopShown) updateInputTools();
                 } else if ("connected".equals(message)) {
                     if (recovering) {

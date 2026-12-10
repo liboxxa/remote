@@ -4,8 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"unicode/utf16"
 	"unsafe"
 
@@ -73,6 +77,7 @@ type windowsInput struct {
 	window  uintptr
 	done    <-chan struct{}
 	display captureDisplay
+	probe   string
 }
 
 func openDesktopInput(ctx context.Context, stop context.CancelFunc) (inputDevice, error) {
@@ -106,7 +111,31 @@ func openDesktopInput(ctx context.Context, stop context.CancelFunc) (inputDevice
 	if result.err != nil {
 		return nil, result.err
 	}
-	return &windowsInput{window: result.window, done: done}, nil
+	device := &windowsInput{window: result.window, done: done}
+	if executable, err := os.Executable(); err == nil {
+		probe := filepath.Join(filepath.Dir(executable), "Romate.exe")
+		if file, err := os.Stat(probe); err == nil && file.Mode().IsRegular() {
+			device.probe = probe
+		}
+	}
+	return device, nil
+}
+
+func (d *windowsInput) editableFocusProbe() func(context.Context) bool {
+	if d.probe == "" {
+		return nil
+	}
+	return func(ctx context.Context) bool {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		if !defaultInputDesktop() {
+			return false
+		}
+		// 隔离 UI Automation provider 的阻塞。查询子进程不启动桌面程序，也不读取文本。
+		command := exec.CommandContext(ctx, d.probe, "--probe-editable-focus")
+		command.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+		return command.Run() == nil && defaultInputDesktop()
+	}
 }
 
 func defaultInputDesktop() bool {

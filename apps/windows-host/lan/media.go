@@ -153,6 +153,14 @@ func processMedia(executable string, diagnostics io.Writer, commands bool, modes
 				uhd = "1"
 			}
 			process.Env = append(process.Env, "ROMATE_VIDEO_UHD="+uhd)
+			quadHD, ultraHD60 := "0", "0"
+			if modes&videoQuadHD != 0 {
+				quadHD = "1"
+			}
+			if modes&videoUltraHD60 != 0 {
+				ultraHD60 = "1"
+			}
+			process.Env = append(process.Env, "ROMATE_VIDEO_QHD="+quadHD, "ROMATE_VIDEO_UHD60="+ultraHD60)
 			if modes&videoResize != 0 {
 				process.Env = append(process.Env, "ROMATE_VIDEO_RESOLUTION=1")
 			} else {
@@ -209,11 +217,14 @@ func readVideoFrames(input io.Reader, offered videoModes, write func(media.Sampl
 			return fmt.Errorf("read media capabilities: %w", err)
 		}
 		modes = videoModes(binary.LittleEndian.Uint32(options[:]))
-		if modes & ^(videoFullHD|videoHighRefresh|videoUltraHD) != 0 ||
-			(modes&videoUltraHD != 0 && ((version != "RMA6" && version != "RMA7") || modes&(videoFullHD|videoHighRefresh) != 0)) {
+		large := modes & (videoQuadHD | videoUltraHD)
+		independent := version == "RMA6" || version == "RMA7"
+		if modes & ^(videoFullHD|videoHighRefresh|videoQuadHD|videoUltraHD|videoUltraHD60) != 0 ||
+			(large != 0 && (!independent || large == videoQuadHD|videoUltraHD || modes&(videoFullHD|videoHighRefresh) != 0)) ||
+			(modes&videoUltraHD60 != 0 && modes&videoUltraHD == 0) {
 			return errors.New("invalid encoder capability flags")
 		}
-		if version == "RMA6" || version == "RMA7" {
+		if independent {
 			modes |= videoIndependent
 		}
 		if version == "RMA7" {
@@ -230,6 +241,9 @@ func readVideoFrames(input io.Reader, offered videoModes, write func(media.Sampl
 	}
 	if modes&(videoFullHD|videoHighRefresh) != 0 {
 		maxWidth, maxHeight = 1920, 1080
+	}
+	if modes&videoQuadHD != 0 {
+		maxWidth, maxHeight = 2560, 1440
 	}
 	if modes&videoUltraHD != 0 {
 		maxWidth, maxHeight = 3840, 2160

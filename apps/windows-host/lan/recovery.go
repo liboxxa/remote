@@ -45,6 +45,7 @@ type sessionRecovery struct {
 	sequence      uint64
 	inputEpoch    uint32
 	pendingSync   string
+	lastFocus     time.Time
 	restarting    bool
 	pickerUntil   time.Time
 }
@@ -298,13 +299,17 @@ func (s *sessionRecovery) grant(channel *webrtc.DataChannel) {
 	defer s.mu.Unlock()
 	s.controls = channel
 	if s.suspended.IsZero() && (s.display == nil || s.display.started.IsZero()) && s.input.enable() {
-		s.send(channel, "enabled")
+		s.announceInput()
 	}
 }
 
 func (s *sessionRecovery) inputMessage(message string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if id, requested := strings.CutPrefix(message, "focus/"); requested {
+		s.checkEditableFocus(id)
+		return
+	}
 	if !s.supported || !strings.HasPrefix(message, "sync/") {
 		s.stop()
 		return
@@ -314,8 +319,51 @@ func (s *sessionRecovery) inputMessage(message string) {
 	}
 	s.pendingSync = ""
 	if s.input.resumeAt(s.inputEpoch) && s.controls != nil {
-		s.send(s.controls, "enabled")
+		s.announceInput()
 	}
+}
+
+func (s *sessionRecovery) announceInput() {
+	if probe, _ := s.input.focusProbe(); probe != nil {
+		s.send(s.controls, "focus/1")
+	}
+	s.send(s.controls, "enabled")
+}
+
+// The input-channel handler holds the session lock. The provider query runs outside it.
+func (s *sessionRecovery) checkEditableFocus(id string) {
+	if len(id) != 8 || s.controls == nil || !s.connected || !s.suspended.IsZero() ||
+		time.Since(s.lastFocus) < time.Second {
+		return
+	}
+	if _, err := strconv.ParseUint(id, 16, 32); err != nil {
+		return
+	}
+	probe, epoch := s.input.focusProbe()
+	if probe == nil {
+		return
+	}
+	channel := s.controls
+	s.lastFocus = time.Now()
+	go func() {
+		query, cancel := context.WithTimeout(s.ctx, 950*time.Millisecond)
+		defer cancel()
+		delay := time.NewTimer(70 * time.Millisecond)
+		defer delay.Stop()
+		select {
+		case <-query.Done():
+			return
+		case <-delay.C:
+		}
+		if !probe(query) || query.Err() != nil {
+			return
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if current, cursor := s.input.focusProbe(); current != nil && cursor == epoch && s.controls == channel {
+			s.send(channel, "focus/"+id)
+		}
+	}()
 }
 
 func (s *sessionRecovery) inRecovery() bool {

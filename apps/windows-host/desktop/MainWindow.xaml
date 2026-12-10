@@ -297,7 +297,7 @@
                             </StackPanel>
                             <TextBlock x:Name="CapabilitiesLabel" Text="可在确认时授权" Style="{StaticResource FieldLabel}" Margin="0,17,0,1" />
                             <CheckBox x:Name="EnableAudio" Content="系统声音" />
-                            <CheckBox x:Name="EnableClipboard" Content="文本剪贴板" />
+                            <CheckBox x:Name="EnableClipboard" Content="允许文本剪贴板共享与同步" />
                             <CheckBox x:Name="EnableFiles" Content="文件传输" />
                             </StackPanel>
                             </Expander>
@@ -323,6 +323,7 @@
                             </Border>
                             <Button x:Name="CopyInvitation" Content="复制邀请" HorizontalAlignment="Left" Margin="0,12,0,0" Visibility="Collapsed" />
                             <StackPanel x:Name="ClipboardPanel" Margin="0,13,0,0" Visibility="Collapsed">
+                                <CheckBox x:Name="SyncClipboard" Content="同步本次会话中新复制的文本" Margin="0,0,0,6" />
                                 <WrapPanel>
                                     <Button x:Name="SendClipboard" Content="发送本机剪贴板" Margin="0,0,8,5" />
                                     <Button x:Name="CopyRemoteText" Content="复制收到的文字" IsEnabled="False" Margin="0,0,0,5" />

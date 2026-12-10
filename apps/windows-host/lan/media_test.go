@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"testing"
+	"time"
 
 	"github.com/pion/webrtc/v4/pkg/media"
 )
@@ -101,6 +102,46 @@ func TestResolutionFrameRequiresNegotiatedGeometry(t *testing.T) {
 		})
 		if test.valid != received || test.valid != errors.Is(err, io.EOF) {
 			t.Fatalf("offer = %v, width = %d: frame received = %t, err = %v", test.offered, test.size, received, err)
+		}
+	}
+}
+
+func TestLargeFormat60FrameRequiresMatchingCapabilities(t *testing.T) {
+	const uhd60 = videoUltraHD | videoUltraHD60
+	for _, test := range []struct {
+		flags, offered videoModes
+		width, height  uint32
+		allowed        bool
+	}{
+		{videoQuadHD, videoQuadHD, 2560, 1440, true},
+		{uhd60, uhd60, 3840, 2160, true},
+		{uhd60, videoUltraHD | videoFullHD, 3840, 2160, false},
+		{videoUltraHD, uhd60, 3840, 2160, false},
+		{videoUltraHD60, uhd60, 3840, 2160, false},
+		{videoQuadHD | videoHighRefresh, videoQuadHD | videoHighRefresh, 2560, 1440, false},
+		{videoQuadHD, videoQuadHD, 2562, 1440, false},
+	} {
+		var stream bytes.Buffer
+		stream.WriteString("RMA6")
+		words := []uint32{test.width, test.height, uint32(test.flags), 4, quality60, 0, qualityHigh}
+		if err := binary.Write(&stream, binary.LittleEndian, words); err != nil {
+			t.Fatal(err)
+		}
+		stream.Write([]byte{0, 0, 1, 0x65})
+		gotFrame := false
+		err := readVideoFrames(&stream, test.offered|videoIndependent, func(frame media.Sample, fps, rate int, modes videoModes) error {
+			if fps != quality60 || rate != qualityHigh || modes != test.flags|videoIndependent {
+				t.Fatalf("unexpected settings for 60 FPS: fps tier=%d rate tier=%d modes=%v", fps, rate, modes)
+			}
+			if frame.Duration != time.Second/60 {
+				t.Fatalf("60 FPS duration = %v", frame.Duration)
+			}
+			gotFrame = true
+			return nil
+		})
+		if test.allowed != gotFrame || test.allowed != errors.Is(err, io.EOF) {
+			t.Errorf("60 FPS flags=%v offered=%v dimensions=%dx%d: frame=%t err=%v",
+				test.flags, test.offered, test.width, test.height, gotFrame, err)
 		}
 	}
 }

@@ -2,6 +2,8 @@
 
 当前版本能通过经 Windows 逐次确认的局域网会话，在 Android 观看真实桌面，并在单独授权后输入键鼠。API 35 的 `RomateLanApi35` 模拟器已覆盖关键路径。
 
+- 0.1.9 已在本机覆盖升级并核对开始菜单入口，Android 内测包与校验文件位于 `out/release/0.1.9`。输入通道用 `focus/<请求号>` 告知 Android Windows 焦点可编辑，`Romate.exe --probe-editable-focus` 提供限时 UI Automation 查询。最终 APK 在模拟器验证原生键盘、文字输入与虚拟右键映射。自动剪贴板复用原授权通道。 [键鼠](TEST_PLAN.md#虚拟键鼠) · [剪贴板](TEST_PLAN.md#文本剪贴板)
+
 - 0.1.4 试用包预置公网信令。Windows 首次打开自动登记，按窗口关闭键收进托盘，从托盘显式退出。服务端的 `ROMATE_AUTO_REGISTER=1` 开启设备号连接。`scripts/Test-SavedDeviceEmulator.py --automatic --relay-udp-port 3478` 使用预置同一信令的 APK 核对密码、申请批准、ID 持久和自动选路。 [部署](DEPLOYMENT.md#账号和设备目录) · [验收](TEST_PLAN.md#已保存设备密码连接)
 - 1080p60 使用 `RMA4` 管道和接收端 Level 4.2 能力声明。复现用 `Test-NvencStream.py --full-hd60`、`TestNVENCFullHDWebRTC` 和 `Test-LanEmulator.py --full-hd60`，120 FPS 真机测量待完成。 [性能](PERFORMANCE.md#2026-12-10-高刷新率)
 - Windows 桌面自动画质用 `RMA5` 传递静止期间省掉的时间。`nvenc_probe.cpp` 按 DXGI 更新和当前画质决定是否编码，`video_track.go` 保持 RTP 时间戳连续。用 `Test-NvencStream.py --idle` 重放可控的静止、变化和手动档序列。 [画质验收](TEST_PLAN.md#会话内画质)

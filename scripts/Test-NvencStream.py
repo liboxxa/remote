@@ -58,6 +58,7 @@ def verify_full_resolution(encoder, high_refresh, independent=False):
     magic = b"RMA6" if independent else b"RMA3" if high_refresh else b"RMA4"
     environment = {**os.environ, "ROMATE_VIDEO_HFR": str(int(high_refresh)),
                    "ROMATE_VIDEO_FHD": str(int(not high_refresh)),
+                   "ROMATE_VIDEO_QHD": str(int(high_refresh and independent)),
                    "ROMATE_VIDEO_SETTINGS": str(int(independent))}
     with subprocess.Popen([str(encoder), "--stream-test-pattern"], env=environment,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
@@ -193,10 +194,10 @@ def verify_idle(encoder):
             child.terminate()
 
 
-def baseline_h264_size(access_unit):
+def baseline_h264_size(access_unit, level=51):
     sps = next((nal for nal in re.split(rb"\x00\x00(?:\x00)?\x01", access_unit) if nal and nal[0] & 31 == 7), b"")
-    if len(sps) < 4 or sps[1] != 66 or sps[3] != 51:
-        raise RuntimeError("The UHD keyframe did not include a Baseline Level 5.1 SPS")
+    if len(sps) < 4 or sps[1] != 66 or sps[3] != level:
+        raise RuntimeError(f"The keyframe did not include a Baseline Level {level / 10:.1f} SPS")
     bits = iter("".join(f"{byte:08b}" for byte in sps[4:].replace(b"\x00\x00\x03", b"\x00\x00")))
 
     def ue():
@@ -307,6 +308,52 @@ def verify_resolution_switch(encoder):
             child.terminate()
 
 
+def verify_large_60(encoder, uhd):
+    width, height = (3840, 2160) if uhd else (2560, 1440)
+    flag, level = (8 | 64, 52) if uhd else (32, 51)
+    environment = {**os.environ, "ROMATE_VIDEO_SETTINGS": "1", "ROMATE_VIDEO_RESOLUTION": "0",
+                   "ROMATE_VIDEO_QHD": str(int(not uhd)), "ROMATE_VIDEO_UHD": str(int(uhd)),
+                   "ROMATE_VIDEO_UHD60": str(int(uhd))}
+    with subprocess.Popen([str(encoder), "--stream-test-pattern"], env=environment,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+        watchdog = threading.Timer(20, child.terminate)
+        watchdog.start()
+        try:
+            if child.stdout.read(16) != struct.pack("<4sIII", b"RMA6", width, height, flag):
+                raise RuntimeError(f"NVENC did not select the negotiated {width}x{height} 60 FPS mode")
+
+            def frame():
+                length, fps, gap, rate = struct.unpack("<4I", child.stdout.read(16))
+                if not 0 < length <= 1024 * 1024 or gap or rate != 2:
+                    raise RuntimeError("The 60 FPS stream did not keep its independent bitrate tier")
+                return fps, child.stdout.read(length)
+
+            initial, data = frame()
+            if initial != 2 or baseline_h264_size(data, level) != (width, height):
+                raise RuntimeError("Initial H.264 dimensions or level did not match the negotiated profile")
+            child.stdin.write(b"JI")  # Request 60 FPS, then attempt an unsupported 120 FPS in the same profile.
+            child.stdin.flush()
+            for _ in range(12):
+                applied, data = frame()
+                if applied == 4:
+                    if baseline_h264_size(data, level) != (width, height):
+                        raise RuntimeError("The 60 FPS keyframe changed dimensions")
+                    break
+            else:
+                raise RuntimeError("The requested 60 FPS did not take effect")
+            started = time.monotonic()
+            for _ in range(180):
+                if frame()[0] != 4:
+                    raise RuntimeError("The selected 60 FPS did not remain active")
+            actual = 180 / (time.monotonic() - started)
+            if not 55 <= actual <= 63:
+                raise RuntimeError(f"The {width}x{height} stream encoded at {actual:.1f} FPS instead of 60 FPS")
+            print(f"NVENC encoded {width}x{height} H.264 Level {level / 10:.1f} at {actual:.1f} FPS.")
+        finally:
+            watchdog.cancel()
+            child.terminate()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Verify requested H.264 keyframes on Windows NVENC hardware")
     parser.add_argument("--encoder", type=Path, default=Path("out/windows/Release/romate-nvenc-probe.exe"))
@@ -316,6 +363,8 @@ if __name__ == "__main__":
     parser.add_argument("--independent", action="store_true", help="verify 120 FPS with an independent fixed bitrate")
     parser.add_argument("--uhd", action="store_true", help="verify the actual 4K 30 FPS H.264 picture dimensions")
     parser.add_argument("--resolution", action="store_true", help="verify live H.264 resolution changes and keyframes")
+    parser.add_argument("--qhd60", action="store_true", help="verify native 1440p encoding at 60 FPS")
+    parser.add_argument("--uhd60", action="store_true", help="verify native 4K encoding at 60 FPS")
     args = parser.parse_args()
     encoder = args.encoder.resolve(strict=True)
     verify(encoder)
@@ -331,3 +380,7 @@ if __name__ == "__main__":
         verify_uhd(encoder)
     if args.resolution:
         verify_resolution_switch(encoder)
+    if args.qhd60:
+        verify_large_60(encoder, uhd=False)
+    if args.uhd60:
+        verify_large_60(encoder, uhd=True)

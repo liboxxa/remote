@@ -4,6 +4,7 @@ const keyboardButton = document.querySelector('#keyboard');
 const rightButton = document.querySelector('#right-click');
 const textEntry = document.querySelector('#remote-text');
 const touchpadCursor = document.querySelector('#touchpad-cursor');
+const virtualMouse = document.querySelector('#virtual-mouse');
 const characters = new TextEncoder();
 
 const virtualKeys = new Map(Object.entries({
@@ -18,7 +19,7 @@ for (const letter of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') virtualKeys.set('Key' + lette
 for (let i = 0; i < 10; i++) virtualKeys.set('Digit' + i, 48 + i);
 for (let i = 1; i <= 12; i++) virtualKeys.set('F' + i, 111 + i);
 
-function openDesktopInput(peer, granted, paused, failed) {
+function openDesktopInput(peer, granted, paused, failed, keyboardRequested, localEnabled = true) {
     const reliable = peer.createDataChannel('romate-input/1');
     const motion = peer.createDataChannel('romate-motion/1', { ordered: false, maxRetransmits: 0 });
     const events = new AbortController();
@@ -35,6 +36,12 @@ function openDesktopInput(peer, granted, paused, failed) {
     let right = false;
     let composing = false;
     let mouseMode = false;
+    let virtualEnabled = true;
+    let swapButtons = false;
+    let focusSupport = false;
+    let lastTap;
+    let focusRequest;
+    let focusSerial = 0;
     let cursor = [32768, 32768];
 
     function send(packet) {
@@ -96,6 +103,7 @@ function openDesktopInput(peer, granted, paused, failed) {
         drag = undefined;
         pressed.clear();
         touchpadCursor.hidden = true;
+        lastTap = focusRequest = undefined;
     }
 
     function release() {
@@ -113,6 +121,7 @@ function openDesktopInput(peer, granted, paused, failed) {
         active = false;
         events.abort();
         tools.hidden = true;
+        virtualMouse.hidden = true;
         textEntry.value = '';
         textEntry.hidden = true;
         rightButton.setAttribute('aria-pressed', 'false');
@@ -125,6 +134,7 @@ function openDesktopInput(peer, granted, paused, failed) {
         right = false;
         composing = false;
         tools.hidden = true;
+        virtualMouse.hidden = true;
         textEntry.value = '';
         textEntry.hidden = true;
         rightButton.setAttribute('aria-pressed', 'false');
@@ -133,15 +143,21 @@ function openDesktopInput(peer, granted, paused, failed) {
 
     function activate() {
         if (!active && serverReady && transportReady && displayReady && !events.signal.aborted) {
-            active = true;
-            tools.hidden = false;
+            active = localEnabled;
+            tools.hidden = !active;
+            updateVirtualMouse();
             granted();
         }
     }
 
     reliable.addEventListener('message', event => {
         if (events.signal.aborted || typeof event.data !== 'string') return;
-        if (event.data === 'enabled') {
+        if (event.data === 'focus/1') {
+            focusSupport = true;
+        } else if (focusRequest && active && event.data === 'focus/' + focusRequest.id) {
+            if (performance.now() - focusRequest.at < 1500) keyboardRequested();
+            focusRequest = undefined;
+        } else if (event.data === 'enabled') {
             serverReady = true;
             activate();
         } else if (event.data === 'paused') {
@@ -167,11 +183,54 @@ function openDesktopInput(peer, granted, paused, failed) {
 
     const on = (target, event, handler) => target.addEventListener(
         event, handler, { signal: events.signal, passive: false });
+    const mappedButton = button => swapButtons && button !== 1 ? 2 - button : button;
+    function updateVirtualMouse() {
+        virtualMouse.hidden = !active || !virtualEnabled || !textEntry.hidden;
+    }
+
+    function setKeyboard(visible) {
+        textEntry.hidden = !visible;
+        (visible ? textEntry : desktop).focus({ preventScroll: true });
+        updateVirtualMouse();
+    }
+
+    function touchClick(event, position, button) {
+        if (event.pointerType !== 'touch' || button !== 0 || !focusSupport) return;
+        const now = performance.now();
+        if (lastTap && now - lastTap.at < 350 &&
+            Math.hypot(position[0] - lastTap.point[0], position[1] - lastTap.point[1]) < 1300) {
+            lastTap = undefined;
+            const id = (++focusSerial >>> 0).toString(16).padStart(8, '0');
+            if (send('focus/' + id)) focusRequest = { id, at: now };
+        } else lastTap = { at: now, point: position };
+    }
+
+    on(virtualMouse, 'click', event => {
+        const button = event.target.closest('button');
+        if (!active || !button) return;
+        focusRequest = lastTap = undefined;
+        if (button.dataset.mouse !== undefined) {
+            const mapped = mappedButton(Number(button.dataset.mouse));
+            pointerAction(2, cursor, mapped, true);
+            pointerAction(2, cursor, mapped, false);
+        } else if (button.dataset.wheel !== undefined) {
+            pointerAction(3, cursor, Number(button.dataset.wheel));
+        } else if (button.dataset.key !== undefined) {
+            const code = Number(button.dataset.key);
+            send(new Uint8Array([1, code, 1]));
+            send(new Uint8Array([1, code, 0]));
+        } else {
+            keyboardRequested();
+            return;
+        }
+        desktop.focus({ preventScroll: true });
+    });
     on(desktop, 'contextmenu', event => {
         if (active) event.preventDefault();
     });
     on(desktop, 'pointerdown', event => {
         if (!active || drag || ![0, 1, 2].includes(event.button)) return;
+        focusRequest = undefined;
         if (mouseMode && event.pointerType === 'touch') {
             event.preventDefault();
             desktop.focus({ preventScroll: true });
@@ -185,11 +244,11 @@ function openDesktopInput(peer, granted, paused, failed) {
         event.preventDefault();
         cursor = position;
         desktop.focus({ preventScroll: true });
-        const button = right ? 2 : event.button;
+        const button = right ? 2 : mappedButton(event.button);
         right = false;
         rightButton.setAttribute('aria-pressed', 'false');
         desktop.setPointerCapture(event.pointerId);
-        drag = { id: event.pointerId, button, position };
+        drag = { id: event.pointerId, button, position, startX: event.clientX, startY: event.clientY, moved: false };
         pointerAction(2, position, button, true);
     });
     function sendMotion(position) {
@@ -233,7 +292,10 @@ function openDesktopInput(peer, granted, paused, failed) {
         if (!position) return;
         touchpadCursor.hidden = true;
         cursor = position;
-        if (drag) drag.position = position;
+        if (drag) {
+            drag.position = position;
+            drag.moved ||= Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) >= 8;
+        }
         sendMotion(position);
     });
     on(desktop, 'pointerup', event => {
@@ -242,15 +304,18 @@ function openDesktopInput(peer, granted, paused, failed) {
         drag = undefined;
         if (previous.touchpad) {
             if (!previous.moved) {
-                const button = right ? 2 : 0;
+                const button = right ? 2 : mappedButton(0);
                 right = false;
                 rightButton.setAttribute('aria-pressed', 'false');
                 pointerAction(2, cursor, button, true);
                 pointerAction(2, cursor, button, false);
+                touchClick(event, cursor, button);
             }
             return;
         }
-        pointerAction(2, coordinates(event, true) ?? previous.position, previous.button, false);
+        const position = coordinates(event, true) ?? previous.position;
+        pointerAction(2, position, previous.button, false);
+        if (!previous.moved) touchClick(event, position, previous.button);
     });
     on(desktop, 'pointercancel', event => {
         if (drag?.id === event.pointerId) release();
@@ -273,9 +338,7 @@ function openDesktopInput(peer, granted, paused, failed) {
         desktop.focus({ preventScroll: true });
     });
     on(keyboardButton, 'click', () => {
-        textEntry.hidden = !textEntry.hidden;
-        if (textEntry.hidden) desktop.focus({ preventScroll: true });
-        else textEntry.focus({ preventScroll: true });
+        setKeyboard(textEntry.hidden);
     });
     on(document, 'keydown', event => {
         if (!active || ![desktop, textEntry].includes(event.target)) return;
@@ -337,6 +400,14 @@ function openDesktopInput(peer, granted, paused, failed) {
                 keyboardButton.click();
                 return !textEntry.hidden;
             }
+            if (tool === 'keyboard-open') {
+                setKeyboard(true);
+                return true;
+            }
+            if (tool === 'virtual-mouse') {
+                virtualEnabled = !virtualEnabled;
+                updateVirtualMouse();
+            }
             if (tool === 'right') {
                 right = true;
                 rightButton.setAttribute('aria-pressed', 'true');
@@ -350,6 +421,27 @@ function openDesktopInput(peer, granted, paused, failed) {
             right = false;
             rightButton.setAttribute('aria-pressed', 'false');
             mouseMode = enabled;
+            updateVirtualMouse();
+        },
+        useLocalControl(enabled) {
+            if (localEnabled === enabled) return;
+            localEnabled = enabled;
+            if (enabled) activate();
+            else {
+                release();
+                active = false;
+                tools.hidden = true;
+                setKeyboard(false);
+            }
+        },
+        mapButtons(swapped) {
+            if (swapButtons === swapped) return;
+            release();
+            swapButtons = swapped;
+            const primary = document.querySelector('#virtual-primary');
+            primary.textContent = swapped ? '右键' : '左键';
+            primary.setAttribute('aria-label', '主鼠标键：' + primary.textContent);
+            document.querySelector('#virtual-secondary').textContent = swapped ? '左键' : '右键';
         },
         display(ready) {
             displayReady = ready;

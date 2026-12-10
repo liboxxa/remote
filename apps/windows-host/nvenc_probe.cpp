@@ -99,7 +99,11 @@ constexpr unsigned fullHDQuality = 4;
 constexpr unsigned fullHDMode = 1;
 constexpr unsigned highRefreshMode = 2;
 constexpr unsigned ultraHDMode = 8;
+constexpr unsigned quadHDMode = 32;
+constexpr unsigned ultraHD60Mode = 64;
+constexpr unsigned supports60Mode = fullHDMode | quadHDMode | ultraHD60Mode;
 constexpr FrameSize fullHDSize{1920, 1080};
+constexpr FrameSize quadHDSize{2560, 1440};
 constexpr FrameSize ultraHDSize{3840, 2160};
 using Clock = std::chrono::steady_clock;
 
@@ -126,7 +130,7 @@ void readCommands(HANDLE input, unsigned modes, bool independent, bool resize, S
     DWORD received = 0;
     const auto supported = [modes](unsigned index) {
         return index <= defaultQuality || (index == highRefreshQuality && (modes & highRefreshMode)) ||
-            (index == fullHDQuality && (modes & fullHDMode));
+            (index == fullHDQuality && (modes & supports60Mode));
     };
     if (ReadFile(input, buffer.data(), std::min(available, static_cast<DWORD>(buffer.size())), &received, nullptr)) {
         for (DWORD index = 0; index < received; ++index) {
@@ -383,9 +387,11 @@ void applyRate(NV_ENC_CONFIG& config, Quality quality) {
 }
 
 Quality streamQuality(unsigned modes, unsigned rate, unsigned fps) {
-    constexpr std::array ultraHDBitrate{4'000'000u, 9'000'000u, 18'000'000u};
-    const auto bitrate = (modes & ultraHDMode) && rate <= defaultQuality ? ultraHDBitrate[rate] : qualities[rate].bitrate;
-    return {bitrate, qualities[fps].fps};
+    constexpr std::array ultraHDBitrate{4'000'000u, 9'000'000u, 18'000'000u, 0u, 32'000'000u};
+    constexpr std::array quadHDBitrate{3'000'000u, 6'000'000u, 12'000'000u, 0u, 18'000'000u};
+    if (modes & ultraHDMode) return {ultraHDBitrate[rate], qualities[fps].fps};
+    if (modes & quadHDMode) return {quadHDBitrate[rate], qualities[fps].fps};
+    return {qualities[rate].bitrate, qualities[fps].fps};
 }
 
 bool reconfigure(NvSession& session, Quality quality, FrameSize size) {
@@ -474,11 +480,12 @@ void initializeEncoder(NvSession& session, FrameSize size, bool streaming, unsig
     if (streaming) {
         auto& config = preset.presetCfg;
         config.profileGUID = NV_ENC_H264_PROFILE_BASELINE_GUID;
-        config.gopLength = modes & highRefreshMode ? 240 : modes & fullHDMode ? 120 : 60;
+        config.gopLength = modes & highRefreshMode ? 240 : modes & supports60Mode ? 120 : 60;
         config.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;
         applyRate(config, streamQuality(modes, defaultQuality, defaultQuality));
         auto& h264 = config.encodeCodecConfig.h264Config;
-        h264.level = modes & (highRefreshMode | ultraHDMode) ? NV_ENC_LEVEL_H264_51 :
+        h264.level = modes & ultraHD60Mode ? NV_ENC_LEVEL_H264_52 :
+            modes & (highRefreshMode | quadHDMode | ultraHDMode) ? NV_ENC_LEVEL_H264_51 :
             modes & fullHDMode ? NV_ENC_LEVEL_H264_42 : NV_ENC_LEVEL_H264_31;
         h264.idrPeriod = config.gopLength;
         h264.repeatSPSPPS = 1;
@@ -605,12 +612,14 @@ void runProbe(Mode mode, std::string_view displayName) {
     const bool idlePacing = (desktop || idlePattern) && requestedMode(L"ROMATE_VIDEO_IDLE");
     const bool independent = requestedMode(L"ROMATE_VIDEO_SETTINGS");
     const bool ultraHDRequested = independent && requestedMode(L"ROMATE_VIDEO_UHD");
+    const bool ultraHD60Requested = ultraHDRequested && requestedMode(L"ROMATE_VIDEO_UHD60");
+    const bool quadHDRequested = independent && requestedMode(L"ROMATE_VIDEO_QHD");
     const bool resizeRequested = independent && streaming && requestedMode(L"ROMATE_VIDEO_RESOLUTION");
     ComPtr<ID3D11Texture2D> desktopCopy;
     std::array<EncodeSurface, 3> surfaces;
     NvSession session;
     openSession(session, library.get(), device.Get());
-    FrameSize desktopSize = ultraHDRequested ? ultraHDSize :
+    FrameSize desktopSize = ultraHDRequested ? ultraHDSize : quadHDRequested ? quadHDSize :
         highRefreshRequested || fullHDRequested ? fullHDSize :
         resizeRequested ? FrameSize{1280, 720} : FrameSize{320, 180};
     auto captureSize = desktopSize;
@@ -627,20 +636,31 @@ void runProbe(Mode mode, std::string_view displayName) {
     }
 
     unsigned modes = 0;
+    const bool supports60Hz = !desktop || desktopRefresh >= 59;
+    const bool supports120 = highRefreshRequested && (!desktop || desktopRefresh >= 119) &&
+        supportsFormat(session, fullHDSize, qualities[highRefreshQuality].fps, NV_ENC_LEVEL_H264_51);
     if (ultraHDRequested && desktopSize.width >= ultraHDSize.width && desktopSize.height >= ultraHDSize.height &&
         supportsFormat(session, ultraHDSize, 30, NV_ENC_LEVEL_H264_51)) {
         modes = ultraHDMode;
+        // GeForce 4070 Laptop 实测可持续编码 4K60，但宏块吞吐量查询仍返回 Level 5.1 的上限。
+        // 4K60 检查自身 Level，并沿用上面的最大尺寸和动态码率检查。
+        if (ultraHD60Requested && supports60Hz && encoderCap(session, NV_ENC_CAPS_LEVEL_MAX) >= NV_ENC_LEVEL_H264_52) {
+            modes |= ultraHD60Mode;
+        }
+    } else if (!supports120 && quadHDRequested && supports60Hz && desktopSize.width >= quadHDSize.width &&
+        desktopSize.height >= quadHDSize.height && supportsFormat(session, quadHDSize, 60, NV_ENC_LEVEL_H264_51)) {
+        modes = quadHDMode;
     } else {
-        if (highRefreshRequested && (!desktop || desktopRefresh >= 119) &&
-            supportsFormat(session, fullHDSize, qualities[highRefreshQuality].fps, NV_ENC_LEVEL_H264_51)) {
+        if (supports120) {
             modes |= highRefreshMode;
         }
-        if (fullHDRequested && (!desktop || desktopRefresh >= 59) &&
+        if (fullHDRequested && supports60Hz &&
             supportsFormat(session, fullHDSize, qualities[fullHDQuality].fps, NV_ENC_LEVEL_H264_42)) {
             modes |= fullHDMode;
         }
     }
-    const FrameSize limit = modes & ultraHDMode ? ultraHDSize : modes ? fullHDSize : FrameSize{1280, 720};
+    const FrameSize limit = modes & ultraHDMode ? ultraHDSize : modes & quadHDMode ? quadHDSize :
+        modes ? fullHDSize : FrameSize{1280, 720};
     const FrameSize size = streaming ? fitStream(desktopSize, limit) : desktopSize;
     const auto smallest = scaledStream(size, 0);
     const bool resize = resizeRequested && encoderCap(session, NV_ENC_CAPS_SUPPORT_DYN_RES_CHANGE) != 0 &&

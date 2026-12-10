@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Windows;
@@ -10,6 +11,8 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using Automation = System.Windows.Automation;
+using Forms = System.Windows.Forms;
 
 namespace Romate.Desktop
 {
@@ -18,7 +21,8 @@ namespace Romate.Desktop
         [STAThread]
         private static int Main(string[] arguments)
         {
-            if (arguments.Length != 1 && arguments.Length != 3) return 2;
+            bool liveClipboard = arguments.Length == 2 && arguments[1] == "--clipboard-sync";
+            if (arguments.Length != 1 && arguments.Length != 3 && !liveClipboard) return 2;
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             if (arguments.Length == 3)
             {
@@ -87,6 +91,11 @@ namespace Romate.Desktop
                 if (remoteText.Text != "收到的测试文字" || !copy.IsEnabled)
                     throw new InvalidOperationException("The clipboard panel did not show received text for explicit copying.");
                 Capture(target, Path.Combine(arguments[0], "clipboard.png"));
+                if (liveClipboard)
+                {
+                    TestClipboardSync(window, controller);
+                    TestEditableControl();
+                }
                 controller.Receive(new Dictionary<string, object> { { "type", "recovering" } });
                 if (clipboardPanel.Visibility != Visibility.Collapsed || remoteText.Text.Length != 0 || copy.IsEnabled)
                     throw new InvalidOperationException("The clipboard panel retained text during network recovery.");
@@ -151,6 +160,100 @@ namespace Romate.Desktop
                 return 0;
             }
             finally { window.Close(); app.Shutdown(); }
+        }
+
+        private static void TestEditableControl()
+        {
+            using (var editable = new Forms.TextBox { Multiline = true })
+            using (var readOnly = new Forms.TextBox { Multiline = true, ReadOnly = true })
+            using (var button = new Forms.Button())
+            {
+                if (!DesktopHost.IsEditableControl(Automation.AutomationElement.FromHandle(editable.Handle)) ||
+                    DesktopHost.IsEditableControl(Automation.AutomationElement.FromHandle(readOnly.Handle)) ||
+                    DesktopHost.IsEditableControl(Automation.AutomationElement.FromHandle(button.Handle)))
+                    throw new InvalidOperationException("UI Automation did not classify editable, read-only and non-text controls correctly.");
+            }
+            Console.WriteLine("Windows UI Automation classified editable, read-only and button controls correctly.");
+        }
+
+        private static void TestClipboardSync(Window window, DesktopHost controller)
+        {
+            var prior = RetryClipboard(() => Clipboard.GetDataObject());
+            var local = "Romate-test-out-" + Guid.NewGuid().ToString("N");
+            var remote = "Romate-test-in-" + Guid.NewGuid().ToString("N");
+            var option = (CheckBox)window.FindName("SyncClipboard");
+            var commands = typeof(DesktopHost).GetField("commands", BindingFlags.Instance | BindingFlags.NonPublic);
+            using (var log = new MemoryStream())
+            using (var feed = new StreamWriter(log, new UTF8Encoding(false)) { AutoFlush = true })
+            {
+                commands.SetValue(controller, feed);
+                try
+                {
+                    option.IsChecked = true;
+                    controller.Receive(new Dictionary<string, object> { { "type", "clipboard-sync" },
+                        { "code", "0123456789abcdef" }, { "clipboard", true } });
+                    SetTestClipboardText(local);
+                    RunDispatcherFor(700);
+                    string wanted = "clipboard-send 0123456789abcdef " + Convert.ToBase64String(Encoding.UTF8.GetBytes(local));
+                    if (Encoding.UTF8.GetString(log.ToArray()).Trim() != wanted)
+                        throw new InvalidOperationException("Copying Windows text did not issue the approved clipboard command.");
+                    controller.Receive(new Dictionary<string, object> { { "type", "clipboard-text" }, { "text", remote } });
+                    RunDispatcherFor(700);
+                    if (ReadClipboardText() != remote) throw new InvalidOperationException("Incoming text was not copied to Windows.");
+                    if (Encoding.UTF8.GetString(log.ToArray()).Trim() != wanted)
+                        throw new InvalidOperationException("The incoming clipboard text echoed back to the controller.");
+                    controller.Receive(new Dictionary<string, object> { { "type", "clipboard-sync" },
+                        { "code", "0123456789abcdef" }, { "clipboard", false } });
+                    SetTestClipboardText(local);
+                    RunDispatcherFor(700);
+                    if (Encoding.UTF8.GetString(log.ToArray()).Trim() != wanted)
+                        throw new InvalidOperationException("Clipboard monitoring stayed active after the peer disabled synchronization.");
+                    Console.WriteLine("Windows clipboard automatically sent and received synthetic text without echo.");
+                }
+                finally
+                {
+                    option.IsChecked = false;
+                    commands.SetValue(controller, null);
+                    string last = ReadClipboardText();
+                    if (last == local || last == remote)
+                    {
+                        RetryClipboard(() => {
+                            if (prior == null) Clipboard.Clear();
+                            else Clipboard.SetDataObject(prior, true);
+                            return true;
+                        });
+                    }
+                }
+            }
+        }
+
+        private static string ReadClipboardText()
+        {
+            return RetryClipboard(() => Clipboard.GetText());
+        }
+
+        private static void SetTestClipboardText(string value)
+        {
+            RetryClipboard(() => { Clipboard.SetDataObject(new DataObject(DataFormats.UnicodeText, value), false); return true; });
+        }
+
+        private static T RetryClipboard<T>(Func<T> operation)
+        {
+            for (int attempt = 0; attempt < 8; attempt++)
+            {
+                try { return operation(); }
+                catch (System.Runtime.InteropServices.ExternalException) { RunDispatcherFor(100); }
+            }
+            throw new InvalidOperationException("The Windows clipboard remained occupied during the isolated test.");
+        }
+
+        private static void RunDispatcherFor(int milliseconds)
+        {
+            var frame = new DispatcherFrame();
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(milliseconds) };
+            timer.Tick += delegate { timer.Stop(); frame.Continue = false; };
+            timer.Start();
+            Dispatcher.PushFrame(frame);
         }
 
         private static void TestTrialSetup(string outputDirectory)

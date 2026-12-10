@@ -91,19 +91,47 @@ func TestUltraHDCapabilityKeepsDisplayRefreshIndependent(t *testing.T) {
 	}
 }
 
+func TestLarge60RequiresResolutionSpecificNegotiation(t *testing.T) {
+	const offer = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n" +
+		"a=x-romate-video-settings:1\r\na=x-romate-qhd:1\r\na=x-romate-uhd:1\r\na=x-romate-uhd60:1\r\n" +
+		"m=video 9 UDP/TLS/RTP/SAVPF 102\r\na=recvonly\r\na=rtpmap:102 H264/90000\r\n" +
+		"a=fmtp:102 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f;max-recv-level=e034\r\n"
+	const adaptiveModes = videoIndependent | videoQuadHD | videoUltraHD
+	if got := receiverVideoModes(offer); got != adaptiveModes|videoUltraHD60 {
+		t.Fatalf("explicit 4K60 and QHD60 were not negotiated independently of 120 Hz: %v", got)
+	}
+	if got := receiverVideoModes(strings.Replace(offer, "e034", "e033", 1)); got != adaptiveModes {
+		t.Fatalf("Level 5.1 should negotiate only 4K30 and QHD60: %v", got)
+	}
+	if got := receiverVideoModes(strings.Replace(offer, "a=x-romate-uhd60:1\r\n", "", 1)); got != adaptiveModes {
+		t.Fatalf("a 5.2 level alone permitted 4K60: %v", got)
+	}
+	if got := receiverVideoModes(strings.Replace(offer, "a=x-romate-uhd:1\r\n", "", 1)); got != videoIndependent|videoQuadHD {
+		t.Fatalf("a 4K60 extension without explicit 4K support was accepted: %v", got)
+	}
+}
+
 func TestNVENCHighRefreshWebRTC(t *testing.T) {
-	testNVENCWebRTC(t, quality120, "e033", "3", false)
+	testNVENCWebRTC(t, quality120, "e033", "3", "")
 }
 
 func TestNVENCFullHDWebRTC(t *testing.T) {
-	testNVENCWebRTC(t, quality60, "e02a", "4", false)
+	testNVENCWebRTC(t, quality60, "e02a", "4", "")
 }
 
 func TestNVENCUltraHDWebRTC(t *testing.T) {
-	testNVENCWebRTC(t, qualityHigh, "e033", "", true)
+	testNVENCWebRTC(t, qualityHigh, "e033", "", "a=x-romate-uhd:1\r\n")
 }
 
-func testNVENCWebRTC(t *testing.T, tier int, level, ceiling string, ultraHD bool) {
+func TestNVENCQuadHD60WebRTC(t *testing.T) {
+	testNVENCWebRTC(t, quality60, "e033", "4", "a=x-romate-qhd:1\r\n")
+}
+
+func TestNVENCUltraHD60WebRTC(t *testing.T) {
+	testNVENCWebRTC(t, quality60, "e034", "4", "a=x-romate-uhd:1\r\na=x-romate-uhd60:1\r\n")
+}
+
+func testNVENCWebRTC(t *testing.T, tier int, level, ceiling, highResolution string) {
 	t.Helper()
 	executable := os.Getenv("ROMATE_TEST_NVENC")
 	if executable == "" {
@@ -142,7 +170,11 @@ func testNVENCWebRTC(t *testing.T, tier int, level, ceiling string, ultraHD bool
 		arrival   time.Time
 	}
 	frames := make(chan frame, 256)
-	level51 := make(chan struct{}, 1)
+	levelSeen := make(chan struct{}, 1)
+	spsLevel, err := strconv.ParseUint(level[2:], 16, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
 	receiver.OnTrack(func(track *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
 		var h264 codecs.H264Packet
 		for {
@@ -150,12 +182,12 @@ func testNVENCWebRTC(t *testing.T, tier int, level, ceiling string, ultraHD bool
 			if err != nil {
 				return
 			}
-			if ultraHD {
+			if highResolution != "" {
 				data, _ := h264.Unmarshal(packet.Payload)
 				sps := bytes.Index(data, []byte{0, 0, 0, 1, 0x67, 0x42})
-				if sps >= 0 && len(data) > sps+7 && data[sps+7] == 51 {
+				if sps >= 0 && len(data) > sps+7 && data[sps+7] == byte(spsLevel) {
 					select {
-					case level51 <- struct{}{}:
+					case levelSeen <- struct{}{}:
 					default:
 					}
 				}
@@ -183,14 +215,14 @@ func testNVENCWebRTC(t *testing.T, tier int, level, ceiling string, ultraHD bool
 	}
 	local := strings.Replace(receiver.LocalDescription().SDP, "profile-level-id=42e01f",
 		"profile-level-id=42e01f;max-recv-level="+level, 1)
-	if tier == quality60 {
+	if tier == quality60 && highResolution == "" {
 		local = strings.Replace(local, "m=video", "a=x-romate-quality:4\r\nm=video", 1)
 	}
-	if ultraHD {
-		local = strings.Replace(local, "m=video", "a=x-romate-uhd:1\r\na=x-romate-video-settings:1\r\nm=video", 1)
+	if highResolution != "" {
+		local = strings.Replace(local, "m=video", highResolution+"a=x-romate-video-settings:1\r\nm=video", 1)
 	}
 	option := "--stream-test-pattern"
-	if !ultraHD && os.Getenv("ROMATE_TEST_NVENC_DESKTOP") == "1" {
+	if highResolution == "" && os.Getenv("ROMATE_TEST_NVENC_DESKTOP") == "1" {
 		option = "--stream"
 	}
 	sources := sessionSources{encoder: processEncoder(executable, os.Stderr, option)}
@@ -218,12 +250,18 @@ func testNVENCWebRTC(t *testing.T, tier int, level, ceiling string, ultraHD bool
 			}
 		}
 	}
-	if ultraHD {
-		waitStatus("quality/settings/a/a/2/2/")
+	if highResolution != "" {
+		waitStatus("quality/settings/a/a/2/2/" + ceiling)
 		select {
-		case <-level51:
+		case <-levelSeen:
 		case <-ctx.Done():
-			t.Fatal("the negotiated UHD stream contained no Level 5.1 SPS")
+			t.Fatalf("the negotiated stream contained no SPS with level_idc %d", spsLevel)
+		}
+		if tier == quality60 {
+			if err := control.SendText("quality/settings/2/4"); err != nil {
+				t.Fatal(err)
+			}
+			waitStatus("quality/settings/2/4/2/4/" + ceiling)
 		}
 	} else {
 		waitStatus("quality/a/2/" + ceiling)
@@ -259,7 +297,7 @@ func testNVENCWebRTC(t *testing.T, tier int, level, ceiling string, ultraHD bool
 	if rtpRate < want-0.1 || rtpRate > want+0.1 || arrivalRate < want*0.92 || arrivalRate > want*1.04 {
 		t.Fatalf("the negotiated stream did not sustain %.0f FPS over WebRTC", want)
 	}
-	if ultraHD {
+	if highResolution != "" {
 		return
 	}
 	if err := control.SendText("quality/set/2"); err != nil {

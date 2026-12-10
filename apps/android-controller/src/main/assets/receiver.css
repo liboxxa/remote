@@ -44,6 +44,29 @@ video {
     background: #e8effb;
     color: #2357be;
 }
+#virtual-mouse:not([hidden]) {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 6px;
+    position: fixed;
+    bottom: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: max-content;
+    max-width: calc(100% - 24px);
+    touch-action: none;
+}
+#virtual-mouse button {
+    min-width: 44px;
+    min-height: 42px;
+    padding: 3px 7px;
+    border: 1px solid #ccd2da;
+    border-radius: 8px;
+    background: #f7f9fce8;
+    color: #182233;
+    font: inherit;
+}
 #remote-text {
     resize: none;
     margin: 0 8px 6px;

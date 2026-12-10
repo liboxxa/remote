@@ -28,12 +28,18 @@ def open_session_drawer(find_node, tap):
         tap(entry)
 
 
-def verify_clipboard(adb, find_node, tap, host_event, host_command, previous_epoch=None):
+def verify_clipboard(adb, find_node, tap, host_event, host_command, previous_epoch=None, sync=False):
     epoch = host_event("clipboard-ready")["code"]
     if not re.fullmatch(r"[a-f0-9]{16}", epoch) or epoch == previous_epoch:
         raise RuntimeError("The clipboard channel reused or omitted its session epoch")
     tap(find_node(lambda node: node.get("text") == "剪贴板"))
     find_node(lambda node: node.get("text") == "复制收到的文字" and node.get("enabled") == "false")
+    if sync:
+        option = find_node(lambda node: node.get("text") == "同步本次会话中新复制的文本")
+        if option.get("checked") != "true":
+            tap(option)
+        host_event("clipboard-sync")
+        host_command(f"clipboard-sync {epoch}/1")
     outgoing = find_node(lambda node: node.get("class") == "android.widget.EditText")
     from_android = "Romate-Android-synthetic"
     tap(outgoing)
@@ -48,6 +54,34 @@ def verify_clipboard(adb, find_node, tap, host_event, host_command, previous_epo
     host_event("clipboard-sent")
     find_node(lambda node: node.get("text") == from_windows)
     find_node(lambda node: node.get("text") == "复制收到的文字" and node.get("enabled") == "true")
+    if sync:
+        automatic = "Romate-new-clipboard-" + uuid.uuid4().hex[:8]
+        tap(find_node(lambda node: node.get("class") == "android.widget.EditText"))
+        adb("shell", "input", "text", automatic)
+        adb("shell", "input", "keycombination", "KEYCODE_CTRL_LEFT", "KEYCODE_A")
+        adb("shell", "input", "keyevent", "KEYCODE_COPY")
+        if host_event("clipboard-text")["text"] != automatic:
+            raise RuntimeError("Android did not transmit its newly copied plain text")
+        adb("shell", "input", "keyevent", "KEYCODE_BACK")
+        synced_text = "Romate-Windows-auto-" + uuid.uuid4().hex[:8]
+        encoded = base64.b64encode(synced_text.encode("utf-8")).decode("ascii")
+        host_command(f"clipboard-send {epoch} {encoded}")
+        host_event("clipboard-sent")
+        find_node(lambda node: node.get("text") == synced_text)
+        tap(find_node(lambda node: node.get("text") == "读取本机剪贴板"))
+        find_node(lambda node: node.get("class") == "android.widget.EditText" and node.get("text") == synced_text)
+        tap(find_node(lambda node: node.get("text") == "同步本次会话中新复制的文本" and node.get("checked") == "true"))
+        if host_event("clipboard-sync").get("clipboard", False):
+            raise RuntimeError("The controller did not send the explicit clipboard off preference")
+        preview_only = "Romate-Windows-preview-" + uuid.uuid4().hex[:8]
+        encoded = base64.b64encode(preview_only.encode("utf-8")).decode("ascii")
+        host_command(f"clipboard-send {epoch} {encoded}")
+        host_event("clipboard-sent")
+        find_node(lambda node: node.get("text") == preview_only)
+        tap(find_node(lambda node: node.get("text") == "读取本机剪贴板"))
+        find_node(lambda node: node.get("class") == "android.widget.EditText" and node.get("text") == synced_text)
+        tap(find_node(lambda node: node.get("text") == "同步本次会话中新复制的文本" and node.get("checked") == "false"))
+        print("Android automatically sent a new clipboard copy and received peer text into its local clipboard.", flush=True)
     tap(find_node(lambda node: node.get("text") == "关闭"))
     print("Both endpoints exchanged synthetic text with the approved clipboard channel.", flush=True)
     return epoch
@@ -177,7 +211,7 @@ def verify_audio(adb, find_node, tap, host, executable, resumed=False, legacy=Fa
                     player.terminate()
 
 
-def verify_control(adb, find_node, tap, host, dimensions):
+def verify_control(adb, find_node, tap, host, dimensions, virtual_input=False):
     # 只把可复验的测试文字和鼠标动作发送到受控的本地测试窗口。
     from ctypes import Structure, byref, c_long, c_void_p, windll
 
@@ -198,6 +232,14 @@ def verify_control(adb, find_node, tap, host, dimensions):
     def keyboard_node():
         open_session_drawer(find_node, tap)
         return find_node(lambda item: item.get("text") == "键盘" or item.get("content-desc") == "键盘")
+
+    def session_button(label):
+        open_session_drawer(find_node, tap)
+        tap(find_node(lambda item: item.get("text") == label and item.get("enabled") == "true"))
+
+    def set_mouse_mapping(label):
+        session_button("鼠标映射")
+        tap(find_node(lambda item: item.get("text") == label))
 
     def video_box():
         return find_node(lambda item: item.get("class") == "android.webkit.WebView")
@@ -245,22 +287,38 @@ def verify_control(adb, find_node, tap, host, dimensions):
         with subprocess.Popen(["powershell.exe", "-NoProfile", "-STA", "-File", str(runner),
                                "-EventLog", str(events)], creationflags=subprocess.CREATE_NO_WINDOW) as target:
             try:
+                if virtual_input:
+                    # Restore the isolated emulator's input settings before coordinate testing.
+                    open_session_drawer(find_node, tap)
+                    tap(find_node(lambda item: item.get("content-desc", "").startswith("控制模式 · ")))
+                    tap(find_node(lambda item: item.get("text") == "触屏" and item.get("checkable") == "true"))
+                    set_mouse_mapping("标准左右键")
+                    tap(find_node(lambda item: item.get("text") == "关闭设置"))
                 window = await_event(lambda entries: next((x for x in entries if x.startswith("window ")), None))
                 handle = int(window.split()[1])
                 status = win.FindWindowW(None, "Romate: Remote control active - close to stop")
                 if not status or not win.IsWindowVisible(c_void_p(status)):
                     raise RuntimeError("the Windows control status window is not visible")
 
-                left, top, right, bottom = window_rect(handle)
-                desktop_point = Point((left + right) // 2, (top + bottom) // 2)
-                if not (0 <= desktop_point.x < win.GetSystemMetrics(0) and
-                        0 <= desktop_point.y < win.GetSystemMetrics(1)):
-                    raise RuntimeError("the Windows test target is outside the captured primary display")
-                try:
-                    await_event(lambda _: win.GetAncestor(win.WindowFromPoint(desktop_point), 2) == handle, 6)
-                except RuntimeError as error:
-                    raise RuntimeError(f"the Windows test target at {(left, top, right, bottom)} is obscured "
-                                       f"(control window: {window_rect(status)})") from error
+                def visible_target(_):
+                    left, top, right, bottom = window_rect(handle)
+                    for x_fraction, y_fraction in ((.5, .5), (.25, .6), (.75, .6), (.5, .8)):
+                        point = Point(int(left + (right - left) * x_fraction), int(top + (bottom - top) * y_fraction))
+                        if (0 <= point.x < win.GetSystemMetrics(0) and 0 <= point.y < win.GetSystemMetrics(1)
+                                and win.GetAncestor(win.WindowFromPoint(point), 2) == handle):
+                            return point
+
+                for offset in (None, (.45, .35), (.1, .6), (.5, .65)):
+                    if offset is not None:
+                        win.SetWindowPos(c_void_p(handle), c_void_p(-1),
+                                         int(win.GetSystemMetrics(0) * offset[0]),
+                                         int(win.GetSystemMetrics(1) * offset[1]), 0, 0, 0x0011)
+                        time.sleep(.2)
+                    desktop_point = visible_target(None)
+                    if desktop_point is not None:
+                        break
+                if desktop_point is None:
+                    raise RuntimeError(f"the Windows test editor is obscured at {window_rect(handle)}")
                 center = video_point(desktop_point)
                 if win.GetAncestor(win.WindowFromPoint(desktop_point), 2) != handle:
                     raise RuntimeError("the Windows test target is obscured")
@@ -269,9 +327,22 @@ def verify_control(adb, find_node, tap, host, dimensions):
                 if win.GetForegroundWindow() != handle:
                     raise RuntimeError("refusing to type outside the Windows test window")
 
-                tap(keyboard_node())
+                if virtual_input:
+                    probe = Path(host.args[0]).resolve().with_name("Romate.exe")
+                    result = subprocess.run([str(probe), "--probe-editable-focus"], timeout=4,
+                                            creationflags=subprocess.CREATE_NO_WINDOW)
+                    if result.returncode != 0:
+                        raise RuntimeError("Windows UI Automation did not identify the focused test editor")
+                    time.sleep(.4)
+                    adb("shell", f"input tap {center[0]} {center[1]}; input tap {center[0]} {center[1]}")
+                else:
+                    tap(keyboard_node())
                 find_node(lambda item: item.get("class") == "android.widget.EditText" and
                           (item.get("content-desc") == "远程文字输入" or item.get("focused") == "true"))
+                if virtual_input:
+                    if "mInputShown=true" not in adb("shell", "dumpsys", "input_method"):
+                        raise RuntimeError("The editable-focus response did not bring up the Android system keyboard")
+                    print("Android opened the native keyboard after tapping the Windows editor twice.", flush=True)
                 if win.GetForegroundWindow() != handle:
                     raise RuntimeError("the Windows test window lost focus")
                 adb("shell", "input", "text", "romate-smoke")
@@ -279,6 +350,15 @@ def verify_control(adb, find_node, tap, host, dimensions):
                 # 先收起软键盘，再关闭文字输入框，重新读取视频居中坐标。
                 adb("shell", "input", "keyevent", "KEYCODE_BACK")
                 tap(keyboard_node())
+                if virtual_input:
+                    set_mouse_mapping("交换左右键")
+                    tap(find_node(lambda item: item.get("text") == "关闭设置"))
+                    tap(find_node(lambda item: "主鼠标键：右键" in (item.get("text"), item.get("content-desc"))))
+                    await_event(lambda entries: "right-down" in entries or "right-up" in entries)
+                    tap(find_node(lambda item: item.get("text") == "Esc"))
+                    set_mouse_mapping("标准左右键")
+                    print("Android opened its keyboard on an editable Windows field and mapped a virtual right click.", flush=True)
+                    return
                 center = video_point(desktop_point)
                 down, up = [read_events().count(event) for event in ("left-down", "left-up")]
                 if win.GetAncestor(win.WindowFromPoint(desktop_point), 2) != handle:
@@ -465,7 +545,7 @@ def verify_display_switch(find_node, tap):
     print("Android rendered the selected display and returned to the initial display in one session.", flush=True)
 
 
-def verify_full_hd60(find_node, tap):
+def verify_60_fps(find_node, tap, resolution):
     def button(label):
         return find_node(lambda node: node.get("text") == label and node.get("enabled") == "true")
 
@@ -480,10 +560,14 @@ def verify_full_hd60(find_node, tap):
     def frame_count():
         node = find_node(lambda item: VIDEO_STATS.search(item.get("text", "")))
         width, height, frames = map(int, VIDEO_STATS.search(node["text"]).groups())
-        if width > 1920 or height > 1080 or (width < 1920 and height < 1080):
-            raise RuntimeError(f"Expected an aspect-preserving full HD stream, received {width}x{height}")
+        limit_width, limit_height = resolution
+        if width > limit_width or height > limit_height or (width != limit_width and height != limit_height):
+            raise RuntimeError(f"Expected the {limit_width}x{limit_height} capture tier, received {width}x{height}")
         return frames, time.monotonic(), (width, height)
 
+    if resolution != (1920, 1080):
+        tap(button("分辨率"))
+        tap(button("最高"))
     choose("帧率", "60 FPS")
     choose("画质", "流畅")
     tap(button("帧率"))
@@ -511,7 +595,7 @@ def verify_full_hd60(find_node, tap):
     print(f"Android returned to {restored:.1f} decoded FPS without reconnecting.", flush=True)
 
 
-def verify_session_ui(adb, find_node, tap):
+def verify_session_ui(adb, find_node, tap, virtual_ui=False):
     def button(label):
         try:
             return find_node(lambda node: node.get("text") == label and node.get("enabled") == "true")
@@ -530,6 +614,19 @@ def verify_session_ui(adb, find_node, tap):
     button("退出全屏")
     tap(button("触屏"))
     tap(button("键鼠"))
+    if virtual_ui:
+        tap(button("关闭设置"))
+        find_node(lambda node: "主鼠标键：左键" in (node.get("text"), node.get("content-desc")))
+        button("右键")
+        open_session_drawer(find_node, tap)
+        tap(button("鼠标映射"))
+        tap(button("交换左右键"))
+        tap(button("鼠标映射"))
+        tap(button("标准左右键"))
+        tap(button("键鼠"))
+        tap(button("仅观看"))
+        tap(find_node(lambda node: node.get("content-desc") == "控制模式 · 仅观看" and node.get("enabled") == "true"))
+        tap(button("键鼠"))
     tap(button("键鼠"))
     tap(button("触屏"))
     tap(button("键盘"))
@@ -596,6 +693,7 @@ def main():
     parser.add_argument("--desktop-events", action="store_true", help="use the Windows app's local event and command interface")
     clipboard = parser.add_mutually_exclusive_group()
     clipboard.add_argument("--clipboard", action="store_true", help="exchange synthetic text with the emulator")
+    parser.add_argument("--clipboard-sync", action="store_true", help="also verify Android automatic clipboard sync")
     clipboard.add_argument("--withhold-clipboard", action="store_true", help="offer clipboard approval but keep it disabled")
     files = parser.add_mutually_exclusive_group()
     files.add_argument("--files", action="store_true", help="save synthetic files in both directions")
@@ -603,13 +701,18 @@ def main():
     parser.add_argument("--deny-session", action="store_true", help="verify the local window's refusal path")
     parser.add_argument("--stop-on-host", action="store_true", help="verify the local window's stop action")
     parser.add_argument("--control", action="store_true", help="test control with a dedicated Windows window")
+    parser.add_argument("--virtual-input", action="store_true", help="test keyboard on double-tap and mapped virtual mouse")
     parser.add_argument("--expect-path", choices=("direct", "relay"))
     parser.add_argument("--quality", action="store_true", help="verify live NVENC quality changes and Android decode pacing")
-    parser.add_argument("--full-hd60", action="store_true", help="verify a full HD desktop stream at 60 then 30 FPS")
+    high_resolution = parser.add_mutually_exclusive_group()
+    high_resolution.add_argument("--full-hd60", action="store_true", help="verify a full HD desktop stream at 60 then 30 FPS")
+    high_resolution.add_argument("--qhd60", action="store_true", help="verify a 1440p desktop stream at 60 then 30 FPS")
+    high_resolution.add_argument("--uhd60", action="store_true", help="verify a 3840x2160 stream at 60 then 30 FPS")
     parser.add_argument("--uhd", action="store_true", help="verify a 3840x2160 test pattern at the receiver")
     parser.add_argument("--resolution", action="store_true", help="verify the receiver renders all live resolution tiers")
     parser.add_argument("--resolution-loss", action="store_true", help="verify adaptive resolution under emulator UDP loss")
     parser.add_argument("--session-ui", action="store_true", help="verify input modes and rotation while full-screen")
+    parser.add_argument("--virtual-ui", action="store_true", help="verify the virtual controls and mouse mapping menu")
     parser.add_argument("--displays", action="store_true", help="verify selecting and rendering two displays within one session")
     parser.add_argument("--quality-loss", action="store_true", help="also verify automatic quality under emulator UDP loss")
     recovery = parser.add_mutually_exclusive_group()
@@ -622,10 +725,18 @@ def main():
     args = parser.parse_args()
     if args.control and not args.desktop:
         parser.error("--control requires --desktop")
+    if args.virtual_input and not args.control:
+        parser.error("--virtual-input requires --control")
+    if args.clipboard_sync and not args.clipboard:
+        parser.error("--clipboard-sync requires --clipboard")
     if args.full_hd60 and not args.desktop:
         parser.error("--full-hd60 requires a display at least 1920x1080 in one dimension")
+    if args.qhd60 and not args.desktop:
+        parser.error("--qhd60 requires a desktop with a 1440p-capable display")
     if args.session_ui and not args.desktop:
         parser.error("--session-ui requires a desktop that can grant remote input")
+    if args.virtual_ui and not args.session_ui:
+        parser.error("--virtual-ui requires --session-ui")
     if args.displays and not args.desktop:
         parser.error("--displays requires a desktop or synthetic display encoder")
     if args.desktop_events and not args.desktop:
@@ -870,24 +981,29 @@ def main():
                 raise RuntimeError("Android did not negotiate a 4K decode path")
             if args.expect_path:
                 print(f"Android confirmed the {args.expect_path} WebRTC path.", flush=True)
-            drawer_required = (args.resolution or args.quality or args.full_hd60 or args.displays or args.clipboard
+            drawer_required = (args.resolution or args.quality or args.full_hd60 or args.qhd60 or args.uhd60
+                               or args.displays or args.clipboard
                                or args.files or args.audio_capture)
             if drawer_required:
                 open_session_drawer(find_node, tap)
             if args.quality:
                 verify_quality(adb, find_node, tap, udp_host if args.quality_loss else None)
             if args.full_hd60:
-                verify_full_hd60(find_node, tap)
+                verify_60_fps(find_node, tap, (1920, 1080))
+            if args.qhd60:
+                verify_60_fps(find_node, tap, (2560, 1440))
+            if args.uhd60:
+                verify_60_fps(find_node, tap, (3840, 2160))
             if args.resolution:
                 verify_resolution(adb, find_node, tap, (int(stats[1]), int(stats[2])),
                                   udp_host if args.resolution_loss else None)
             if args.session_ui:
-                verify_session_ui(adb, find_node, tap)
+                verify_session_ui(adb, find_node, tap, args.virtual_ui)
             if args.displays:
                 verify_display_switch(find_node, tap)
             clipboard_epoch = None
             if args.clipboard:
-                clipboard_epoch = verify_clipboard(adb, find_node, tap, host_event, host_command)
+                clipboard_epoch = verify_clipboard(adb, find_node, tap, host_event, host_command, sync=args.clipboard_sync)
             elif args.withhold_clipboard:
                 if any(node.attrib.get("text") == "剪贴板" for node in nodes()):
                     raise RuntimeError("Android exposed the clipboard without a separate Windows grant")
@@ -909,7 +1025,7 @@ def main():
             if args.control:
                 if drawer_required:
                     tap(find_node(lambda node: node.get("text") == "关闭设置"))
-                verify_control(adb, find_node, tap, host, (int(stats[1]), int(stats[2])))
+                verify_control(adb, find_node, tap, host, (int(stats[1]), int(stats[2])), args.virtual_input)
                 return
             if not allow_control and video["text"].startswith("键鼠已授权"):
                 raise RuntimeError("view-only approval enabled the Android input controls")

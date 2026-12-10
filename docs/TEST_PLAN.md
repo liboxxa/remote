@@ -105,6 +105,12 @@ python scripts/Test-SavedDeviceEmulator.py --signal https://192.168.1.30:4852 --
 
 追加 `Test-NvencStream.py --full-hd60` 检查 1080p60 的码流和帧节拍。运行 Go 用例 `TestNVENCFullHDWebRTC` 检查 WebRTC 环回，再用 `Test-LanEmulator.py --full-hd60` 观察真实桌面的 Android 解码帧率和切回清晰档后的变化。
 
+### 1440p60 与 4K60
+
+运行 `python scripts/Test-NvencStream.py --qhd60 --uhd60 --independent`，解析真实 SPS 尺寸及 Level，验证独立 30/60 FPS 调节与原有 1080p120 档。设置 `ROMATE_TEST_NVENC` 后运行 `TestNVENCQuadHD60WebRTC` 和 `TestNVENCUltraHD60WebRTC`，检查双端的协商级别、到达帧率与 RTP 时间戳。`TestLarge60RequiresResolutionSpecificNegotiation` 和 `TestLargeFormat60FrameRequiresMatchingCapabilities` 验证不完整声明、超限尺寸与高刷能力冲突的拒绝。
+
+用支持相应 H.264 解码的 Android 设备或隔离模拟器运行 `Test-LanEmulator.py --desktop --qhd60` 或 `--desktop --uhd60`，要求 60 FPS 档下持续解码，再在原会话切回 30 FPS。省略 `--desktop` 的 `--uhd60` 可用 4K 合成 Windows 测试纹理检查接收端。实体测试记录屏幕原始尺寸、可用刷新率、实际解码速度和设备类型。
+
 ### 会话内分辨率切换
 
 运行 `python scripts/Test-NvencStream.py --resolution`，核对 4K、1080p、1440p 和返回 4K 的真实 SPS 尺寸。每次切换的首帧包含 IDR、SPS 与 PPS，所选码率档和帧率保持独立。`TestResolutionFrameRequiresNegotiatedGeometry` 拒绝越界尺寸和未协商的能力。`TestPairedPeersTransmitH264/resolution_boundary` 使用两个 WebRTC 端点验证键盘释放、等待帧回执及重新同步前拒绝输入。`TestControlledResolutionChangeRequiresPresentationChannel` 验证远程控制端没有可用的呈现回执通道时，主机释放输入并关闭会话。
@@ -136,9 +142,14 @@ Android 真机验收记录 120 FPS 档位、实际解码帧率、显示模式、
 ```powershell
 python scripts/Test-LanEmulator.py --listen 192.168.1.30:8443 --desktop --desktop-events --withhold-clipboard
 python scripts/Test-LanEmulator.py --listen 192.168.1.30:8443 --desktop --desktop-events --clipboard --loss-seconds 7 --stop-on-host
+python scripts/Test-LanEmulator.py --listen 192.168.1.30:8443 --desktop --desktop-events --clipboard --clipboard-sync
 ```
 
-脚本只使用合成文本，通过 Android 输入框与 Windows 图形版管道验证双向收发。它检查未批准时的入口、断网时隐藏面板、恢复后重新收发，以及会话结束时关闭入口。Go 测试覆盖 UTF-8 上限、无效文本、旧轮次与通道关闭。WPF 自检覆盖默认未勾选、接收预览和恢复清空。系统剪贴板按钮的手工验收使用独立测试机上的合成内容。
+脚本只使用合成文本，通过 Android 输入框与 Windows 图形版管道验证双向收发。它检查未批准时的入口、断网时隐藏面板、恢复后重新收发，以及会话结束时关闭入口。Go 测试覆盖 UTF-8 上限、无效文本、旧轮次与通道关闭。WPF 自检追加 `--clipboard-sync` 验证 Windows 剪贴板自动收发和回传抑制，测试结束时恢复本机剪贴板。Android 的 `--clipboard-sync` 用隔离模拟器验证新复制的文本自动发送与收到文本自动写入系统剪贴板。
+
+## 虚拟键鼠
+
+`Test-LanEmulator.py --listen 192.168.1.30:8443 --desktop --control --virtual-input` 通过专用 WinForms 编辑窗口实测双击后的文字输入及映射后的虚拟右键。仅使用 `--desktop --control` 时，额外验证 Android 被强制结束后释放远端鼠标。脚本只在测试窗口可见且目标坐标可达时输入。
 
 ## 文件传输
 

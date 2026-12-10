@@ -17,7 +17,7 @@ Android 的画质菜单提供自动、流畅、均衡和清晰。三个手动档
 
 编码器支持动态调整时，侧栏提供独立的「分辨率」。手动档选择协商尺寸的 50%、约 67% 或最高档。自动档用丢包、RTT、抖动缓冲、NACK 和解码丢帧反馈判断压力，连续两次恶化降一档，连续八次良好升一档。Windows 用同一个 NVENC 会话重设尺寸，立即发送带 SPS 和 PPS 的 IDR。远程输入在新画面呈现后重新同步。 [NVENC 重配置](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.0/nvenc-video-encoder-api-prog-guide/index.html#reconfigure-api) · [分辨率协议](PROTOCOL.md#会话内画质)
 
-在具备原生 4K 尺寸的横向 Windows 显示器、GPU 和接收端均支持时，使用 H.264 Level 5.1 输出最高 3840×2160、30 FPS。保持源屏幕比例，尺寸较小的屏幕走原有分辨率路径。 [独立设置协议](PROTOCOL.md#会话内画质) · [Android 编解码能力](https://developer.android.com/reference/android/media/MediaCodecInfo.VideoCapabilities)
+在具备原生 4K 尺寸的横向 Windows 显示器、GPU 和接收端均支持时，可输出最高 3840×2160、60 FPS，使用 H.264 Level 5.2。60 FPS 资格不足时，已支持 4K 的设备继续使用 4K30。分辨率低于原生 4K 时，具备条件的 1080p120 会话优先保留高刷新模式，其余符合条件的模式支持最高 2560×1440、60 FPS、Level 5.1。原画面保持比例，2560×1600 屏幕适配到 1440p 档时输出 2304×1440。 [独立设置协议](PROTOCOL.md#会话内画质) · [Android 编解码能力](https://developer.android.com/reference/android/media/MediaCodecInfo.VideoCapabilities)
 
 自动画质在 DXGI 连续 200 毫秒没有新的桌面图像时，复用最近一次纹理，以约 4 FPS 编码和发送。采集和读取编码命令仍按当前档位检查，桌面变化、新档位或关键帧请求可以提前触发编码。主机将跳过的时间计入视频 RTP 时钟，避免静止期间与 Opus 时钟的累计偏移。手动档维持选定帧率。 [DXGI 帧信息](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_2/ns-dxgi1_2-dxgi_outdupl_frame_info) · [RTP 时间戳](https://www.rfc-editor.org/rfc/rfc3550.html#section-5.1)
 
