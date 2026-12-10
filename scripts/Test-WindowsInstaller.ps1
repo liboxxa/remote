@@ -93,11 +93,21 @@ try {
     Confirm-OptionalShortcuts
     Add-Content -LiteralPath (Join-Path $payload 'libopus-COPYING.txt') -Value "Installer test payload $identity"
     $second = & $build @arguments -Version '0.1.1'
+    $savedSource = Join-Path $root 'previous-installer-away.msi'
+    Move-Item -LiteralPath $first -Destination $savedSource
     if ((Invoke-Msi '/i' $second 'upgrade') -ne 0) {
-        throw "In-place upgrade failed. See $root\upgrade.log."
+        throw "In-place upgrade without the old MSI failed. See $root\upgrade.log."
     }
     Confirm-Installation '0.1.1'
     Confirm-OptionalShortcuts
+    $missing = Join-Path $installed 'romate-nvenc-probe.exe'
+    Move-Item -LiteralPath $missing -Destination (Join-Path $root 'installed-encoder-away.exe')
+    if ((Invoke-Msi '/i' $second 'repair') -ne 0) {
+        throw "Same-version repair failed. See $root\repair.log."
+    }
+    Confirm-Installation '0.1.1'
+    Confirm-OptionalShortcuts
+    Move-Item -LiteralPath $savedSource -Destination $first
     if ((Invoke-Msi '/i' $first 'downgrade') -notin 1603,1638) {
         throw 'Windows Installer did not reject the previous version.'
     }
@@ -121,7 +131,7 @@ try {
         (Test-Path -LiteralPath $installed) -or (Get-Content -LiteralPath $marker -Raw).Trim() -ne $identity) {
         throw 'Uninstall kept application files or changed the application profile.'
     }
-    Write-Output 'Verified per-user MSI install, optional shortcuts, upgrade, downgrade rejection, installed host and uninstall.'
+    Write-Output 'Verified per-user install, upgrade without the old MSI, same-version repair, shortcuts, downgrade rejection and uninstall.'
 } finally {
     foreach ($registration in @(Get-TestRegistration)) {
         if ($registration.PSChildName -match '^\{[0-9A-Fa-f-]{36}\}$') {

@@ -10,3 +10,9 @@
 ## Windows 重打包后出现网络访问提示
 
 Windows 防火墙可能把新路径或重新构建的 `romate-lan-host.exe` 识别为需要确认的程序。确认弹窗对应自己刚启动的 Romate 主机，在可信局域网勾选「专用网络」并点击「允许访问」。本阶段使用局域网，公网或公共网络的入站权限无需开启。防火墙保持启用。随后复用仍有效的两分钟邀请，或重新启动主机获取新邀请。
+
+## Windows 覆盖升级和修复
+
+安装新 MSI 可直接覆盖升级。Windows Installer 使用本机缓存登记卸载旧版本，原下载的 MSI 可以移走。0.1.8 起，同版本 MSI 再运行会修复缺失的程序文件，并重新提供启动选项。安装提示文件被占用时，从托盘选择「退出 Romate」，再点击「重试」。
+
+0.1.7 在本机出现过 MSI 2803 对话框错误。Windows Installer 仍记录安装成功，但入口指向的程序文件缺失。对校验通过的 0.1.7 MSI 运行 `/fvomus` 后，安装器返回 0 且恢复了程序文件。相同测试分别覆盖旧 MSI 移走后的升级和同版本文件修复。 [Windows Installer 错误码](https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages)
