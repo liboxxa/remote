@@ -48,6 +48,9 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 	if sources.clipboard != nil {
 		recovery.clipboard = &sessionClipboard{desktop: sources.clipboard, ctx: lifetime}
 	}
+	if sources.files != nil {
+		recovery.files = &sessionFiles{desktop: sources.files, ctx: lifetime}
+	}
 	if accepts, onDemand := acceptsSystemAudio(offerSDP); sources.audio != nil && accepts {
 		audio, err := webrtc.NewTrackLocalStaticRTP(opusCodec, "system-audio", "romate")
 		if err != nil {
@@ -84,6 +87,9 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 			stop()
 			if recovery.clipboard != nil {
 				recovery.clipboard.close()
+			}
+			if recovery.files != nil {
+				recovery.files.close()
 			}
 			if err := input.close(); err != nil {
 				log.Printf("Could not release all remote input: %v", err)
@@ -183,7 +189,7 @@ func playSession(ctx context.Context, source mediaSource, sample func(media.Samp
 
 func bindSessionChannels(peer *webrtc.PeerConnection, stop context.CancelFunc,
 	ready chan<- *webrtc.DataChannel, controls chan<- *webrtc.DataChannel, recovery *sessionRecovery, canControl bool) {
-	var hasSession, hasHealth, hasInput, hasMotion, hasClipboard atomic.Bool
+	var hasSession, hasHealth, hasInput, hasMotion, hasClipboard, hasFiles atomic.Bool
 	peer.OnDataChannel(func(channel *webrtc.DataChannel) {
 		reliable := channel.Ordered() && channel.MaxRetransmits() == nil && channel.MaxPacketLifeTime() == nil
 		retransmits := channel.MaxRetransmits()
@@ -217,6 +223,11 @@ func bindSessionChannels(peer *webrtc.PeerConnection, stop context.CancelFunc,
 		case clipboardChannel:
 			if recovery.clipboard != nil && reliable && hasClipboard.CompareAndSwap(false, true) {
 				recovery.clipboard.bind(channel)
+				return
+			}
+		case fileChannel:
+			if recovery.files != nil && reliable && hasFiles.CompareAndSwap(false, true) {
+				recovery.files.bind(channel)
 				return
 			}
 		case inputChannel:

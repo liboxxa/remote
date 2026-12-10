@@ -27,6 +27,7 @@ type sessionRecovery struct {
 	input     *remoteInput
 	audio     *sessionAudio
 	clipboard *sessionClipboard
+	files     *sessionFiles
 	restart   chan<- restartRequest
 	report    hostEvents
 
@@ -42,6 +43,7 @@ type sessionRecovery struct {
 	inputEpoch  uint32
 	pendingSync string
 	restarting  bool
+	pickerUntil time.Time
 }
 
 type heartbeatProbe struct {
@@ -73,9 +75,12 @@ func (s *sessionRecovery) start() {
 func (s *sessionRecovery) sharing(control bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.report.send(hostEvent{Type: "sharing", Control: control, Audio: s.audio != nil, Clipboard: s.clipboard != nil})
+	s.report.send(hostEvent{Type: "sharing", Control: control, Audio: s.audio != nil, Clipboard: s.clipboard != nil, Files: s.files != nil})
 	if s.clipboard != nil {
 		s.clipboard.start()
+	}
+	if s.files != nil {
+		s.files.start()
 	}
 	if !s.suspended.IsZero() {
 		s.report.send(hostEvent{Type: "recovering"})
@@ -118,6 +123,12 @@ func (s *sessionRecovery) message(channel *webrtc.DataChannel, message string, n
 	case message == "restart/1" && s.restart != nil:
 		s.restart <- restartRequest{channel: channel, recovery: s}
 		s.restart = nil
+	case message == "file-picker" && s.files != nil && s.supported && s.connected &&
+		s.suspended.IsZero() && s.pickerUntil.IsZero():
+		s.pickerUntil = now.Add(fileDecision)
+	case message == "file-picker-end" && !s.pickerUntil.IsZero():
+		s.pickerUntil = time.Time{}
+		s.lastReply = now
 	}
 }
 
@@ -147,7 +158,11 @@ func (s *sessionRecovery) tick(now time.Time) {
 	if !s.supported {
 		return
 	}
-	if now.Sub(s.lastReply) >= heartbeatMiss {
+	if !s.pickerUntil.IsZero() && !now.Before(s.pickerUntil) {
+		s.stop()
+		return
+	}
+	if s.pickerUntil.IsZero() && now.Sub(s.lastReply) >= heartbeatMiss {
 		s.pause(now)
 	}
 	if !s.suspended.IsZero() && now.Sub(s.suspended) >= recoveryLimit {
@@ -171,6 +186,7 @@ func (s *sessionRecovery) pause(now time.Time) {
 		return
 	}
 	s.suspended = now
+	s.pickerUntil = time.Time{}
 	s.pendingSync = ""
 	if s.clipboard != nil {
 		s.clipboard.setSuspended(true)
@@ -182,6 +198,9 @@ func (s *sessionRecovery) pause(now time.Time) {
 		log.Printf("Could not suspend remote input: %v", err)
 		s.stop()
 		return
+	}
+	if s.files != nil {
+		s.files.suspend(true)
 	}
 	if s.controls != nil && s.controls.ReadyState() == webrtc.DataChannelStateOpen &&
 		s.controls.BufferedAmount() < 256 {
@@ -203,6 +222,9 @@ func (s *sessionRecovery) resume() {
 	s.report.send(hostEvent{Type: "recovered"})
 	if s.clipboard != nil {
 		s.clipboard.setSuspended(false)
+	}
+	if s.files != nil {
+		s.files.suspend(false)
 	}
 	if s.controls == nil {
 		return

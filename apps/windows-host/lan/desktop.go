@@ -22,6 +22,9 @@ type hostEvent struct {
 	Control   bool   `json:"control,omitempty"`
 	Audio     bool   `json:"audio,omitempty"`
 	Clipboard bool   `json:"clipboard,omitempty"`
+	Files     bool   `json:"files,omitempty"`
+	Size      int64  `json:"size,omitempty"`
+	Offset    int64  `json:"offset,omitempty"`
 }
 
 type hostEvents func(hostEvent)
@@ -42,6 +45,7 @@ type desktopOptions struct {
 	Control     bool   `json:"control"`
 	Audio       bool   `json:"audio"`
 	Clipboard   bool   `json:"clipboard"`
+	Files       bool   `json:"files"`
 }
 
 func runDesktop(ctx context.Context, input io.Reader, output io.Writer) error {
@@ -90,7 +94,7 @@ func startDesktopSession(ctx context.Context, input *bufio.Reader, report hostEv
 		audio = filepath.Join(folder, "romate-audio-capture.exe")
 	}
 	return run(ctx, options.Address, options.Signal, options.Certificate, filepath.Join(folder, "romate-nvenc-probe.exe"),
-		audio, false, options.Control, options.Directory, device, input, report, options.Clipboard)
+		audio, false, options.Control, options.Directory, device, input, report, options.Clipboard, options.Files)
 }
 
 func readDesktopOptions(input *bufio.Reader) (desktopOptions, error) {

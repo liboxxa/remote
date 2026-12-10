@@ -8,6 +8,7 @@ window.stopReceiver = function () {
     session = null;
     if (previous) {
         previous.input.close();
+        previous.files.close();
         clearInterval(previous.metrics);
         clearInterval(previous.monitor);
         if (previous.control.readyState === 'open') {
@@ -20,6 +21,20 @@ window.stopReceiver = function () {
     }
     screenVideo.muted = true;
     screenVideo.srcObject = null;
+};
+
+window.receiverFileCommand = function (id, message) {
+    return session?.id === id && session.files.command(message);
+};
+
+window.receiverFilePicker = function (id, open) {
+    const receiver = session;
+    if (receiver?.id !== id || !receiver.files.epoch || receiver.recovering) return false;
+    const command = open ? 'file-picker' : 'file-picker-end';
+    if (!sendSession(receiver.control, command)) return false;
+    receiver.files.picking = open;
+    receiver.lastProbe = performance.now();
+    return true;
 };
 
 window.setReceiverAudio = function (id, enabled) {
@@ -178,6 +193,7 @@ async function reportStats(receiver) {
                 screenVideo.muted = !receiver.playAudio;
                 RomateLink.report(receiver.id, 'connected');
                 if (receiver.clipboardEpoch) RomateLink.clipboardState(receiver.id, receiver.clipboardEpoch);
+                receiver.files.ready();
                 receiver.input.transport(true);
             } else if (receiver.peer.connectionState !== 'connected') {
                 return;
@@ -221,6 +237,7 @@ function holdReceiver(receiver) {
     screenVideo.muted = true;
     receiver.input.transport(false);
     clearReceiverClipboard(receiver);
+    receiver.files.pause();
     RomateLink.report(receiver.id, 'recovering');
     sendSession(receiver.pulse, 'pause');
 }
@@ -284,6 +301,8 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
             remoteMedia: new MediaStream(), audioReady: false, playAudio: false, audioLogged: false, audioEnergy: 0,
             audioOnDemand: false, audioSequence: 0, sentAudioSequence: 0
         };
+        receiver.files = new ReceiverFiles(id, peer, () => session === receiver && !receiver.recovering &&
+            peer.connectionState === 'connected');
         session = receiver;
         clipboard.onmessage = ({ data }) => handleClipboardMessage(receiver, data);
         clipboard.onclose = () => {
@@ -321,7 +340,7 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
             const now = performance.now();
             if (receiver.recovering && now - receiver.recovering >= 20000) {
                 RomateLink.report(id, 'recovery-expired');
-            } else if (now - receiver.lastProbe > 3200) {
+            } else if (!receiver.files.picking && now - receiver.lastProbe > 3200) {
                 holdReceiver(receiver);
                 if (now - receiver.recovering >= 5000) requestRestart(receiver);
             }
@@ -351,6 +370,7 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
             }
             if (peer.connectionState === 'connected') {
                 if (!receiver.recovering) RomateLink.report(id, 'connected');
+                receiver.files.ready();
                 if (!receiver.metrics) receiver.metrics = setInterval(() => reportStats(receiver), 1000);
             } else if (peer.connectionState === 'disconnected' && receiver.supported) {
                 holdReceiver(receiver);

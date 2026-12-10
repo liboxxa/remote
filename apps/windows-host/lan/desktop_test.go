@@ -44,22 +44,23 @@ func TestDesktopSettingsRejectUnexpectedInput(t *testing.T) {
 }
 
 func TestDesktopApprovalUsesBackendScope(t *testing.T) {
-	for _, command := range []string{"control deadbeef", "allow-clipboard deadbeef", "allow f00dcafe"} {
+	for _, command := range []string{"control deadbeef", "allow-clipboard deadbeef", "allow-files deadbeef", "allow f00dcafe"} {
 		commands := make(chan string, 1)
 		commands <- command
 		var events []hostEvent
-		approval, allowed := approveSession(context.Background(), "fixture", "deadbeef", false, false, false, commands,
+		approval, allowed := approveSession(context.Background(), "fixture", "deadbeef", false, sessionSources{}, commands,
 			func(event hostEvent) { events = append(events, event) })
-		if allowed || approval.input != nil || approval.audio || approval.clipboard || len(events) != 2 ||
+		if allowed || approval.input != nil || approval.audio || approval.clipboard || approval.files || len(events) != 2 ||
 			events[0].Type != "request" || events[0].Code != "deadbeef" || events[0].Control ||
-			events[0].Audio || events[0].Clipboard || events[1].Type != "declined" {
+			events[0].Audio || events[0].Clipboard || events[0].Files || events[1].Type != "declined" {
 			t.Fatalf("command %q bypassed a permission boundary: %+v", command, events)
 		}
 	}
 	commands := make(chan string, 1)
-	commands <- "control-audio-clipboard deadbeef"
-	approval, allowed := approveSession(context.Background(), "fixture", "deadbeef", true, true, true, commands, nil)
-	if !allowed || approval.input == nil || !approval.audio || !approval.clipboard {
+	commands <- "control-clipboard-files deadbeef"
+	sources := sessionSources{clipboard: &desktopClipboard{}, files: &desktopFiles{}}
+	approval, allowed := approveSession(context.Background(), "fixture", "deadbeef", true, sources, commands, nil)
+	if !allowed || approval.input == nil || approval.audio || !approval.clipboard || !approval.files {
 		t.Fatal("combined approval dropped an authorized capability")
 	}
 }

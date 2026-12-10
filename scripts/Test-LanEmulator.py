@@ -1,5 +1,6 @@
 import argparse
 import base64
+import hashlib
 import ipaddress
 import json
 import math
@@ -44,6 +45,67 @@ def verify_clipboard(adb, find_node, tap, host_event, host_command, previous_epo
     tap(find_node(lambda node: node.get("text") == "关闭"))
     print("Both endpoints exchanged synthetic text with the approved clipboard channel.", flush=True)
     return epoch
+
+
+def verify_files(adb, nodes, find_node, tap, host_event, host_command):
+    def button(*labels):
+        matches = {label.casefold() for label in labels}
+        return find_node(lambda node: node.get("text", "").casefold() in matches and node.get("enabled") == "true", 15)
+
+    def open_downloads():
+        if any(n.attrib.get("text") in ("Downloads", "下载内容", "下载") for n in nodes()):
+            return
+        tap(find_node(lambda node: node.get("content-desc") in (
+            "Show roots", "Open navigation drawer", "显示根目录", "打开导航抽屉"), 10))
+        tap(button("Downloads", "下载内容", "下载"))
+
+    def local_command(action, token, path):
+        encoded = base64.b64encode(str(path.resolve()).encode("utf-8")).decode("ascii")
+        host_command(f"file {action} {token} {encoded}")
+
+    epoch = host_event("file-ready")["code"]
+    unique = uuid.uuid4().hex[:8]
+    windows_name = f"romate-win-{unique}.bin"
+    android_name = f"romate-android-{unique}.bin"
+    android_sent = f"/sdcard/Download/{android_name}"
+    android_saved = f"/sdcard/Download/{windows_name}"
+    payload = bytes(range(256)) * 264 + b"Romate fixture"
+    digest = hashlib.sha256(payload).hexdigest()
+    with tempfile.TemporaryDirectory(prefix="romate-transfer-", dir="out") as folder:
+        directory = Path(folder)
+        source = directory / windows_name
+        source.write_bytes(payload)
+        try:
+            local_command("send", epoch, source)
+            host_event("file-offered")
+            tap(button("接收文件"))
+            tap(button("接收文件"))
+            host_event("file-sent")
+            tap(button("保存到本机"))
+            find_node(lambda node: "documentsui" in node.get("package", ""), 10)
+            open_downloads()
+            tap(button("Save", "保存"))
+            find_node(lambda node: node.get("text", "").startswith("已保存 · " + windows_name), 20)
+            if not adb("shell", "sha256sum", android_saved).startswith(digest):
+                raise RuntimeError("The Android file differs from the synthetic Windows file")
+            adb("push", str(source), android_sent)
+            tap(button("发送文件"))
+            find_node(lambda node: "documentsui" in node.get("package", ""), 10)
+            open_downloads()
+            tap(button(android_name))
+            request = host_event("file-request")
+            if request["text"] != android_name or request["size"] != len(payload):
+                raise RuntimeError("The Windows file request reported incorrect metadata")
+            target = directory / android_name
+            local_command("accept", request["code"], target)
+            host_event("file-saved")
+            find_node(lambda node: node.get("text", "").startswith("Windows 已接收 · " + android_name), 18)
+            if hashlib.sha256(target.read_bytes()).hexdigest() != digest:
+                raise RuntimeError("The Windows file differs from the synthetic Android file")
+            tap(button("关闭"))
+        finally:
+            adb("shell", "rm", "-f", android_sent, android_saved)
+    print(f"Both endpoints saved and verified a {len(payload)}-byte synthetic file.", flush=True)
 
 
 def audio_processes(host, executable):
@@ -265,6 +327,9 @@ def main():
     clipboard = parser.add_mutually_exclusive_group()
     clipboard.add_argument("--clipboard", action="store_true", help="exchange synthetic text with the emulator")
     clipboard.add_argument("--withhold-clipboard", action="store_true", help="offer clipboard approval but keep it disabled")
+    files = parser.add_mutually_exclusive_group()
+    files.add_argument("--files", action="store_true", help="save synthetic files in both directions")
+    files.add_argument("--withhold-files", action="store_true", help="offer file approval but keep it disabled")
     parser.add_argument("--deny-session", action="store_true", help="verify the local window's refusal path")
     parser.add_argument("--stop-on-host", action="store_true", help="verify the local window's stop action")
     parser.add_argument("--control", action="store_true", help="test control with a dedicated Windows window")
@@ -286,6 +351,8 @@ def main():
     if (args.clipboard or args.withhold_clipboard) and (not args.desktop_events or args.control or args.restart_ports
                                                        or args.restart_relay):
         parser.error("clipboard testing requires --desktop-events without input or WAN restart testing")
+    if (args.files or args.withhold_files) and (not args.desktop_events or args.control):
+        parser.error("file testing requires --desktop-events without input testing")
     if (args.audio_capture and not args.desktop) or ((args.withhold_audio or args.legacy_audio) and not args.audio_capture):
         parser.error("audio testing requires --desktop and --audio-capture")
     if args.withhold_audio and args.legacy_audio:
@@ -360,7 +427,7 @@ def main():
         settings = dict(address=args.listen or "", signal=args.signal or "", certificate=args.signal_ca or "",
                         deviceDir=args.device_dir or "", pairDevice=args.pair_device,
                         control=args.control, audio=bool(args.audio_capture),
-                        clipboard=args.clipboard or args.withhold_clipboard)
+                        clipboard=args.clipboard or args.withhold_clipboard, files=args.files or args.withhold_files)
     else:
         command = [args.host, "-encoder", args.encoder]
         if args.audio_capture:
@@ -450,7 +517,8 @@ def main():
                 event = host_event("request")
                 request, code = event["text"], event["code"]
                 if (event.get("control", False) != args.control or event.get("audio", False) != bool(args.audio_capture)
-                        or event.get("clipboard", False) != (args.clipboard or args.withhold_clipboard)):
+                        or event.get("clipboard", False) != (args.clipboard or args.withhold_clipboard)
+                        or event.get("files", False) != (args.files or args.withhold_files)):
                     raise RuntimeError("desktop request advertised incorrect permission choices")
             else:
                 request = host_line(lambda line: line.startswith("Incoming session request"))
@@ -478,12 +546,14 @@ def main():
                 approval += "-audio"
             if args.clipboard:
                 approval += "-clipboard"
+            if args.files:
+                approval += "-files"
             host_command(f"{approval} {code}")
             if args.desktop_events:
                 host_event("connecting")
                 session = host_event("sharing")
                 if (session.get("control", False) != args.control or session.get("audio", False) != audio_approved
-                        or session.get("clipboard", False) != args.clipboard):
+                        or session.get("clipboard", False) != args.clipboard or session.get("files", False) != args.files):
                     raise RuntimeError("Windows reported unexpected approved sharing permissions")
             else:
                 host_line(lambda line: "Screen sharing is active" in line)
@@ -503,6 +573,12 @@ def main():
                 if any(node.attrib.get("text") == "剪贴板" for node in nodes()):
                     raise RuntimeError("Android exposed the clipboard without a separate Windows grant")
                 print("Android displayed video with clipboard approval withheld.", flush=True)
+            if args.files:
+                verify_files(adb, nodes, find_node, tap, host_event, host_command)
+            elif args.withhold_files:
+                if any(node.attrib.get("text") == "文件" for node in nodes()):
+                    raise RuntimeError("Android exposed file transfer without a separate Windows grant")
+                print("Android displayed video with file approval withheld.", flush=True)
             if args.withhold_audio:
                 if any(n.attrib.get("text") == "开启声音" for n in nodes()) or audio_processes(host, args.audio_capture):
                     raise RuntimeError("Android exposed audio for a viewing-only approval")

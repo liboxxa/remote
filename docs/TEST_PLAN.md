@@ -77,6 +77,17 @@ python scripts/Test-LanEmulator.py --listen 192.168.1.30:8443 --desktop --deskto
 
 脚本只使用合成文本，通过 Android 输入框与 Windows 图形版管道验证双向收发。它检查未批准时的入口、断网时隐藏面板、恢复后重新收发，以及会话结束时关闭入口。Go 测试覆盖 UTF-8 上限、无效文本、旧轮次与通道关闭。WPF 自检覆盖默认未勾选、接收预览和恢复清空。系统剪贴板按钮的手工验收使用独立测试机上的合成内容。
 
+## 文件传输
+
+使用专用 Android 模拟器和新构建的图形主机。将地址换为本机私有 IPv4 和端口。
+
+```powershell
+python scripts/Test-LanEmulator.py --listen 192.168.1.30:8443 --desktop --desktop-events --files
+python scripts/Test-LanEmulator.py --listen 192.168.1.30:8443 --desktop --desktop-events --withhold-files
+```
+
+脚本使用合成二进制文件，两端分别保存并验证 SHA-256。Android 测试走系统选取和保存位置的流程。Windows 测试通过图形主机的私有管道提供本地测试路径。Go WebRTC 测试校验顺序、长度、哈希、目标路径竞态和断网清理。WPF 自检验证默认不批准及可见的接收请求。
+
 ## Windows 系统声音
 
 - 在隔离 Android 模拟器用 `--desktop --audio-capture <音频采集程序>` 验证实际桌面与系统声音。Windows 批准 `allow-audio` 后，脚本先确认采集进程尚未启动，再播放短时合成音，打开 Android 声音，检查实际正在播放的解码音轨出现非静音能量。随后静音，等候 Windows 停发回执并检查该进程已经退出。再开启声音后重复检测。与旧端点混用时，`--legacy-audio` 验证原有的接收端静音。

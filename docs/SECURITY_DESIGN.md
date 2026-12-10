@@ -39,3 +39,5 @@ Windows 通过可信渠道把高熵邀请交给预期的访客，Android 同时�
 Windows 主窗口通过子进程继承的标准管道传递设置、核对码和审批。图形选项仍由 Go 主机校验每次请求的范围和时限。点击复制邀请时使用 Windows 的剪贴板历史和云同步排除格式。确认请求时清除窗口中的邀请，关闭主窗口会结束当前会话。 [Windows 剪贴板格式](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats#cloud-clipboard-and-clipboard-history-formats)
 
 文本剪贴板权限默认关闭，并在每次 Windows 确认对话框中单独选择。只有本地操作才会读取或写入系统剪贴板。接收的文本仅进入当前会话预览，断网或结束时清空预览。Romate 不轮询剪贴板，也不在日志或审计中记录正文。用户主动复制接收内容时，Windows 使用剪贴板历史和云同步排除格式，Android 添加系统敏感内容标记。 [Windows 剪贴板格式](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats#cloud-clipboard-and-clipboard-history-formats) · [Android 剪贴板](https://developer.android.com/develop/ui/views/touch-and-input/copy-paste)
+
+文件传输需要 Windows 单独授权，接收每个文件时仍需在本机确认。网络消息只提供文件名和长度，目标路径由本地系统选择器提供。Windows 数据先写入临时文件，通过完整性校验后以不覆盖模式发布。Android 暂存在应用私有缓存，校验后由用户通过系统文件选择器保存。应用不请求广泛存储权限或持久化文件选择器的访问授权。断开会清理未完成传输，程序不会执行收到的文件。 [Android 存储访问框架](https://developer.android.com/training/data-storage/shared/documents-files)

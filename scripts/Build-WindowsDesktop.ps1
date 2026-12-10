@@ -12,6 +12,7 @@ $compilerArguments = @('/nologo', $target, '/platform:x64', '/optimize+', '/code
 $compilerArguments += $references | ForEach-Object { '/reference:' + (Join-Path $framework $_) }
 $compilerArguments += '/resource:' + (Join-Path $source 'MainWindow.xaml') + ',Romate.MainWindow.xaml'
 $compilerArguments += Join-Path $source 'DesktopHost.cs'
+$compilerArguments += Join-Path $source 'FileTransfer.cs'
 if ($Smoke) {
     $compilerArguments += '/main:Romate.Desktop.SmokeTest'
     $compilerArguments += Join-Path $PSScriptRoot 'fixtures/windows-desktop/SmokeTest.cs'

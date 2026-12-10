@@ -15,4 +15,6 @@
 - `apps/windows-host/audio_capture.cpp` 环回采集默认播放设备并编码 Opus。`apps/windows-host/lan/audio.go` 根据已批准会话上的声音请求启停采集。模拟器脚本核对真实音频、停发回执和进程退出。`--withhold-audio` 验证仅批准画面的情况，`--legacy-audio` 验证新旧端点混用。 [构建和验收](BUILD_GUIDE.md#windows-系统声音)
 - `apps/windows-host/desktop` 是 WPF 窗口与托盘入口。`apps/windows-host/lan/desktop.go` 实现 `-desktop-ui` 本地管道，复用原有配对与逐次审批。通过 `Build-WindowsDesktop.ps1 -Smoke` 检查界面并启动实际环回主机，`Test-LanEmulator.py --desktop-events` 走相同后端。 [图形版验收](TEST_PLAN.md#windows-图形被控端)
 - `apps/windows-host/lan/clipboard.go` 实现逐次批准的文本剪贴板，用独立可靠通道传输。Android 会话栏与 Windows 分享页提供手动读写入口。`--clipboard` 用合成文本验证双向传输，可与 `--loss-seconds 7` 一起测试恢复；`--withhold-clipboard` 验证未批准的会话。 [测试步骤](TEST_PLAN.md#文本剪贴板)
+- `apps/windows-host/lan/files.go`、`file-transfer.js` 和 Android `FileTransfer` 实现逐文件接收、限速、哈希校验及保存。`--files` 和 `--withhold-files` 测试本机专用模拟器。 [测试步骤](TEST_PLAN.md#文件传输)
+- 已保存设备连接的验收要求是选择设备、输入设备密码、自动建立连接。现有 `directory.go` 和 `DirectoryInvite` 提供目录及签名加密信封，`wan.go` 与 ICE 管理实际连接路径。设备密码模式需要在本机显式启用并有撤销入口。 [产品需求](REQUIREMENTS.md#已保存设备的连接体验)
 - 真机测试按用户安排后置。独立公网端点的直连、中继和实际网络切换待测。

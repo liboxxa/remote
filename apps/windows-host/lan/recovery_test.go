@@ -92,3 +92,35 @@ func TestSessionRecoveryExpiresAndLegacyStops(t *testing.T) {
 		t.Fatal("a peer lacking recovery support did not close after transport loss")
 	}
 }
+
+func TestFilePickerDeferralNeedsPermissionAndHasDeadline(t *testing.T) {
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	now := time.Now()
+	recovery := &sessionRecovery{ctx: ctx, stop: stop, input: newRemoteInput(ctx),
+		supported: true, connected: true, lastReply: now}
+	recovery.message(nil, "file-picker", now)
+	if !recovery.pickerUntil.IsZero() {
+		t.Fatal("unapproved file capability changed the session timeout")
+	}
+	recovery.files = &sessionFiles{desktop: &desktopFiles{}}
+	recovery.message(nil, "file-picker", now)
+	recovery.message(nil, "file-picker", now.Add(10*time.Second))
+	if !recovery.pickerUntil.Equal(now.Add(fileDecision)) {
+		t.Fatal("duplicate file picker message extended its deadline")
+	}
+	recovery.tick(now.Add(heartbeatMiss))
+	if recovery.inRecovery() || ctx.Err() != nil {
+		t.Fatal("heartbeat timeout closed an approved file picker prematurely")
+	}
+	resumed := now.Add(2 * heartbeatMiss)
+	recovery.message(nil, "file-picker-end", resumed)
+	if !recovery.lastReply.Equal(resumed) || !recovery.pickerUntil.IsZero() {
+		t.Fatal("returning from the picker did not restore the normal heartbeat interval")
+	}
+	recovery.message(nil, "file-picker", resumed)
+	recovery.tick(resumed.Add(fileDecision))
+	if ctx.Err() == nil {
+		t.Fatal("file picker outlived the authorization deadline")
+	}
+}

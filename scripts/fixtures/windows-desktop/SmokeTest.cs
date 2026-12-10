@@ -32,17 +32,19 @@ namespace Romate.Desktop
 
                 var request = new Dictionary<string, object> {
                     { "type", "request" }, { "text", "测试控制端" }, { "code", "cafe1234" },
-                    { "control", true }, { "audio", true }, { "clipboard", true }
+                    { "control", true }, { "audio", true }, { "clipboard", true }, { "files", true }
                 };
                 controller.ShowRunning(true);
                 controller.Receive(request);
                 var control = (CheckBox)window.FindName("GrantControl");
                 var audio = (CheckBox)window.FindName("GrantAudio");
                 var clipboard = (CheckBox)window.FindName("GrantClipboard");
+                var files = (CheckBox)window.FindName("GrantFiles");
                 var code = (TextBlock)window.FindName("ApprovalCode");
                 if (code.Text != "cafe1234" || control.IsChecked != false || audio.IsChecked != false ||
-                    clipboard.IsChecked != false || control.Visibility != Visibility.Visible ||
-                    audio.Visibility != Visibility.Visible || clipboard.Visibility != Visibility.Visible)
+                    clipboard.IsChecked != false || files.IsChecked != false || control.Visibility != Visibility.Visible ||
+                    audio.Visibility != Visibility.Visible || clipboard.Visibility != Visibility.Visible ||
+                    files.Visibility != Visibility.Visible)
                     throw new InvalidOperationException("A new request must show its code with unselected permissions.");
                 Capture(target, Path.Combine(arguments[0], "approval.png"));
                 if (controller.TakeDecision(true) != "allow cafe1234" || controller.TakeDecision(true) != null)
@@ -51,7 +53,8 @@ namespace Romate.Desktop
                 control.IsChecked = true;
                 audio.IsChecked = true;
                 clipboard.IsChecked = true;
-                if (controller.TakeDecision(true) != "control-audio-clipboard cafe1234")
+                files.IsChecked = true;
+                if (controller.TakeDecision(true) != "control-audio-clipboard-files cafe1234")
                     throw new InvalidOperationException("Selected permissions were missing from the request.");
                 controller.Receive(request);
                 if (controller.TakeDecision(false) != "deny") throw new InvalidOperationException("Missing deny command.");
@@ -76,6 +79,20 @@ namespace Romate.Desktop
                 controller.Receive(new Dictionary<string, object> { { "type", "recovering" } });
                 if (clipboardPanel.Visibility != Visibility.Collapsed || remoteText.Text.Length != 0 || copy.IsEnabled)
                     throw new InvalidOperationException("The clipboard panel retained text during network recovery.");
+
+                var filePanel = (StackPanel)window.FindName("FilePanel");
+                controller.Receive(new Dictionary<string, object> { { "type", "sharing" }, { "files", true } });
+                controller.Receive(new Dictionary<string, object> { { "type", "file-ready" }, { "code", "0123456789abcdef" } });
+                controller.Receive(new Dictionary<string, object> {
+                    { "type", "file-request" }, { "code", "fedcba9876543210" }, { "text", "测试文件.bin" }, { "size", 18400 }
+                });
+                if (filePanel.Visibility != Visibility.Visible ||
+                    ((Button)window.FindName("AcceptFile")).Visibility != Visibility.Visible)
+                    throw new InvalidOperationException("File reception did not require a visible approval.");
+                Capture(target, Path.Combine(arguments[0], "files.png"));
+                controller.Receive(new Dictionary<string, object> { { "type", "file-unavailable" } });
+                if (filePanel.Visibility != Visibility.Collapsed)
+                    throw new InvalidOperationException("File reception stayed visible after channel shutdown.");
 
                 TestHostProcess(window, controller);
                 Console.WriteLine("Windows desktop XAML and approval state verified.");

@@ -219,6 +219,7 @@
                             <CheckBox x:Name="EnableControl" Content="键鼠控制" />
                             <CheckBox x:Name="EnableAudio" Content="系统声音" />
                             <CheckBox x:Name="EnableClipboard" Content="文本剪贴板" />
+                            <CheckBox x:Name="EnableFiles" Content="文件传输" />
                         </StackPanel>
                     </ScrollViewer>
                 </Border>
@@ -241,6 +242,17 @@
                                 <TextBlock x:Name="RemoteText" Foreground="{StaticResource Muted}" MaxHeight="48"
                                            TextWrapping="Wrap" TextTrimming="CharacterEllipsis" />
                             </StackPanel>
+                            <StackPanel x:Name="FilePanel" Margin="0,13,0,0" Visibility="Collapsed">
+                                <TextBlock x:Name="FileName" Foreground="{StaticResource Muted}" MaxHeight="40"
+                                           TextTrimming="CharacterEllipsis" />
+                                <ProgressBar x:Name="FileProgress" Minimum="0" Maximum="100" Height="5"
+                                             Margin="0,7,0,9" Foreground="{StaticResource Cyan}" Visibility="Collapsed" />
+                                <WrapPanel>
+                                    <Button x:Name="SendFile" Content="发送文件" Margin="0,0,8,5" />
+                                    <Button x:Name="AcceptFile" Content="选择位置并接收" Margin="0,0,8,5" Visibility="Collapsed" />
+                                    <Button x:Name="CancelFile" Content="取消传输" Margin="0,0,0,5" Visibility="Collapsed" />
+                                </WrapPanel>
+                            </StackPanel>
                         </StackPanel>
                         <StackPanel x:Name="Approval" Visibility="Collapsed">
                             <TextBlock Text="确认连接请求" FontSize="19" FontWeight="SemiBold" />
@@ -253,6 +265,7 @@
                             <CheckBox x:Name="GrantControl" Content="允许键鼠控制" />
                             <CheckBox x:Name="GrantAudio" Content="分享系统声音" />
                             <CheckBox x:Name="GrantClipboard" Content="允许交换剪贴板文字" />
+                            <CheckBox x:Name="GrantFiles" Content="允许双向文件传输" />
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
                                 <Button x:Name="Decline" Content="拒绝" Margin="0,0,8,0" />
                                 <Button x:Name="Approve" Content="允许连接" Style="{StaticResource Primary}" />

@@ -87,6 +87,10 @@ go build -trimpath -o out/windows/Release/romate-lan-host.exe ./apps/windows-hos
 
 在 `Romate.exe` 启动共享前勾选「文本剪贴板」，核对连接码时再勾选「允许交换剪贴板文字」。连接后，Windows 可点击「发送本机剪贴板」。Android 从会话栏打开「剪贴板」，可输入文字，或点击「读取本机剪贴板」预览并编辑后发送。两端可点击「复制收到的文字」。每条支持 1–1000 字节 UTF-8。 [验收步骤](TEST_PLAN.md#文本剪贴板)
 
+## 文件传输
+
+Windows 启动共享前勾选「文件传输」，确认连接时批准该权限。点击「发送文件」或 Android 会话栏的「文件」，选择单个文件发送。Windows 接收时直接选择保存位置，Android 在收到并校验后点击「保存到本机」。两端均可拒收或取消。单个文件最多 128 MiB，同名文件需使用新文件名。 [验收步骤](TEST_PLAN.md#文件传输)
+
 ## Windows 系统声音
 
 在现有 CMake 配置命令中加入 `-DROMATE_BUILD_AUDIO:BOOL=ON`，再构建 `romate-audio-capture`。首次构建下载并校验固定版本的 libopus。`romate-audio-capture.exe` 和 `libopus-COPYING.txt` 位于 Windows Release 目录。

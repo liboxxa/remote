@@ -12,6 +12,7 @@
 | P0 | Android 验证 APK | VERIFIED | 离线构建、签名、manifest 检查及模拟器安装与启动 |
 | P0 | Android 模拟器本地 MediaCodec 解码 | VERIFIED | API 35 的 `c2.goldfish.h264.decoder` 向 Surface 提交 90 帧 |
 | P0 | Android 真机 H.264 硬件解码 | DEFERRED | 当前按用户要求先用模拟器，设备可用后补测 |
+| P0 | 已保存设备输入密码并自动连接 | TODO | 日常入口无需填写地址或端口。Windows 明确授权后，设备密码通过已绑定两端认证，ICE 自动直连与中继 |
 | P0 | 浏览器内 WebRTC 媒体与数据通道 | VERIFIED | Edge H.264 与 VP8 回环 |
 | P0 | Windows 到 Android 局域网桌面观看 | VERIFIED | DXGI、NVENC、Pion 与 API 35 模拟器，实际 H.264 解码 |
 | P0 | 局域网一次性邀请和主机确认 | VERIFIED | 拒绝错误证书，核对码一致，实时会话可由 Android 退出 |
@@ -32,4 +33,5 @@
 | P1 | Windows 图形窗口与本机审批 | VERIFIED | WPF 自检覆盖界面状态及真实环回启动和停止。Android 模拟器验证图形后端的同码批准、拒绝及断开 |
 | P1 | Windows 视觉及托盘兼容 | IMPLEMENTED | 深色渲染已检查。系统 Acrylic 视觉、托盘操作及 Windows 10 DPI 待实际桌面复验 |
 | P1 | 逐次授权的双向文本剪贴板 | IMPLEMENTED | WPF、双端 Pion 和 API 35 模拟器已验证授权、传输、断开及恢复。系统剪贴板按钮待独立手工验收 |
+| P1 | 双向文件传输 | IMPLEMENTED | 独立授权、逐文件接收、进度和取消。双端 Pion 验证校验、同名保护与断线清理 |
 | P1 | 弱网、产品功能与发布 | TODO | 见 [路线](ROADMAP.md) |

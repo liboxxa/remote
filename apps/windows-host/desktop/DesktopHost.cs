@@ -22,7 +22,7 @@ using Dialogs = System.Windows.Forms;
 
 namespace Romate.Desktop
 {
-    internal sealed class DesktopHost
+    internal sealed partial class DesktopHost
     {
         private const int ClipboardLimit = 1000;
         private static readonly UTF8Encoding ClipboardUtf8 = new UTF8Encoding(false, true);
@@ -79,6 +79,7 @@ namespace Romate.Desktop
             Ui<Button>("CopyRemoteText").Click += delegate {
                 if (clipboardEpoch != null && remoteText != null) CopyPrivateText(remoteText, "已复制收到的文字。");
             };
+            WireFilePanel();
             Ui<Button>("Decline").Click += delegate { Respond(false); };
             Ui<Button>("Approve").Click += delegate { Respond(true); };
             window.SourceInitialized += delegate { ApplyBackdrop(); };
@@ -164,6 +165,7 @@ namespace Romate.Desktop
                 directory = directoryMode, pairDevice = pair, control = Ui<CheckBox>("EnableControl").IsChecked == true,
                 audio = Ui<CheckBox>("EnableAudio").IsChecked == true,
                 clipboard = Ui<CheckBox>("EnableClipboard").IsChecked == true,
+                files = Ui<CheckBox>("EnableFiles").IsChecked == true,
             });
         }
 
@@ -232,7 +234,13 @@ namespace Romate.Desktop
         internal void Receive(Dictionary<string, object> data)
         {
             if (data == null || stopping) return;
-            switch (Text(data, "type"))
+            var type = Text(data, "type");
+            if (type.StartsWith("file-", StringComparison.Ordinal))
+            {
+                ReceiveFileEvent(type, data);
+                return;
+            }
+            switch (type)
             {
                 case "invitation":
                     Status("等待连接", "一次性邀请", "复制完整邀请，在 Android 的连接页面粘贴。");
@@ -255,12 +263,15 @@ namespace Romate.Desktop
                     var control = Ui<CheckBox>("GrantControl");
                     var audio = Ui<CheckBox>("GrantAudio");
                     var clipboard = Ui<CheckBox>("GrantClipboard");
+                    var files = Ui<CheckBox>("GrantFiles");
                     control.IsChecked = false;
                     audio.IsChecked = false;
                     clipboard.IsChecked = false;
+                    files.IsChecked = false;
                     control.Visibility = Flag(data, "control") ? Visibility.Visible : Visibility.Collapsed;
                     audio.Visibility = Flag(data, "audio") ? Visibility.Visible : Visibility.Collapsed;
                     clipboard.Visibility = Flag(data, "clipboard") ? Visibility.Visible : Visibility.Collapsed;
+                    files.Visibility = Flag(data, "files") ? Visibility.Visible : Visibility.Collapsed;
                     Ui<StackPanel>("SessionOverview").Visibility = Visibility.Collapsed;
                     Ui<StackPanel>("Approval").Visibility = Visibility.Visible;
                     break;
@@ -271,6 +282,7 @@ namespace Romate.Desktop
                     sharingScope = Flag(data, "control") ? "桌面和键鼠控制" : "桌面观看";
                     if (Flag(data, "audio")) sharingScope += " · 已授权系统声音";
                     if (Flag(data, "clipboard")) sharingScope += " · 已授权文本剪贴板";
+                    if (Flag(data, "files")) sharingScope += " · 已授权文件传输";
                     Status("共享中", "已连接", sharingScope);
                     break;
                 case "clipboard-ready":
@@ -336,6 +348,7 @@ namespace Romate.Desktop
                 command = Ui<CheckBox>("GrantControl").IsChecked == true ? "control" : "allow";
                 if (Ui<CheckBox>("GrantAudio").IsChecked == true) command += "-audio";
                 if (Ui<CheckBox>("GrantClipboard").IsChecked == true) command += "-clipboard";
+                if (Ui<CheckBox>("GrantFiles").IsChecked == true) command += "-files";
                 command += " " + approvalCode;
             }
             approvalCode = null;
@@ -441,6 +454,7 @@ namespace Romate.Desktop
         private void Status(string state, string title, string description)
         {
             ClearClipboard();
+            ClearFiles();
             if (state != "共享中" && state != "恢复中") sharingScope = null;
             invitation = null;
             approvalCode = null;

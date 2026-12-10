@@ -21,6 +21,7 @@ type mediaSource func(context.Context, func(media.Sample) error) error
 
 type sessionSources struct {
 	clipboard    *desktopClipboard
+	files        *desktopFiles
 	video, audio mediaSource
 }
 

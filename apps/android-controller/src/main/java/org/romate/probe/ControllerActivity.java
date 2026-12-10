@@ -49,6 +49,7 @@ public class ControllerActivity extends Activity {
     private static final Map<String, String> ASSETS = Map.of(
             "/receiver.html", "text/html",
             "/receiver.js", "text/javascript",
+            "/file-transfer.js", "text/javascript",
             "/desktop-input.js", "text/javascript",
             "/receiver.css", "text/css");
     private static final Map<String, String> SECURITY_HEADERS = Map.of(
@@ -66,6 +67,7 @@ public class ControllerActivity extends Activity {
     private Button disconnect;
     private Button audioButton;
     private Button clipboardButton;
+    private FileTransfer files;
     private String clipboardEpoch = "";
     private String receivedClipboard;
     private AlertDialog clipboardDialog;
@@ -191,32 +193,38 @@ public class ControllerActivity extends Activity {
         receiver.getSettings().setMediaPlaybackRequiresUserGesture(false);
         receiver.setWebViewClient(new LocalReceiver());
         receiver.addJavascriptInterface(new ReceiverBridge(), "RomateLink");
+        files = new FileTransfer(this, receiver, appearance, () -> stop("选择文件超时，会话已结束。"));
+        receiver.addJavascriptInterface(files, "RomateFiles");
         stage.addView(receiver, new FrameLayout.LayoutParams(-1, -1));
 
         var statusBar = new LinearLayout(this);
         footer = statusBar;
         statusBar.setVisibility(View.GONE);
-        statusBar.setGravity(Gravity.CENTER_VERTICAL);
+        statusBar.setOrientation(LinearLayout.VERTICAL);
         statusBar.setPadding(appearance.dp(12), appearance.dp(4), appearance.dp(6), appearance.dp(4));
         statusBar.setBackground(appearance.shape(0xe7192b3d, 0x556b93ac, 16));
         status = appearance.label("先在 Windows 启动 Romate 主机。", 13, SessionAppearance.MUTED, false);
-        statusBar.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
-        audioButton = appearance.button("开启声音", false, true);
+        statusBar.addView(status, new LinearLayout.LayoutParams(-1, -2));
+        var actions = new LinearLayout(this);
+        actions.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        addSpaced(statusBar, actions, appearance.dp(4), -2);
+        audioButton = appearance.button("开启声音", false, false);
         audioButton.setVisibility(View.GONE);
         audioButton.setOnClickListener(view -> {
             playAudio = !playAudio;
             audioButton.setText(playAudio ? "静音" : "开启声音");
             receiver.evaluateJavascript("window.setReceiverAudio(" + generation + "," + playAudio + ")", null);
         });
-        statusBar.addView(audioButton, new LinearLayout.LayoutParams(-2, appearance.dp(48)));
+        addSessionAction(actions, audioButton, appearance);
         clipboardButton = appearance.button("剪贴板", false, false);
         clipboardButton.setVisibility(View.GONE);
         clipboardButton.setOnClickListener(view -> showClipboard());
-        statusBar.addView(clipboardButton, new LinearLayout.LayoutParams(-2, appearance.dp(48)));
+        addSessionAction(actions, clipboardButton, appearance);
+        addSessionAction(actions, files.button(), appearance);
         disconnect = appearance.button("断开", false, true);
         disconnect.setVisibility(View.GONE);
         disconnect.setOnClickListener(view -> stop("已断开。"));
-        statusBar.addView(disconnect, new LinearLayout.LayoutParams(-2, appearance.dp(48)));
+        addSessionAction(actions, disconnect, appearance);
         addSpaced(layout, footer, appearance.dp(12), -2);
 
         layout.setFocusableInTouchMode(true);
@@ -234,6 +242,16 @@ public class ControllerActivity extends Activity {
         var params = new LinearLayout.LayoutParams(-1, height);
         params.topMargin = top;
         parent.addView(child, params);
+    }
+
+    private static void addSessionAction(LinearLayout actions, Button button, SessionAppearance appearance) {
+        button.setMinWidth(appearance.dp(48));
+        button.setMinimumWidth(appearance.dp(48));
+        button.setMaxWidth(appearance.dp(64));
+        button.setPadding(appearance.dp(4), 0, appearance.dp(4), 0);
+        var params = new LinearLayout.LayoutParams(-2, appearance.dp(48));
+        params.setMarginStart(appearance.dp(2));
+        actions.addView(button, params);
     }
 
     private void showDesktop() {
@@ -268,6 +286,7 @@ public class ControllerActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         status.setText("正在准备连接…");
         int id = ++generation;
+        files.start(id);
         SessionOffer offered = current;
         offerWorker.execute(() -> {
             try {
@@ -307,6 +326,7 @@ public class ControllerActivity extends Activity {
 
     private void stop(String reason) {
         ++generation;
+        files.stop();
         setClipboardEpoch("");
         controlGranted = false;
         recovering = false;
@@ -476,10 +496,16 @@ public class ControllerActivity extends Activity {
         networkMonitor = null;
         networkPath = null;
         if (monitor != null) getSystemService(ConnectivityManager.class).unregisterNetworkCallback(monitor);
-        if (current != null) {
+        if (current != null && !files.isPicking()) {
             stop("已断开。");
         }
         super.onPause();
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        files.result(request, result, data);
     }
 
     @Override
@@ -489,6 +515,8 @@ public class ControllerActivity extends Activity {
         }
         offerWorker.shutdownNow();
         cancellations.shutdown();
+        files.destroy();
+        receiver.removeJavascriptInterface("RomateFiles");
         receiver.removeJavascriptInterface("RomateLink");
         receiver.destroy();
         super.onDestroy();
