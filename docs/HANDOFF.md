@@ -3,7 +3,8 @@
 当前版本能通过经 Windows 逐次确认的局域网会话，在 Android 观看真实桌面，并在单独授权后输入键鼠。API 35 的 `RomateLanApi35` 模拟器已覆盖关键路径。
 
 - 最新产品范围见需求文档。局域网通过设备 ID、已保存设备或邀请连接。 [产品需求](REQUIREMENTS.md#已保存设备的连接体验)
-- 公网试用版本为 0.1.24。独立的 `romate-release` systemd 服务在 TCP 8444 读取 `/srv/romate-updates`。发布用 `romate-release publish` 验证离线签名和实际包后切换公开清单。0.1.24 用 `config -spki-cert` 固定 TLS 公钥，可使用同一 TLS 私钥续签。公网仍使用原证书供旧包迁移。正式签名、信令 TLS 迁移与长期系统信任证书仍待设置。 [构建](BUILD_GUIDE.md#签名更新包) · [部署](DEPLOYMENT.md#更新分发服务)
+- 公网试用版本为 0.1.25。独立的 `romate-release` systemd 服务在 TCP 8444 读取 `/srv/romate-updates`。发布用 `romate-release publish` 验证离线签名和实际包后切换公开清单。0.1.24 起用 `config -spki-cert` 固定更新 TLS 公钥，可使用同一 TLS 私钥续签。公网仍使用原证书供旧包迁移。正式签名、信令 TLS 迁移与长期系统信任证书仍待设置。 [构建](BUILD_GUIDE.md#签名更新包) · [部署](DEPLOYMENT.md#更新分发服务)
+- 0.1.25 改进原会话换路，在信令提供 TURN 时可在 ICE Restart 中尝试中继，并记录首帧与恢复阶段。测试从直连切到 TURN TCP 后持续解码并保留既有授权。信令续签的未完成改动保留在标题为「romate: 暂存信令证书续签开发」的 Git stash。 [测试](TEST_PLAN.md#turn-中继兜底)
 - 0.1.23 的 WPF 更新窗口独立使用浅色背景，避免透明主窗口引起的黑底。`--version-appearance` 自检覆盖实际模态窗口和首页右下角版本号。Android 首页版本取自安装包元数据，放在设备列表滚动区下方。 [验收](TEST_PLAN.md#版本界面)
 - Windows 闲时自动安装使用 `pause-for-update` 请求主机停止接收，当前目录请求结束后才会进入 MSI 安装。用 `Test-WindowsIdleUpdate.ps1` 和一致的测试 MSI 产品标识复验。 [验收](TEST_PLAN.md#windows-闲时自动安装)
 - 0.1.14 的设备邀请链接采用 `romate://connect/<设备 ID>`，使用当前信令和原有认证流程。在 Android 首页粘贴，或由系统打开并填好设备 ID。Windows 两个新按钮共用私有剪贴板写入路径。 [验收](TEST_PLAN.md#临时密码和邀请链接复制)

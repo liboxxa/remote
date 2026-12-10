@@ -77,8 +77,12 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 	}
 	peer.OnConnectionStateChange(recovery.state)
 	bindSessionChannels(peer, stop, ready, controls, recovery, factory != nil)
+	var firstVideo sync.Once
 	writeVideo := func(sample media.Sample) (uint32, error) {
 		stamp, err := track.write(sample)
+		if err == nil {
+			firstVideo.Do(func() { report.send(hostEvent{Type: "video-started"}) })
+		}
 		if err != nil && recovery.inRecovery() {
 			return stamp, nil
 		}

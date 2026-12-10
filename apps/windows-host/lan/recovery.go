@@ -102,7 +102,7 @@ func (s *sessionRecovery) state(state webrtc.PeerConnectionState) {
 		if !s.supported {
 			s.stop()
 		} else {
-			s.pause(time.Now())
+			s.pause(time.Now(), "ice-disconnected")
 		}
 	}
 }
@@ -158,7 +158,7 @@ func (s *sessionRecovery) pulseReply(message string, now time.Time) {
 		return
 	}
 	if message == "pause" {
-		s.pause(now)
+		s.pause(now, "receiver-paused")
 		return
 	}
 	for index, probe := range s.probes {
@@ -187,10 +187,11 @@ func (s *sessionRecovery) tick(now time.Time) {
 		return
 	}
 	if s.pickerUntil.IsZero() && now.Sub(s.lastReply) >= heartbeatMiss {
-		s.pause(now)
+		s.pause(now, "heartbeat-timeout")
 	}
 	if !s.suspended.IsZero() && now.Sub(s.suspended) >= recoveryLimit {
 		log.Print("Network recovery window expired; sharing ended.")
+		s.report.send(hostEvent{Type: "recovery-expired"})
 		s.stop()
 		return
 	}
@@ -213,7 +214,7 @@ func sendHeartbeat(channel *webrtc.DataChannel, probe string) bool {
 }
 
 // pause and resume run under s.mu. The input receiver uses an independent lock.
-func (s *sessionRecovery) pause(now time.Time) {
+func (s *sessionRecovery) pause(now time.Time, reason string) {
 	if !s.suspended.IsZero() {
 		return
 	}
@@ -239,7 +240,7 @@ func (s *sessionRecovery) pause(now time.Time) {
 		_ = s.controls.SendText("paused")
 	}
 	log.Print("Network interrupted; remote input suspended.")
-	s.report.send(hostEvent{Type: "recovering"})
+	s.report.send(hostEvent{Type: "recovering", Text: reason})
 }
 
 func (s *sessionRecovery) resume() {
@@ -285,13 +286,15 @@ func (s *sessionRecovery) beginRestart() {
 	defer s.mu.Unlock()
 	s.restarting = true
 	s.probes = [3]heartbeatProbe{}
-	s.pause(time.Now())
+	s.pause(time.Now(), "ice-restart")
+	s.report.send(hostEvent{Type: "ice-restart"})
 }
 
 func (s *sessionRecovery) finishRestart() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.restarting = false
+	s.report.send(hostEvent{Type: "ice-restart-answer"})
 }
 
 func (s *sessionRecovery) grant(channel *webrtc.DataChannel) {

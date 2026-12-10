@@ -30,3 +30,24 @@ vm.runInContext("session.peer.connectionState = 'disconnected'; session.lastProb
 window.receiverPathChanged(7);
 assert.deepEqual(reports, [[7, 'recovering'], [7, 'restart-pending'], [7, 1]],
     'an actual outage still negotiates new ICE candidates in the same session');
+
+const routes = vm.runInContext(`(() => {
+    const iceServers = [
+        { urls: ['stun:relay.example.com'] },
+        { urls: ['turn:relay.example.com?transport=udp', 'turn:relay.example.com?transport=tcp'],
+            username: 'fixture-user', credential: 'fixture-credential' }
+    ];
+    const ordinary = { iceTransportPolicy: 'all', iceServers };
+    const relay = recoveryIceConfiguration(ordinary, iceServers);
+    const tcp = recoveryIceConfiguration(relay, iceServers);
+    return [recoveryIceConfiguration(ordinary, iceServers.slice(0, 1)), relay, tcp,
+        recoveryIceConfiguration(tcp, iceServers)];
+})()`, context);
+const [noRelay, relay, tcp, fallback] = JSON.parse(JSON.stringify(routes));
+assert.equal(noRelay.iceTransportPolicy, 'all', 'a local deployment with STUN only can still retry direct');
+assert.equal(relay.iceTransportPolicy, 'relay', 'a failed direct path should retry through TURN');
+assert.equal(relay.iceServers[0].urls.length, 2, 'normal relay can choose either transport');
+assert.deepEqual(tcp.iceServers[0].urls, ['turn:relay.example.com?transport=tcp'],
+    'failure on the first relay path should try TCP');
+assert.equal(tcp.iceServers[0].credential, 'fixture-credential');
+assert.equal(fallback.iceTransportPolicy, 'all', 'failure on TCP can try all paths again');

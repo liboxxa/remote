@@ -346,6 +346,8 @@ public class ControllerActivity extends Activity {
         receiver.addJavascriptInterface(files, "RomateFiles");
         stage.addView(receiver, new FrameLayout.LayoutParams(-1, -1));
         progress = new ConnectionProgress(this, appearance, this::disconnectByUser);
+        progress.setBackgroundColor(0xfff2f5f8);
+        progress.setClickable(true);
         stage.addView(progress, new FrameLayout.LayoutParams(-1, -1));
         metrics = appearance.label("", 11, 0xffffffff, false);
         metrics.setShadowLayer(appearance.dp(2), 0, appearance.dp(1), 0xff12151b);
@@ -417,6 +419,7 @@ public class ControllerActivity extends Activity {
         progress.setVisibility(View.GONE);
         landing.setVisibility(View.GONE);
         receiver.setVisibility(View.VISIBLE);
+        receiver.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
         sessionSettings.setVisibility(View.VISIBLE);
         updateInputTools();
         mode.setText(controlAvailable() ? "键鼠控制" : "仅观看");
@@ -572,6 +575,8 @@ public class ControllerActivity extends Activity {
         landing.setVisibility(View.GONE);
         footer.setVisibility(View.GONE);
         progress.show("正在准备连接…");
+        receiver.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        receiver.setVisibility(View.VISIBLE);
         submitted = false;
         connect.setEnabled(false);
         devices.setEnabled(false);
@@ -1417,6 +1422,9 @@ public class ControllerActivity extends Activity {
                     if (diagnostics != null) diagnostics.event("开始 ICE 重新协商");
                     Log.i("RomateRecovery", "ICE restart started");
                     connectionStatus("正在重新协商网络路径…");
+                } else if ("restart-relay".equals(message)) {
+                    if (diagnostics != null) diagnostics.event("尝试通过中继恢复");
+                    connectionStatus("正在尝试通过中继恢复…");
                 } else if ("restart-accepted".equals(message)) {
                     Log.i("RomateRecovery", "ICE restart answer applied");
                 } else if ("recovery-expired".equals(message)) {

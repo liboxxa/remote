@@ -3,6 +3,7 @@ let session;
 const clipboardLimit = 1000;
 const clipboardEpochLength = 16;
 const heartbeatDeadline = 3200;
+const restartAfterOutage = 1500;
 
 window.stopReceiver = function () {
     const previous = session;
@@ -556,7 +557,7 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
                 RomateLink.report(id, 'recovery-expired');
             } else if (!receiver.files.picking && now - receiver.lastProbe > heartbeatDeadline) {
                 holdReceiver(receiver);
-                if (now - receiver.recovering >= 5000) requestRestart(receiver);
+                if (now - receiver.recovering >= restartAfterOutage) requestRestart(receiver);
             }
         }, 500);
         const transceiver = peer.addTransceiver('video', { direction: 'recvonly' });
@@ -633,20 +634,43 @@ window.deferReceiverRestart = function (id, round) {
     session.tryRestartAfter = performance.now() + 1500;
 };
 
+function recoveryIceConfiguration(previous, iceServers) {
+    const automatic = { ...previous, iceServers, iceTransportPolicy: 'all' };
+    const isTurn = url => /^turns?:/i.test(url);
+    const isTurnTcp = url => /^turns:/i.test(url) || /[?&]transport=tcp(?:&|$)/i.test(url);
+    const wasRelay = previous.iceTransportPolicy === 'relay';
+    const hasUdpRelay = previous.iceServers.some(server => [].concat(server.urls).some(url =>
+        isTurn(url) && !isTurnTcp(url)));
+    if (wasRelay && !hasUdpRelay) return automatic;
+    const relay = iceServers.map(server => ({ ...server, urls: [].concat(server.urls).filter(url =>
+        isTurn(url) && (!wasRelay || isTurnTcp(url))) })).filter(server => server.urls.length > 0);
+    return relay.length ? { ...previous, iceServers: relay, iceTransportPolicy: 'relay' } : automatic;
+}
+
+async function gatherRestartOffer(peer, previous, configuration) {
+    peer.setConfiguration(configuration);
+    const offer = await peer.createOffer({ iceRestart: true });
+    if (!sameSessionRestart(previous, offer.sdp)) {
+        throw new Error('ICE 重启无法保留原来的会话身份');
+    }
+    await peer.setLocalDescription(offer);
+    return localOffer(peer, configuration.iceServers.length ? 7000 : 5000);
+}
+
 window.createReceiverRestart = async function (id, round, iceServers) {
     const receiver = session;
     if (receiver?.id !== id || receiver.restartRound !== round) return;
     const peer = receiver.peer;
     try {
         const previous = peer.currentLocalDescription.sdp;
-        peer.setConfiguration({ ...peer.getConfiguration(), iceServers });
-        const offer = await peer.createOffer({ iceRestart: true });
-        if (!sameSessionRestart(previous, offer.sdp)) {
-            throw new Error('ICE 重启无法保留原来的会话身份');
-        }
+        const configuration = recoveryIceConfiguration(peer.getConfiguration(), iceServers);
+        if (configuration.iceTransportPolicy === 'relay') RomateLink.report(id, 'restart-relay');
+        let complete = await gatherRestartOffer(peer, previous, configuration);
         if (session !== receiver) return;
-        await peer.setLocalDescription(offer);
-        const complete = await localOffer(peer, iceServers.length ? 10000 : 7000);
+        if (configuration.iceTransportPolicy === 'relay' && !/^a=candidate:.* typ relay\b/m.test(complete.sdp)) {
+            await peer.setLocalDescription({ type: 'rollback' });
+            complete = await gatherRestartOffer(peer, previous, { ...configuration, iceServers, iceTransportPolicy: 'all' });
+        }
         if (session === receiver) RomateLink.sendRestart(id, round,
             describeReceiver(complete.sdp, receiver));
     } catch (error) {

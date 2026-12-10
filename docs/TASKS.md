@@ -36,6 +36,7 @@
 | P1 | 从已绑定设备目录发起连接 | VERIFIED | 模拟器经 Windows 批准播放桌面，原进程接收并拒绝下一次请求 |
 | P1 | 原路径短时恢复与输入保护 | VERIFIED | 模拟器 7 秒丢包后恢复，26 秒丢包时结束，两端 Pion 验证输入释放和重新同步 |
 | P1 | ICE Restart 更换已批准会话的直连路径 | VERIFIED | 本机 HTTPS 信令和 Android API 35 隔离模拟器连续两次更换 UDP 端口，保留仅观看授权 |
+| P1 | 反复断流后的中继换路与诊断 | IMPLEMENTED | API 35 模拟器屏蔽直连 UDP 后恢复为 TURN TCP，持续解码并保留观看授权。原 Wi‑Fi 环境的实体手机待新版复测 |
 | P1 | 从直连切换到 TURN UDP 或 TCP | VERIFIED | 隔离模拟器分别屏蔽直连 UDP，原已批准会话经本机测试中继持续解码 |
 | P1 | 独立公网端点和真实网络切换 | TODO | 分开记录 NAT、直连、TURN UDP、TURN TCP/TLS 和 Wi-Fi/移动数据交接 |
 | P1 | Windows 系统音频与 Android 播放 | VERIFIED | 模拟器使用实际 WASAPI → Opus 链路验证独立审批、播放、静音和只批准画面的回归 |

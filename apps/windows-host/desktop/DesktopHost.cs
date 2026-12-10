@@ -640,9 +640,24 @@ namespace Romate.Desktop
                 case "recovering":
                     if (sharingScope != null)
                     {
-                        RecordDiagnostic("网络中断，开始恢复");
+                        var trigger = Text(data, "text");
+                        RecordDiagnostic(trigger == "heartbeat-timeout" ? "会话心跳超时，开始恢复" :
+                            trigger == "ice-disconnected" ? "ICE 路径断开，开始恢复" :
+                            trigger == "receiver-paused" ? "控制端暂停，开始恢复" : "网络中断，开始恢复");
                         Status("恢复中", "网络暂时中断", "正在恢复本次连接。");
                     }
+                    break;
+                case "video-started":
+                    if (sharingScope != null) RecordDiagnostic("主机已输出首帧视频");
+                    break;
+                case "ice-restart":
+                    if (sharingScope != null) RecordDiagnostic("收到 ICE 重新协商请求");
+                    break;
+                case "ice-restart-answer":
+                    if (sharingScope != null) RecordDiagnostic("已发送 ICE 重新协商应答");
+                    break;
+                case "recovery-expired":
+                    if (sharingScope != null) RecordDiagnostic("网络恢复超时");
                     break;
                 case "recovered":
                     if (sharingScope != null)
