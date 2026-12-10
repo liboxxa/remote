@@ -25,3 +25,5 @@ Windows 本地 NVENC 编码进程、Go/Pion 端点和 Android WebView 建立媒�
 Windows 和 Android 统一使用浅灰底、白色内容面与蓝色强调。Windows 主窗口显示本机、共享状态、逐次审批与退出入口，日常只需展开设置时才显示地址和端口。Windows 11 支持时使用系统 Acrylic。Android 首页提供已保存设备入口，并按需提示设备连接密码。WPF 窗口通过继承的标准管道与 Go 主机交换状态和审批，关闭窗口或到达管道 EOF 时收回会话。 [Windows 图形版](BUILD_GUIDE.md#windows-图形被控端) · [Windows Acrylic](https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/ne-dwmapi-dwm_systembackdrop_type)
 
 `-desktop-ui` 在标准输入接收一行 UTF‑8 JSON 设置，首行允许有 UTF‑8 BOM，后续沿用有序的本机操作命令。状态从标准输出按行发送为 JSON。Stderr 用于诊断。 [重定向标准输入的 .NET Framework 实现](https://github.com/microsoft/referencesource/blob/main/System/services/monitoring/system/diagnosticts/Process.cs)
+
+连接诊断在两端就地收集。Windows 使用图形主机已有的授权和会话状态事件，Android 使用现有 WebRTC 统计采样和本机恢复事件。各端最多保留一份结束的会话报告与 12 个最近事件。 [数据范围](SECURITY_DESIGN.md#连接诊断)

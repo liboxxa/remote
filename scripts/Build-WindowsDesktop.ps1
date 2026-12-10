@@ -26,6 +26,7 @@ if ($SignalOriginFile -and $SignalCertificate) {
 $compilerArguments += Join-Path $source 'DesktopHost.cs'
 $compilerArguments += Join-Path $source 'FileTransfer.cs'
 $compilerArguments += Join-Path $source 'HostProfile.cs'
+$compilerArguments += Join-Path $source 'HostDiagnostics.cs'
 $compilerArguments += Join-Path $source 'InstallChoices.cs'
 if ($Smoke) {
     $compilerArguments += '/main:Romate.Desktop.SmokeTest'

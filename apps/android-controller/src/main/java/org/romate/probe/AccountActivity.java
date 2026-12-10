@@ -339,6 +339,10 @@ public final class AccountActivity extends Activity {
             startActivity(new Intent(this, ControllerActivity.class));
             return true;
         });
+        menu.getMenu().add("上次连接诊断").setOnMenuItemClickListener(item -> {
+            SessionDiagnostics.showLatest(this);
+            return true;
+        });
         menu.show();
     }
 

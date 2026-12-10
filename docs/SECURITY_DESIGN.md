@@ -48,4 +48,8 @@ Windows 主窗口通过子进程继承的标准管道传递设置、核对码和
 
 文本剪贴板权限在 Windows 设置和本次确认中独立配置。新安装默认选中键鼠和剪贴板，升级时沿用用户已保存的权限。获准的连接需收到双端的自动同步允许，只读取此后新复制的纯文本，跳过本地敏感和排除标记。Android 只在会话界面获得焦点时读取。同步写入沿用系统敏感标记或剪贴板历史和云同步排除格式，以防回发。断网和结束时停用自动处理并清空预览，日志及审计不记录正文。 [Windows 剪贴板格式](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats#cloud-clipboard-and-clipboard-history-formats) · [Android 剪贴板](https://developer.android.com/develop/ui/views/touch-and-input/copy-paste)
 
+## 连接诊断
+
+报告由已知状态、时间和有界数值生成，各端把最近结束的报告保存在应用本地，用户可清除。候选地址只在 Android WebView 内用于识别 IPv4 或 IPv6，原始地址、凭证、邀请、设备 ID、剪贴板内容和详细错误文本均不写入报告。用户主动复制时沿用系统敏感或排除同步的剪贴板标记。 [验收](TEST_PLAN.md#连接诊断)
+
 文件传输需要 Windows 单独授权，接收每个文件时仍需在本机确认。网络消息只提供文件名和长度，目标路径由本地系统选择器提供。Windows 数据先写入临时文件，通过完整性校验后以不覆盖模式发布。Android 暂存在应用私有缓存，校验后由用户通过系统文件选择器保存。应用不请求广泛存储权限或持久化文件选择器的访问授权。断开会清理未完成传输，程序不会执行收到的文件。 [Android 存储访问框架](https://developer.android.com/training/data-storage/shared/documents-files)

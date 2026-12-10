@@ -20,7 +20,7 @@ vm.runInContext(script + `
 session = { id: 7, canRestart: true, metrics: 1, recovering: 0, restartRound: 0, nextRound: 1,
     tryRestartAfter: 0, peer: { connectionState: 'connected' }, lastProbe: 9950,
     pulse: { readyState: 'open', bufferedAmount: 0, send() {} },
-    files: { pause() {} }, input: { transport() {} } };
+    files: { pause() {} }, input: { transport() {} }, stats: { reset() {} } };
 `, context);
 
 window.receiverPathChanged(7);

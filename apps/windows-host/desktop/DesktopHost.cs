@@ -160,6 +160,7 @@ namespace Romate.Desktop
             SelectMode();
             Ui<Button>("OpenSettings").Click += delegate { OpenSettings(); };
             Ui<Button>("CloseSettings").Click += delegate { SetSetup(false); };
+            Ui<Button>("OpenDiagnostic").Click += delegate { OpenDiagnostic(); };
             Ui<Button>("StartShare").Click += StartShare;
             Ui<Button>("StopShare").Click += delegate {
                 resumeAfterStop = directoryMode && rememberSettings;
@@ -191,6 +192,9 @@ namespace Romate.Desktop
             trayMenu.Items.Add("打开 Romate", null, delegate { window.Dispatcher.BeginInvoke(new Action(Activate)); });
             trayStop = (Dialogs.ToolStripMenuItem)trayMenu.Items.Add("暂停接收连接", null,
                 delegate { window.Dispatcher.BeginInvoke(new Action(StopShare)); });
+            trayMenu.Items.Add("连接诊断", null, delegate {
+                window.Dispatcher.BeginInvoke(new Action(() => { Activate(); OpenDiagnostic(); }));
+            });
             trayMenu.Items.Add("退出 Romate", null, delegate { window.Dispatcher.BeginInvoke(new Action(Exit)); });
             trayStop.Enabled = false;
             tray.ContextMenuStrip = trayMenu;
@@ -236,6 +240,7 @@ namespace Romate.Desktop
                 clipboard.Click += delegate { EditClipboardAccess(); };
                 menu.Items.Add(control);
                 menu.Items.Add(clipboard);
+                menu.Items.Add(DiagnosticMenuItem());
                 var pause = new MenuItem { Header = "暂停接收连接" };
                 pause.Click += delegate { StopShare(); };
                 menu.Items.Add(pause);
@@ -251,6 +256,7 @@ namespace Romate.Desktop
                 setup.Click += delegate { SetSetup(true); };
                 menu.Items.Add(resume);
                 menu.Items.Add(setup);
+                menu.Items.Add(DiagnosticMenuItem());
                 menu.IsOpen = true;
                 return;
             }
@@ -465,6 +471,7 @@ namespace Romate.Desktop
                     if (!stopping && host.ExitCode != 0 && Ui<TextBlock>("Detail").Text.Length == 0)
                         Detail("共享程序意外退出。请检查网络配置和程序文件。");
                 }
+                FinishDiagnostic(stopping ? "本机停止共享" : started && host.ExitCode == 0 ? "会话结束" : "共享程序异常退出");
                 running = false;
                 pendingProfile = null;
                 ResetSession();
@@ -511,6 +518,7 @@ namespace Romate.Desktop
                     break;
                 case "online":
                     Detail("");
+                    FinishDiagnostic("会话结束，重新等待连接");
                     UpdateDashboard(data);
                     Ui<TextBlock>("SetupRequired").Visibility = Visibility.Collapsed;
                     Status("在线", "", "");
@@ -522,6 +530,7 @@ namespace Romate.Desktop
                 case "request":
                     var code = Text(data, "code");
                     if (!Regex.IsMatch(code, @"\A[0-9a-f]{8}\z")) return;
+                    RecordDiagnostic("收到连接申请");
                     Status("待确认", "", "");
                     approvalCode = code;
                     Ui<TextBlock>("ApprovalCode").Text = approvalCode;
@@ -544,6 +553,7 @@ namespace Romate.Desktop
                     if (rememberSettings) Activate();
                     break;
                 case "connecting":
+                    RecordDiagnostic(Flag(data, "password") ? "设备密码授权通过" : "本机确认连接");
                     Status("连接中", "正在建立连接", Flag(data, "password") ?
                         "已核验设备签名和连接密码。" : "已在 Windows 确认本次共享。");
                     break;
@@ -553,6 +563,8 @@ namespace Romate.Desktop
                     if (Flag(data, "audio")) sharingScope += " · 已授权系统声音";
                     if (Flag(data, "clipboard")) sharingScope += " · 已授权文本剪贴板";
                     if (Flag(data, "files")) sharingScope += " · 已授权文件传输";
+                    RecordDiagnostic("会话已连接");
+                    diagnosticScope = sharingScope;
                     Status("共享中", "已连接", sharingScope);
                     break;
                 case "clipboard-ready":
@@ -592,16 +604,26 @@ namespace Romate.Desktop
                     }
                     break;
                 case "recovering":
-                    if (sharingScope != null) Status("恢复中", "网络暂时中断", "正在恢复本次连接。");
+                    if (sharingScope != null)
+                    {
+                        RecordDiagnostic("网络中断，开始恢复");
+                        Status("恢复中", "网络暂时中断", "正在恢复本次连接。");
+                    }
                     break;
                 case "recovered":
-                    if (sharingScope != null) Status("共享中", "已重新连接", sharingScope);
+                    if (sharingScope != null)
+                    {
+                        RecordDiagnostic("网络已恢复");
+                        Status("共享中", "已重新连接", sharingScope);
+                    }
                     break;
                 case "declined":
+                    FinishDiagnostic("连接未获批准");
                     Status("无法连接", "连接未获批准", "");
                     Detail("连接被拒绝或确认已超时。");
                     break;
                 case "retrying":
+                    FinishDiagnostic("本次连接失败，正在重新上线");
                     Status("恢复中", "正在重新上线", "正在连接信令服务。");
                     Ui<TextBlock>("TemporaryPassword").Text = "—";
                     Detail(Text(data, "text"));
@@ -610,6 +632,7 @@ namespace Romate.Desktop
                     Detail("邀请已过期，请重新开始共享。");
                     break;
                 case "error":
+                    if (diagnosticTimer != null) RecordDiagnostic("共享程序报告错误");
                     Detail(Text(data, "text"));
                     break;
             }

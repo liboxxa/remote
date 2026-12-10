@@ -255,6 +255,7 @@
                         <StackPanel x:Name="Settings">
                             <DockPanel>
                                 <Button x:Name="CloseSettings" DockPanel.Dock="Right" Content="返回" />
+                                <Button x:Name="OpenDiagnostic" DockPanel.Dock="Right" Content="连接诊断" Margin="0,0,8,0" />
                                 <TextBlock Text="设置" FontSize="19" FontWeight="SemiBold" VerticalAlignment="Center" />
                             </DockPanel>
                             <TextBlock x:Name="HostName" Visibility="Collapsed" />

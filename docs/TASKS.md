@@ -22,6 +22,7 @@
 | P0 | Windows 到 Android 局域网桌面观看 | VERIFIED | DXGI、NVENC、Pion 与 API 35 模拟器，实际 H.264 解码 |
 | P0 | 局域网一次性邀请和主机确认 | VERIFIED | 拒绝错误证书，核对码一致，实时会话可由 Android 退出 |
 | P0 | 局域网键鼠与断线释放 | VERIFIED | 模拟器发送实际点击和文字，强制终止后 Windows 释放鼠标。Go 测试覆盖键盘释放及仅观看拒绝输入 |
+| P1 | 两端本地连接诊断 | VERIFIED | Windows WPF 核对实际弹窗与脱敏存取。API 35 模拟器核对实际码流与断网恢复、保留最近报告、复制和清除 |
 | P1 | 基础 CI | VERIFIED | Windows 与 Android 作业均有通过记录 |
 | P1 | HTTPS 信令与加密 SDP 邀请 | VERIFIED | 本机信令与 Android API 35 模拟器完成授权、视频解码和主动断开 |
 | P1 | 公网信令与短期 TURN 凭证 | VERIFIED | 独立 HTTPS 204，公网 Coturn UDP、TCP、TLS 中继通过 H.264 RTP 及数据测试，模拟器验证实际 TURN UDP 画面 |

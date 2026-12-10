@@ -35,6 +35,8 @@ jobs:
           node scripts/Test-DesktopInput.js
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/Test-ReceiverRecovery.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/Test-ReceiverStats.js
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.3'

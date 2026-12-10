@@ -36,6 +36,7 @@ namespace Romate.Desktop
             try
             {
                 var controller = new DesktopHost(window, false);
+                TestDiagnostics(arguments[0]);
                 ((TextBlock)window.FindName("HostName")).Text = "测试电脑";
                 var address = (ComboBox)window.FindName("LanAddress");
                 address.ItemsSource = new[] { "192.168.1.20" };
@@ -160,6 +161,60 @@ namespace Romate.Desktop
                 return 0;
             }
             finally { window.Close(); app.Shutdown(); }
+        }
+
+        private static void TestDiagnostics(string output)
+        {
+            string profile = Path.Combine(output, "diagnostics-" + Guid.NewGuid().ToString("N"));
+            var window = DesktopHost.LoadWindow();
+            var host = new DesktopHost(window, true, profile);
+            try
+            {
+                host.Receive(new Dictionary<string, object> {
+                    { "type", "request" }, { "text", "private-fixture-client" }, { "code", "cafe1234" }
+                });
+                host.Receive(new Dictionary<string, object> { { "type", "connecting" } });
+                host.Receive(new Dictionary<string, object> { { "type", "sharing" }, { "control", true } });
+                host.Receive(new Dictionary<string, object> { { "type", "recovering" } });
+                host.Receive(new Dictionary<string, object> { { "type", "recovered" } });
+                host.Receive(new Dictionary<string, object> {
+                    { "type", "error" }, { "text", "fixture-error https://192.0.2.10/secret" }
+                });
+                string active = host.DiagnosticReport();
+                if (!active.Contains("已授权  桌面和键鼠控制") || !active.Contains("网络已恢复") ||
+                    active.Contains("cafe1234") || active.Contains("private-fixture-client") || active.Contains("192.0.2.10"))
+                    throw new InvalidOperationException("The host diagnostics omitted events or leaked request details.");
+                if (File.Exists(Path.Combine(profile, "last-session.txt")))
+                    throw new InvalidOperationException("An active session must not overwrite the most recent completed report.");
+                host.Receive(new Dictionary<string, object> { { "type", "online" } });
+                window.Show();
+                string visibleReport = null;
+                window.Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => {
+                    foreach (Window child in Application.Current.Windows)
+                    {
+                        if (child.Owner != window || child.Title != "上次连接诊断") continue;
+                        visibleReport = ((TextBox)((DockPanel)child.Content).Children[1]).Text;
+                        child.Close();
+                        break;
+                    }
+                }));
+                ((Button)window.FindName("OpenDiagnostic")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                if (visibleReport == null || !visibleReport.Contains("会话结束，重新等待连接"))
+                    throw new InvalidOperationException("The Windows settings did not display the latest report.");
+            }
+            finally { host.Exit(); }
+
+            var nextWindow = DesktopHost.LoadWindow();
+            var restarted = new DesktopHost(nextWindow, true, profile);
+            try
+            {
+                string latest = restarted.DiagnosticReport();
+                if (latest == null || !latest.Contains("本机确认连接") || !latest.Contains("网络已恢复") ||
+                    !restarted.ClearDiagnosticReport() || restarted.DiagnosticReport() != null)
+                    throw new InvalidOperationException("The Windows report did not persist and clear correctly.");
+                Console.WriteLine("Windows displayed, retained and cleared a sanitized session diagnostic report.");
+            }
+            finally { restarted.Exit(); }
         }
 
         private static void TestEditableControl()

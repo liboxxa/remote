@@ -28,6 +28,32 @@ def open_session_drawer(find_node, tap):
         tap(entry)
 
 
+def verify_diagnostics(find_node, tap, path, current, recovered=False):
+    if current:
+        open_session_drawer(find_node, tap)
+    label = "连接诊断" if current else "上次连接诊断"
+    tap(find_node(lambda node: node.get("text") == label))
+
+    def valid_report(node):
+        report = node.get("text", "")
+        return (report.startswith("开始时间") and "收到首帧" in report and "网络往返时间" in report
+                and re.search(r"视频接收码率\s+[1-9][0-9]* kbps", report))
+
+    report = find_node(valid_report)["text"]
+    if path and ("连接路径  " + path) not in report:
+        raise RuntimeError("Connection diagnostics did not match the selected route")
+    if re.search(r"\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b|://|\bsdp\b", report, re.IGNORECASE):
+        raise RuntimeError("Connection diagnostics disclosed raw network information")
+    if recovered and ("网络中断，开始恢复" not in report or "视频恢复" not in report):
+        raise RuntimeError("Connection diagnostics did not record the outage and recovery")
+    if not current and not any(state in report for state in ("本端主动结束", "主机结束会话")):
+        raise RuntimeError("Connection diagnostics did not record how the session ended")
+    tap(find_node(lambda node: node.get("text") == ("关闭" if current else "复制报告")))
+    if current:
+        tap(find_node(lambda node: node.get("text") == "关闭设置"))
+    return report
+
+
 def verify_clipboard(adb, find_node, tap, host_event, host_command, previous_epoch=None, sync=False):
     epoch = host_event("clipboard-ready")["code"]
     if not re.fullmatch(r"[a-f0-9]{16}", epoch) or epoch == previous_epoch:
@@ -691,6 +717,7 @@ def main():
     parser.add_argument("--legacy-audio", action="store_true", help="verify local mute against a host without capture control")
     parser.add_argument("--desktop", action="store_true", help="verify the actual supervised desktop")
     parser.add_argument("--desktop-events", action="store_true", help="use the Windows app's local event and command interface")
+    parser.add_argument("--diagnostics", action="store_true", help="verify live and most recent Android connection diagnostics")
     clipboard = parser.add_mutually_exclusive_group()
     clipboard.add_argument("--clipboard", action="store_true", help="exchange synthetic text with the emulator")
     parser.add_argument("--clipboard-sync", action="store_true", help="also verify Android automatic clipboard sync")
@@ -725,6 +752,8 @@ def main():
     args = parser.parse_args()
     if args.control and not args.desktop:
         parser.error("--control requires --desktop")
+    if args.diagnostics and (args.control or args.deny_session or args.expect_revoked or (args.loss_seconds or 0) >= 25):
+        parser.error("--diagnostics requires a regular connected session and clean disconnect")
     if args.virtual_input and not args.control:
         parser.error("--virtual-input requires --control")
     if args.clipboard_sync and not args.clipboard:
@@ -1144,6 +1173,9 @@ def main():
                       f"{result['text']}", flush=True)
                 if args.clipboard:
                     verify_clipboard(adb, find_node, tap, host_event, host_command, clipboard_epoch)
+            diagnostic_route = "中继" if args.restart_relay else {"direct": "直连", "relay": "中继"}.get(args.expect_path)
+            if args.diagnostics:
+                verify_diagnostics(find_node, tap, diagnostic_route, current=True, recovered=bool(args.loss_seconds))
             if args.stop_on_host:
                 host_command("stop")
                 find_node(lambda n: n.get("text") == "主机会话已结束。", 18)
@@ -1158,6 +1190,26 @@ def main():
             if host.wait(timeout=12) != 0:
                 raise RuntimeError("Windows host did not exit cleanly")
             print(f"{'Windows Stop' if args.stop_on_host else 'Android disconnect'} ended the session.", flush=True)
+            if args.diagnostics:
+                adb("shell", "am", "force-stop", "org.romate.probe")
+                adb("shell", "am", "start", "-W", "-n", ACTIVITY)
+                report = verify_diagnostics(find_node, tap, diagnostic_route, current=False,
+                                            recovered=bool(args.loss_seconds))
+                tap(find_node(lambda node: node.get("class") == "android.widget.EditText"))
+                adb("shell", "input", "keyevent", "KEYCODE_PASTE")
+                # The invite input masks the pasted diagnostic text in accessibility output.
+                clipboard_size = min(len(report.encode("utf-16-le")) // 2, 512)
+                find_node(lambda node: node.get("class") == "android.widget.EditText"
+                          and node.get("password") == "true" and len(node.get("text", "")) == clipboard_size)
+                adb("shell", "input", "keycombination", "KEYCODE_CTRL_LEFT", "KEYCODE_A")
+                adb("shell", "input", "keyevent", "KEYCODE_DEL")
+                adb("shell", "input", "keyevent", "KEYCODE_BACK")
+                tap(find_node(lambda node: node.get("text") == "上次连接诊断"))
+                tap(find_node(lambda node: node.get("text") == "清除记录"))
+                tap(find_node(lambda node: node.get("text") == "上次连接诊断"))
+                find_node(lambda node: node.get("text") == "暂无连接报告。")
+                tap(find_node(lambda node: node.get("text") == "关闭"))
+                print("Android reported live WebRTC stats, retained the report after restart, copied and cleared it.", flush=True)
         finally:
             if host.poll() is None:
                 try:

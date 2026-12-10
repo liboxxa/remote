@@ -251,10 +251,8 @@ function handleAudioMessage(receiver, message) {
     }
 }
 
-function reportAudio(receiver, reports) {
-    const inbound = reports.find(report => report.type === 'inbound-rtp' && report.kind === 'audio' &&
-        report.totalSamplesReceived > 0);
-    if (!inbound) return;
+function reportAudio(receiver, inbound) {
+    if (!(inbound?.totalSamplesReceived > 0)) return;
     if (!receiver.audioReady) {
         receiver.audioReady = true;
         RomateLink.report(receiver.id, 'audio-ready');
@@ -327,22 +325,15 @@ async function reportStats(receiver) {
             const pair = stats.get(transport?.selectedCandidatePairId);
             const local = stats.get(pair?.localCandidateId);
             const remote = stats.get(pair?.remoteCandidateId);
-            const path = local?.candidateType === 'relay' || remote?.candidateType === 'relay'
-                ? 'relay' : (local?.candidateType && remote?.candidateType ? 'direct' : '');
-            const protocol = local?.candidateType === 'relay' ? (local.relayProtocol ?? '')
-                : (path === 'direct' ? (local.protocol ?? '') : '');
-            const rtt = pair?.currentRoundTripTime;
-            const previous = receiver.videoSample;
-            receiver.videoSample = { id: inbound.id, when: inbound.timestamp, frames: inbound.framesDecoded };
-            const elapsed = inbound.timestamp - previous?.when;
-            const fps = previous?.id === inbound.id && elapsed > 0 && elapsed <= 3000 &&
-                inbound.framesDecoded >= previous.frames
-                ? Math.round(1000 * (inbound.framesDecoded - previous.frames) / elapsed) : -1;
+            const audio = reports.find(report => report.type === 'inbound-rtp' && report.kind === 'audio' &&
+                report.totalSamplesReceived > 0);
+            const sample = receiver.stats.sample(inbound, audio, transport, pair, local, remote);
             RomateLink.updateVideo(receiver.id, inbound.framesDecoded,
-                screenVideo.videoWidth, screenVideo.videoHeight, path, protocol,
-                Number.isFinite(rtt) && rtt >= 0 ? Math.round(rtt * 1000) : -1, fps);
-            reportQuality(receiver, inbound, pair?.id, rtt);
-            reportAudio(receiver, reports);
+                screenVideo.videoWidth, screenVideo.videoHeight, sample.path, sample.protocol,
+                sample.rttMs === null ? -1 : Math.round(sample.rttMs),
+                sample.decodedFps === null ? -1 : Math.round(sample.decodedFps), JSON.stringify(sample));
+            reportQuality(receiver, inbound, pair?.id, pair?.currentRoundTripTime);
+            reportAudio(receiver, audio);
         }
     } catch {
         // 统计读取可与关闭并发，连接状态负责发送断开事件。
@@ -407,7 +398,7 @@ function holdReceiver(receiver) {
     receiver.recovering = performance.now();
     receiver.resumeFrames = null;
     receiver.qualitySample = null;
-    receiver.videoSample = null;
+    receiver.stats.reset();
     screenVideo.muted = true;
     receiver.input.transport(false);
     clearReceiverClipboard(receiver);
@@ -487,7 +478,8 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
             canRestart: false, restartRound: 0, nextRound: 1, tryRestartAfter: 0, remoteSDP: null,
             remoteMedia: new MediaStream(), audioReady: false, playAudio: false, audioLogged: false, audioEnergy: 0,
             audioOnDemand: false, audioSequence: 0, sentAudioSequence: 0,
-            qualityMode: '', qualityTiers: '', qualitySample: null, pendingQuality: null, videoSettings: null, videoSample: null,
+            qualityMode: '', qualityTiers: '', qualitySample: null, pendingQuality: null, videoSettings: null,
+            stats: new ReceiverStats(),
             resolutionMode: '', pendingResolution: null,
             displays: [], displayActive: '', displayWaiting: false,
             highRefresh, fullHD, ultraHD, quadHD, ultraHD60

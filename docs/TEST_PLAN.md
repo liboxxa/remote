@@ -151,6 +151,19 @@ python scripts/Test-LanEmulator.py --listen 192.168.1.30:8443 --desktop --deskto
 
 `Test-LanEmulator.py --listen 192.168.1.30:8443 --desktop --control --virtual-input` 通过专用 WinForms 编辑窗口实测双击后的文字输入及映射后的虚拟右键。仅使用 `--desktop --control` 时，额外验证 Android 被强制结束后释放远端鼠标。脚本只在测试窗口可见且目标坐标可达时输入。
 
+## 连接诊断
+
+```powershell
+node scripts/Test-ReceiverStats.js
+python scripts/Test-LanEmulator.py --listen 192.168.1.30:8443 --desktop --diagnostics --expect-path direct --loss-seconds 7
+$smoke = ./scripts/Build-WindowsDesktop.ps1 -Smoke
+& $smoke out/windows/diagnostics-smoke
+```
+
+将监听地址替换为本机的 LAN 地址。Android 会话侧栏的「连接诊断」显示实际路径、网络 RTT、抖动、最近采样视频丢包、视频和音频接收码率、解码时长、缓冲及可用的帧率和卡顿指标。取不到的指标不显示。RTT 表示网络往返时间。Node 测试覆盖计数重置、跨路径和恢复后取样、单位转换和地址脱敏，指标定义参照 WebRTC Stats。 [W3C WebRTC Stats](https://www.w3.org/TR/webrtc-stats/)
+
+API 35 模拟器在真 Windows 桌面会话暂停 UDP 7 秒后恢复，并核对实时路径、实际码率、断线恢复事件、重启后的最近报告、主动复制及清除。Windows WPF 自检向正常状态处理入口注入授权、恢复和错误事件，检查设置弹窗、持久化、脱敏和清除，并验证后端环回启动停止。
+
 ## 文件传输
 
 使用专用 Android 模拟器和新构建的图形主机。将地址换为本机私有 IPv4 和端口。

@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ClipDescription;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.media.MediaCodecInfo;
@@ -59,6 +60,7 @@ public class ControllerActivity extends Activity {
             "/receiver.js", "text/javascript",
             "/file-transfer.js", "text/javascript",
             "/desktop-input.js", "text/javascript",
+            "/receiver-stats.js", "text/javascript",
             "/receiver.css", "text/css");
     private static final Map<String, String> SECURITY_HEADERS = Map.of(
             "Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; "
@@ -69,6 +71,7 @@ public class ControllerActivity extends Activity {
     private EditText invitation;
     private TextView status;
     private TextView metrics;
+    private SessionDiagnostics diagnostics;
     private Button metricsToggle;
     private Button sessionSettings;
     private View settingsDrawer;
@@ -239,6 +242,11 @@ public class ControllerActivity extends Activity {
             metrics.setVisibility(showMetrics || recovering || displayWaiting ? View.VISIBLE : View.GONE);
         });
         addSessionAction(toolbar, metricsToggle, appearance);
+        var diagnosticButton = appearance.button("连接诊断", false, false);
+        diagnosticButton.setOnClickListener(view -> {
+            if (diagnostics != null) diagnostics.show();
+        });
+        addSessionAction(toolbar, diagnosticButton, appearance);
         inputKeyboard = appearance.button("键盘", false, false);
         inputKeyboard.setVisibility(View.GONE);
         inputKeyboard.setOnClickListener(view -> inputTool("keyboard"));
@@ -295,6 +303,9 @@ public class ControllerActivity extends Activity {
         devices = appearance.button("设备绑定管理", false, false);
         devices.setOnClickListener(view -> showDevices());
         addSpaced(card, devices, appearance.dp(8), appearance.dp(48));
+        var lastDiagnostic = appearance.button("上次连接诊断", false, false);
+        lastDiagnostic.setOnClickListener(view -> SessionDiagnostics.showLatest(this));
+        addSpaced(card, lastDiagnostic, appearance.dp(8), appearance.dp(48));
         var probe = appearance.button("本地解码测试", false, false);
         probe.setOnClickListener(view -> startActivity(new Intent(this, ProbeActivity.class)));
         addSpaced(card, probe, appearance.dp(8), appearance.dp(48));
@@ -323,7 +334,7 @@ public class ControllerActivity extends Activity {
         receiver.getSettings().setMediaPlaybackRequiresUserGesture(false);
         receiver.setWebViewClient(new LocalReceiver());
         receiver.addJavascriptInterface(new ReceiverBridge(), "RomateLink");
-        files = new FileTransfer(this, receiver, appearance, () -> stop("选择文件超时，会话已结束。"));
+        files = new FileTransfer(this, receiver, appearance, () -> stop("选择文件超时，会话已结束。", "文件选择超时"));
         receiver.addJavascriptInterface(files, "RomateFiles");
         stage.addView(receiver, new FrameLayout.LayoutParams(-1, -1));
         progress = new ConnectionProgress(this, appearance, this::disconnectByUser);
@@ -393,6 +404,7 @@ public class ControllerActivity extends Activity {
 
     private void showDesktop() {
         if (desktopShown) return;
+        if (diagnostics != null) diagnostics.event("收到首帧");
         desktopShown = true;
         progress.setVisibility(View.GONE);
         landing.setVisibility(View.GONE);
@@ -523,7 +535,7 @@ public class ControllerActivity extends Activity {
     }
 
     protected void disconnectByUser() {
-        stop("已断开。");
+        stop("已断开。", "本端主动结束");
     }
 
     private void connect() {
@@ -538,6 +550,7 @@ public class ControllerActivity extends Activity {
             status.setText(invalid.getMessage());
             return;
         }
+        diagnostics = new SessionDiagnostics(this);
         invitation.setText("");
         header.setVisibility(View.GONE);
         landing.setVisibility(View.GONE);
@@ -579,7 +592,7 @@ public class ControllerActivity extends Activity {
             } catch (Exception failure) {
                 runOnUiThread(() -> {
                     if (id == generation && current == offered) {
-                        stop("连接失败 · " + failure.getMessage());
+                        stop("连接失败 · " + failure.getMessage(), "连接失败");
                     }
                 });
             }
@@ -606,7 +619,11 @@ public class ControllerActivity extends Activity {
                 .show()).show();
     }
 
-    private void stop(String reason) {
+    private void stop(String reason, String diagnosticEvent) {
+        if (diagnostics != null) {
+            diagnostics.finish(diagnosticEvent);
+            diagnostics = null;
+        }
         setFullscreen(false);
         desktopShown = false;
         openSessionSettings(false);
@@ -875,11 +892,15 @@ public class ControllerActivity extends Activity {
     }
 
     private void writePrivateClipboard(String text) {
-        var clip = ClipData.newPlainText("Romate", text);
+        writePrivateClipboard(this, "Romate", text);
+    }
+
+    static void writePrivateClipboard(Context context, String label, String text) {
+        var clip = ClipData.newPlainText(label, text);
         var extras = new PersistableBundle();
         extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
         clip.getDescription().setExtras(extras);
-        getSystemService(ClipboardManager.class).setPrimaryClip(clip);
+        context.getSystemService(ClipboardManager.class).setPrimaryClip(clip);
     }
 
     private static String plainClipboard(ClipData clip) {
@@ -1003,7 +1024,7 @@ public class ControllerActivity extends Activity {
         networkPath = null;
         if (monitor != null) getSystemService(ConnectivityManager.class).unregisterNetworkCallback(monitor);
         if (current != null && !files.isPicking()) {
-            stop("已断开。");
+            stop("已断开。", "离开会话页面");
         }
         super.onPause();
     }
@@ -1017,7 +1038,7 @@ public class ControllerActivity extends Activity {
     @Override
     protected void onDestroy() {
         if (current != null) {
-            stop("已断开。");
+            stop("已断开。", "会话页面关闭");
         }
         offerWorker.shutdownNow();
         cancellations.shutdown();
@@ -1191,7 +1212,7 @@ public class ControllerActivity extends Activity {
 
         @JavascriptInterface
         public void updateVideo(int id, int frames, int width, int height, String path, String protocol,
-                                int rttMillis, int decodedFps) {
+                                int rttMillis, int decodedFps, String sample) {
             if (frames > 0 && width > 0 && width <= 3840 && height > 0 && height <= 2160) {
                 String route = "relay".equals(path) ? "中继" : "direct".equals(path) ? "直连" : "";
                 String transport = switch (protocol == null ? "" : protocol) {
@@ -1206,6 +1227,7 @@ public class ControllerActivity extends Activity {
                 runOnUiThread(() -> {
                     if (id == generation && current != null && !displayWaiting) {
                         showDesktop();
+                        if (diagnostics != null) diagnostics.sample(width, height, sample);
                         String description = (controlAvailable() ? "键鼠已授权" : "已连接") + " · H.264 "
                                 + width + "×" + height + " · 已解码 " + frames + " 帧" + pacing + network;
                         String fps = decodedFps >= 0 ? decodedFps + " FPS" : "";
@@ -1348,6 +1370,7 @@ public class ControllerActivity extends Activity {
                 } else if ("connected".equals(message)) {
                     if (recovering) {
                         recovering = false;
+                        if (diagnostics != null) diagnostics.event("视频恢复");
                         Log.i("RomateRecovery", "Video resumed");
                     }
                     qualityButton.setEnabled(true);
@@ -1359,6 +1382,7 @@ public class ControllerActivity extends Activity {
                     else progress.update("正在接收桌面画面…");
                 } else if ("recovering".equals(message)) {
                     recovering = true;
+                    if (diagnostics != null) diagnostics.event("网络中断，开始恢复");
                     qualityButton.setEnabled(false);
                     fpsButton.setEnabled(false);
                     resolutionButton.setEnabled(false);
@@ -1374,15 +1398,17 @@ public class ControllerActivity extends Activity {
                     if (desktopShown) updateInputTools();
                     if (!recovering) mode.setText("仅观看");
                 } else if ("restart-pending".equals(message)) {
+                    if (diagnostics != null) diagnostics.event("开始 ICE 重新协商");
                     Log.i("RomateRecovery", "ICE restart started");
                     connectionStatus("正在重新协商网络路径…");
                 } else if ("restart-accepted".equals(message)) {
                     Log.i("RomateRecovery", "ICE restart answer applied");
                 } else if ("recovery-expired".equals(message)) {
-                    stop("网络恢复超时，会话已结束。");
+                    stop("网络恢复超时，会话已结束。", "网络恢复超时");
+                } else if ("ended".equals(message)) {
+                    stop("主机会话已结束。", "主机结束会话");
                 } else {
-                    stop("ended".equals(message) ? "主机会话已结束。"
-                            : "连接失败 · " + (message == null ? "协商错误" : message));
+                    stop("连接失败 · " + (message == null ? "协商错误" : message), "连接失败");
                 }
             });
         }
