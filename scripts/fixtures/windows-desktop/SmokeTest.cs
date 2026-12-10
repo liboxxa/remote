@@ -194,6 +194,18 @@ namespace Romate.Desktop
         {
             var updater = new ReleaseUpdates();
             if (!updater.Configured) throw new InvalidOperationException("The test build has no release channel.");
+            if (expectedVersion == "reject-tls")
+            {
+                try { updater.Check(); }
+                catch (WebException error)
+                {
+                    if (error.Status != WebExceptionStatus.TrustFailure &&
+                        error.Status != WebExceptionStatus.SecureChannelFailure) throw;
+                    Console.WriteLine("Windows rejected the HTTPS test certificate.");
+                    return;
+                }
+                throw new InvalidOperationException("Windows accepted an unexpected HTTPS certificate.");
+            }
             if (expectedVersion == "reject-manifest")
             {
                 try { updater.Check(); }

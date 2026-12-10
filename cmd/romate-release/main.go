@@ -29,6 +29,8 @@ const maxPackageSize = 128 << 20
 var versionPattern = regexp.MustCompile(`^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,4})$`)
 var fingerprintPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
+const publicKeyPinPrefix = "spki-sha256:"
+
 type packageInfo struct {
 	Size   int64  `json:"size"`
 	SHA256 string `json:"sha256"`
@@ -71,14 +73,29 @@ func run(args []string) error {
 	case "config":
 		base := flags.String("base", "", "HTTPS release directory with a trailing slash")
 		pin := flags.String("pin", "", "optional SHA-256 of the exact HTTPS test certificate")
+		spkiCert := flags.String("spki-cert", "", "optional public PEM certificate to pin its TLS public key")
 		if err := parse(flags, args[1:], keyPath); err != nil {
 			return err
+		}
+		certificatePin := *pin
+		if certificatePin != "" && !fingerprintPattern.MatchString(certificatePin) {
+			return errors.New("invalid TLS certificate fingerprint")
+		}
+		if *spkiCert != "" {
+			if certificatePin != "" {
+				return errors.New("use only one of -pin and -spki-cert")
+			}
+			var err error
+			certificatePin, err = certificatePublicKeyPin(*spkiCert)
+			if err != nil {
+				return err
+			}
 		}
 		key, err := readKey(*keyPath)
 		if err != nil {
 			return err
 		}
-		return writeConfig(os.Stdout, key.PublicKey, *base, *pin)
+		return writeConfig(os.Stdout, key.PublicKey, *base, certificatePin)
 	case "sign":
 		dir := flags.String("packages", "", "directory containing both installer packages")
 		version := flags.String("version", "", "three-part release version")
@@ -137,15 +154,29 @@ func readKey(path string) (*rsa.PrivateKey, error) {
 	return key, nil
 }
 
+func certificatePublicKeyPin(path string) (string, error) {
+	input, err := readBounded(path, 64<<10)
+	if err != nil {
+		return "", err
+	}
+	block, remaining := pem.Decode(input)
+	if block == nil || block.Type != "CERTIFICATE" || strings.TrimSpace(string(remaining)) != "" {
+		return "", errors.New("expected one public PEM certificate")
+	}
+	certificate, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256(certificate.RawSubjectPublicKeyInfo)
+	return publicKeyPinPrefix + hex.EncodeToString(digest[:]), nil
+}
+
 func writeConfig(out io.Writer, key rsa.PublicKey, base, pin string) error {
 	endpoint, err := url.Parse(base)
 	if err != nil || endpoint.Scheme != "https" || endpoint.Hostname() == "" || endpoint.User != nil ||
 		endpoint.RawQuery != "" || endpoint.ForceQuery || endpoint.Fragment != "" ||
 		len(base) > 512 || !strings.HasSuffix(endpoint.EscapedPath(), "/") {
 		return errors.New("expected an HTTPS release directory with a trailing slash")
-	}
-	if pin != "" && !fingerprintPattern.MatchString(pin) {
-		return errors.New("invalid TLS certificate fingerprint")
 	}
 	return json.NewEncoder(out).Encode(map[string]string{
 		"base": base, "modulus": base64.StdEncoding.EncodeToString(key.N.Bytes()), "pin": pin,

@@ -81,6 +81,10 @@
 
 运行 `Romate.DesktopSmoke.exe <测试目录> --version-appearance`。自检令主窗口启用透明背景，再打开实际的「版本与更新」弹窗，核对浅色背景的渲染像素、正文颜色和当前版本。自检核对首页版本号的内容与右下角位置，并输出两张界面图。Android 在模拟器打开首页，用 `uiautomator dump` 检查右下角文字，并与 `dumpsys package org.romate.probe` 的 `versionName` 比对。
 
+### 试用更新证书续签
+
+在隔离的 HTTPS 更新地址准备两张有效期或序列号不同但公钥相同的证书、同主机不同公钥的证书、同公钥不同主机名的证书和同公钥的过期证书。用同一份有效的签名发布目录分别运行 `romate-release serve`。用首张证书和 `config -spki-cert` 构建两端旧版客户端，随后只替换测试服务端证书。Windows 用 `--release-feed <新版>` 检查前两张证书，拒绝用例传入 `reject-tls`。Android 通过 `Test-ReleaseUpdateEmulator.py --check-only` 验证前两张证书，用 `--reject-tls` 检查其余证书。仅在环回夹具使用 adb reverse。另用旧的叶证书 SHA-256 配置验证原证书仍可用、同公钥续签后被拒绝。
+
 ### Windows 闲时自动安装
 
 在独立信令与更新服务上使用测试产品。用相同的八位十六进制 `-TestIdentity` 给 `Build-WindowsDesktop.ps1` 和 `Build-WindowsInstaller.ps1` 构建两个版本，Windows 桌面同时预置测试信令和更新配置。旧 MSI 安装后启动，供测试源发布同一产品族的新版。测试产品的 MSI 复制为更新服务使用的 `Romate-<新版>-x64.msi` 后重新签发清单。该产品使用独立的安装路径、单实例锁和用户配置。

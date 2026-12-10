@@ -17,6 +17,10 @@ namespace Romate.Desktop
     {
         private const int ManifestLimit = 28 * 1024;
         private const int PackageLimit = 128 * 1024 * 1024;
+        private const string PublicKeyPinPrefix = "spki-sha256:";
+        private const uint X509AsnEncoding = 1;
+        private static readonly IntPtr X509PublicKeyInfo = new IntPtr(8);
+        private static readonly int PublicKeyInfoOffset = Marshal.OffsetOf(typeof(CertificateInfo), "PublicKeyAlgorithmOid").ToInt32();
         private static readonly byte[] ReleaseExponent = { 1, 0, 1 };
         private static readonly Regex VersionPattern = new Regex(@"\A(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,4})\z");
         private static readonly Regex DigestPattern = new Regex(@"\A[a-f0-9]{64}\z");
@@ -42,6 +46,7 @@ namespace Romate.Desktop
         private readonly Uri directory;
         private readonly byte[] modulus;
         private readonly string pin;
+        private readonly bool pinPublicKey;
         internal readonly Version InstalledVersion;
         internal static Version CurrentVersion { get { return ParseVersion(Resource("Romate.AppVersion")); } }
         internal bool Configured { get { return directory != null; } }
@@ -55,12 +60,14 @@ namespace Romate.Desktop
             Uri endpoint;
             string address = StringField(values, "base");
             string certificate = StringField(values, "pin");
+            pinPublicKey = certificate.StartsWith(PublicKeyPinPrefix, StringComparison.Ordinal);
+            if (pinPublicKey) certificate = certificate.Substring(PublicKeyPinPrefix.Length);
             byte[] key = Convert.FromBase64String(StringField(values, "modulus"));
             if (address.Length > 512 || !Uri.TryCreate(address, UriKind.Absolute, out endpoint) ||
                 endpoint.Scheme != Uri.UriSchemeHttps || endpoint.Host.Length == 0 || endpoint.Port == 0 ||
                 endpoint.UserInfo.Length != 0 || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0 ||
                 !endpoint.AbsolutePath.EndsWith("/", StringComparison.Ordinal) ||
-                (certificate.Length != 0 && !DigestPattern.IsMatch(certificate)) ||
+                ((pinPublicKey || certificate.Length != 0) && !DigestPattern.IsMatch(certificate)) ||
                 key.Length != 384 || key[0] < 128 || (key[key.Length - 1] & 1) == 0)
                 throw new FormatException("更新服务配置无效。");
             directory = endpoint;
@@ -191,7 +198,9 @@ namespace Romate.Desktop
                     using (var hash = SHA256.Create())
                     {
                         var now = DateTime.Now;
-                        return leaf.NotBefore <= now && now <= leaf.NotAfter && Hex(hash.ComputeHash(leaf.RawData)) == pin;
+                        if (leaf.NotBefore > now || now > leaf.NotAfter) return false;
+                        var encoded = pinPublicKey ? EncodePublicKeyInfo(leaf) : leaf.RawData;
+                        return encoded != null && Hex(hash.ComputeHash(encoded)) == pin;
                     }
                 };
             }
@@ -206,6 +215,54 @@ namespace Romate.Desktop
             response.Dispose();
             throw new IOException("更新服务没有返回可用内容。");
         }
+
+        private static byte[] EncodePublicKeyInfo(X509Certificate2 certificate)
+        {
+            var context = (CertificateContext)Marshal.PtrToStructure(certificate.Handle, typeof(CertificateContext));
+            IntPtr info = IntPtr.Add(context.Info, PublicKeyInfoOffset);
+            uint length = 0;
+            if (!CryptEncodeObjectEx(X509AsnEncoding, X509PublicKeyInfo, info, 0, IntPtr.Zero, null, ref length) ||
+                length == 0 || length > 64 * 1024) return null;
+            var encoded = new byte[length];
+            if (!CryptEncodeObjectEx(X509AsnEncoding, X509PublicKeyInfo, info, 0, IntPtr.Zero, encoded, ref length) ||
+                length != encoded.Length) return null;
+            return encoded;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct CertificateContext
+        {
+            internal uint Encoding;
+            internal IntPtr Encoded;
+            internal uint EncodedLength;
+            internal IntPtr Info;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct CertificateBlob
+        {
+            internal uint Length;
+            internal IntPtr Data;
+        }
+
+        // 按 CERT_INFO 的字段布局定位 SubjectPublicKeyInfo，由 CryptoAPI 完成 DER 编码。
+        [StructLayout(LayoutKind.Sequential)]
+        private struct CertificateInfo
+        {
+            internal uint Version;
+            internal CertificateBlob SerialNumber;
+            internal IntPtr SignatureAlgorithmOid;
+            internal CertificateBlob SignatureParameters;
+            internal CertificateBlob Issuer;
+            internal System.Runtime.InteropServices.ComTypes.FILETIME NotBefore, NotAfter;
+            internal CertificateBlob Subject;
+            internal IntPtr PublicKeyAlgorithmOid;
+        }
+
+        [DllImport("crypt32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool CryptEncodeObjectEx(uint encoding, IntPtr type, IntPtr info, uint flags,
+            IntPtr parameters, [Out] byte[] encoded, ref uint length);
 
         private static void Transfer(Stream input, Stream output, int limit, TimeSpan timeout)
         {

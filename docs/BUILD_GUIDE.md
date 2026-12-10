@@ -73,6 +73,14 @@ out/romate-release.exe sign -key 'C:/private/romate-release.pem' -packages out/r
 
 曾收到 0.1.14 或更早试用包的用户，覆盖安装 0.1.22 或更新版本后即可接入公网更新渠道。Android 试用包沿用同一签名和应用 ID，覆盖安装会保留已有应用数据。 [试用渠道状态](PROGRESS.md)
 
+#### 已有渠道发布下一版
+
+1. 在原发布机上确定新的三段版本号和更高的 `AndroidVersionCode`。例如从 0.1.24、26 升到 0.1.25、27。沿用现有 MSI 产品族、Android 应用签名和发布清单签名私钥。
+2. 运行 `Build-TrialPackages.ps1`，传入新的 `-Version`、`-AndroidVersionCode` 以及现有信令地址、信令公开证书和更新公开配置。试用渠道 0.1.24 的公钥配置位于发布机的 `out/update-renewal/public-config.json`。
+3. 准备 UTF-8 更新说明，用 `romate-release sign` 生成同目录的 `latest.rmu`。两端安装包和签名清单这三个文件一起上传到服务器暂存目录。发布清单私钥与 Android 应用签名私钥保留在发布机。
+4. 在服务器运行 `romate-release publish`。发布工具验证签名、摘要和版本递增，先写入两个安装包，再切换公开清单。常规发版无需重启信令、中继或更新服务。
+5. 用有安装旧版的 Windows 与隔离 Android 模拟器在公网检查版本，至少走一次覆盖安装和重启后版本核对。 [发布命令](DEPLOYMENT.md#更新分发服务) · [验收](TEST_PLAN.md#签名更新验收)
+
 ## Android 验证 APK
 
 需要 JDK 17、SDK API 36 和 Build Tools 35.0.0。仓库根目录可执行 SDK 离线构建。

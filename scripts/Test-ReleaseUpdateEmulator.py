@@ -15,13 +15,27 @@ def main():
     parser.add_argument("--latest", required=True, help="version available on the configured feed")
     parser.add_argument("--adb", default="adb")
     parser.add_argument("--serial", default="emulator-5586")
+    parser.add_argument("--check-only", action="store_true", help="verify the newer signed release without installing")
+    parser.add_argument("--reject-tls", action="store_true", help="expect the isolated feed's certificate to be rejected")
     args = parser.parse_args()
     android = Emulator(args.adb, args.serial)
     android.restart_app()
+    if args.reject_tls:
+        android.button("设置")
+        android.button("版本与更新")
+        android.find(lambda node: node.get("text") == "无法验证最新版本，请稍后重试。",
+                     "an error checking the rejected certificate")
+        android.find(lambda node: f"当前版本  {args.current}" in node.get("text", "") and
+                     "最新版本  —" in node.get("text", ""), "no trusted version after TLS failure")
+        print("Android rejected the HTTPS test certificate.", flush=True)
+        return
     android.button("设置 · 有更新")
     android.button("版本与更新 · 有更新")
     android.find(lambda node: f"当前版本  {args.current}" in node.get("text", "") and
                  f"最新版本  {args.latest}" in node.get("text", ""), "both versions on the update screen")
+    if args.check_only:
+        print("Android verified the signed release without installing.", flush=True)
+        return
     android.button("下载并安装")
     response = android.find(lambda node: node.get("text") in ("Allow from this source", "允许来自此来源的应用",
                                                               "Update", "更新") and

@@ -49,19 +49,24 @@ final class SignalHttp {
     }
 
     SignalHttp(String fingerprint) {
-        if (!"-".equals(fingerprint) && !fingerprint.matches("[a-f0-9]{64}")) {
+        this(fingerprint, false);
+    }
+
+    SignalHttp(String fingerprint, boolean pinPublicKey) {
+        boolean systemTrust = !pinPublicKey && "-".equals(fingerprint);
+        if (!systemTrust && !fingerprint.matches("[a-f0-9]{64}")) {
             throw new IllegalArgumentException("证书指纹格式无效");
         }
         try {
             SSLContext tls = SSLContext.getInstance("TLSv1.3");
-            if ("-".equals(fingerprint)) {
+            if (systemTrust) {
                 tls.init(null, null, null);
             } else {
                 byte[] pin = new byte[fingerprint.length() / 2];
                 for (int index = 0; index < pin.length; index++) {
                     pin[index] = (byte) Integer.parseInt(fingerprint.substring(index * 2, index * 2 + 2), 16);
                 }
-                tls.init(null, new TrustManager[] { new PinnedCertificate(pin) }, null);
+                tls.init(null, new TrustManager[] { new PinnedCertificate(pin, pinPublicKey) }, null);
             }
             socketFactory = tls.getSocketFactory();
         } catch (GeneralSecurityException unsupported) {
@@ -139,19 +144,23 @@ final class SignalHttp {
 
     private static final class PinnedCertificate implements X509TrustManager {
         private final byte[] expected;
+        private final boolean pinPublicKey;
 
-        PinnedCertificate(byte[] expected) {
+        PinnedCertificate(byte[] expected, boolean pinPublicKey) {
             this.expected = expected;
+            this.pinPublicKey = pinPublicKey;
         }
 
         @Override
         public void checkServerTrusted(X509Certificate[] chain, String authType)
                 throws CertificateException {
-            if (chain == null || chain.length == 0
-                    || !MessageDigest.isEqual(expected, SessionOffer.sha256(chain[0].getEncoded()))) {
+            if (chain == null || chain.length == 0) throw new CertificateException("Missing server certificate");
+            X509Certificate leaf = chain[0];
+            leaf.checkValidity();
+            byte[] encoded = pinPublicKey ? leaf.getPublicKey().getEncoded() : leaf.getEncoded();
+            if (encoded == null || !MessageDigest.isEqual(expected, SessionOffer.sha256(encoded))) {
                 throw new CertificateException("Romate certificate fingerprint does not match");
             }
-            chain[0].checkValidity();
         }
 
         @Override

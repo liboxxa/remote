@@ -66,7 +66,11 @@ final class ReleaseUpdates {
                 (modulus[0] & 128) == 0 || (modulus[383] & 1) == 0) {
             throw new IOException("更新服务配置无效");
         }
-        http = new SignalHttp(pin.isEmpty() ? "-" : pin);
+        String publicKeyPrefix = "spki-sha256:";
+        boolean pinPublicKey = pin.startsWith(publicKeyPrefix);
+        if (pinPublicKey) pin = pin.substring(publicKeyPrefix.length());
+        if (!pinPublicKey && pin.isEmpty()) pin = "-";
+        http = new SignalHttp(pin, pinPublicKey);
     }
 
     String installedVersion() { return installed.versionName; }
