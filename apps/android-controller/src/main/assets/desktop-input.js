@@ -3,6 +3,7 @@ const tools = document.querySelector('#control-tools');
 const keyboardButton = document.querySelector('#keyboard');
 const rightButton = document.querySelector('#right-click');
 const textEntry = document.querySelector('#remote-text');
+const remoteCursor = document.querySelector('#remote-cursor');
 const touchpadCursor = document.querySelector('#touchpad-cursor');
 const virtualMouse = document.querySelector('#virtual-mouse');
 const characters = new TextEncoder();
@@ -26,6 +27,8 @@ for (let i = 1; i <= 12; i++) virtualKeys.set('F' + i, 111 + i);
 function openDesktopInput(peer, granted, paused, failed, keyboardRequested, localEnabled = true) {
     const reliable = peer.createDataChannel('romate-input/1');
     const motion = peer.createDataChannel('romate-motion/1', { ordered: false, maxRetransmits: 0 });
+    const hostCursor = peer.createDataChannel('romate-cursor/1', { ordered: false, maxRetransmits: 0 });
+    hostCursor.binaryType = 'arraybuffer';
     const events = new AbortController();
     const pressed = new Set();
     let active = false;
@@ -47,6 +50,8 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     let focusRequest;
     let focusSerial = 0;
     let cursor = [32768, 32768];
+    let cursorPosition;
+    let cursorSequence;
     let zoom = { scale: 1, x: 0, y: 0 };
 
     function send(packet) {
@@ -81,6 +86,20 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
             top: bounds.top + (bounds.height - height) / 2, width, height };
     }
 
+    function paintRemoteCursor() {
+        const picture = cursorPosition && displayReady && transportReady ? pictureBounds() : null;
+        if (!picture) {
+            remoteCursor.hidden = true;
+            return;
+        }
+        const x = picture.left + picture.width * cursorPosition[0] / 65535;
+        const y = picture.top + picture.height * cursorPosition[1] / 65535;
+        remoteCursor.hidden = x < 0 || y < 0 || x > window.innerWidth || y > window.innerHeight;
+        remoteCursor.style.left = x + 'px';
+        remoteCursor.style.top = y + 'px';
+        if (!remoteCursor.hidden) touchpadCursor.hidden = true;
+    }
+
     function zoomAnchor(center) {
         const bounds = desktop.getBoundingClientRect();
         const picture = pictureBounds(bounds);
@@ -98,6 +117,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         if (scale === 1) {
             zoom = { scale: 1, x: 0, y: 0 };
             desktop.style.transform = '';
+            paintRemoteCursor();
             return;
         }
         const { viewport, width, height } = anchor;
@@ -112,6 +132,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
             y: translation(viewport.top, viewport.height, height, center.y, anchor.y) };
         // pictureBounds 读取变换后的绘制矩形，输入仍按真实图像坐标发送。
         desktop.style.transform = `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.scale})`;
+        paintRemoteCursor();
     }
 
     function touchPair(touches) {
@@ -162,6 +183,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
 
     function close() {
         release();
+        cursorPosition = undefined;
         setZoom(1);
         active = false;
         events.abort();
@@ -228,6 +250,22 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
 
     const on = (target, event, handler) => target.addEventListener(
         event, handler, { signal: events.signal, passive: false });
+    on(hostCursor, 'message', event => {
+        if (!(event.data instanceof ArrayBuffer) || event.data.byteLength !== 7) return;
+        const packet = new DataView(event.data);
+        const sequence = packet.getUint16(0, true);
+        const delta = (sequence - cursorSequence) & 65535;
+        if (cursorSequence !== undefined && (!delta || delta > 32767)) return;
+        cursorSequence = sequence;
+        cursorPosition = packet.getUint8(2) === 1 ? [packet.getUint16(3, true), packet.getUint16(5, true)] : undefined;
+        if (!active && cursorPosition) cursor = cursorPosition;
+        paintRemoteCursor();
+    });
+    on(hostCursor, 'close', () => {
+        cursorPosition = undefined;
+        paintRemoteCursor();
+    });
+    on(desktop, 'resize', paintRemoteCursor);
     const mappedButton = button => swapButtons && button !== 1 ? 2 - button : button;
     function takeButton(button) {
         const selected = right ? 2 : mappedButton(button);
@@ -393,7 +431,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
             drag.y = event.clientY;
             touchpadCursor.style.left = (picture.left + picture.width * cursor[0] / 65535) + 'px';
             touchpadCursor.style.top = (picture.top + picture.height * cursor[1] / 65535) + 'px';
-            touchpadCursor.hidden = false;
+            touchpadCursor.hidden = !remoteCursor.hidden;
             sendMotion(cursor);
             return;
         }
@@ -432,7 +470,10 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     on(desktop, 'pointercancel', cancelPointer);
     on(desktop, 'lostpointercapture', cancelPointer);
     on(window, 'resize', () => {
-        if (zoom.scale === 1) return;
+        if (zoom.scale === 1) {
+            paintRemoteCursor();
+            return;
+        }
         if (drag) release();
         const anchor = zoomAnchor();
         if (anchor) setZoom(zoom.scale, anchor.point, anchor);
@@ -539,6 +580,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
             right = false;
             rightButton.setAttribute('aria-pressed', 'false');
             mouseMode = enabled;
+            if (cursorPosition) cursor = cursorPosition;
             updateVirtualMouse();
         },
         useLocalControl(enabled) {
@@ -565,18 +607,22 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
             displayReady = ready;
             if (ready) activate();
             else {
+                cursorPosition = undefined;
                 serverReady = false;
                 suspend();
                 setZoom(1);
             }
+            paintRemoteCursor();
         },
         transport(ready) {
             transportReady = ready;
             if (ready) activate();
             else {
+                cursorPosition = undefined;
                 serverReady = false;
                 suspend();
             }
+            paintRemoteCursor();
         }
     };
 }

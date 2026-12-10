@@ -18,7 +18,7 @@ class Target {
 }
 
 const elements = new Map(['video', '#virtual-mouse', '#control-tools', '#keyboard', '#right-click',
-    '#remote-text', '#touchpad-cursor', '#virtual-primary', '#virtual-secondary'].map(name => [name, new Target()]));
+    '#remote-text', '#remote-cursor', '#touchpad-cursor', '#virtual-primary', '#virtual-secondary'].map(name => [name, new Target()]));
 const video = elements.get('video');
 video.videoWidth = 1920;
 video.videoHeight = 1080;
@@ -34,11 +34,13 @@ const channel = new Target();
 channel.readyState = 'open';
 channel.bufferedAmount = 0;
 channel.send = packet => sent.push(packet);
-const peer = { createDataChannel: () => channel };
+const cursorChannel = new Target();
+const peer = { createDataChannel: name => name === 'romate-cursor/1' ? cursorChannel : channel };
 let now = 0, keyboard = 0;
 let timerId = 0;
 const timers = new Map();
-const environment = vm.createContext({ document, window: new Target(), TextEncoder, AbortController,
+const environment = vm.createContext({ document, window: Object.assign(new Target(), { innerWidth: 1920, innerHeight: 1080 }),
+    TextEncoder, AbortController, ArrayBuffer,
     performance: { now: () => now }, requestAnimationFrame: () => 1, cancelAnimationFrame() {},
     setTimeout(handler, delay) {
         const id = ++timerId;
@@ -204,4 +206,24 @@ pointer('pointerup', 1, 700);
 pointer('pointerup', 2, 1100);
 assert.equal(video.style.transform, '', 'pinch inward restores the fitted image in viewing mode');
 assert.equal(sent.length, start, 'viewing mode zoom produces no remote input');
+const remoteCursor = elements.get('#remote-cursor');
+function cursorPacket(sequence, visible, x, y) {
+    const bytes = new DataView(new ArrayBuffer(7));
+    bytes.setUint16(0, sequence, true);
+    bytes.setUint8(2, visible ? 1 : 0);
+    bytes.setUint16(3, x, true);
+    bytes.setUint16(5, y, true);
+    cursorChannel.dispatch('message', { data: bytes.buffer });
+}
+cursorPacket(5, true, 32768, 16384);
+assert.equal(remoteCursor.hidden, false, 'viewing mode still shows the cursor from Windows');
+assert.equal(Math.round(parseFloat(remoteCursor.style.left)), 960);
+assert.equal(Math.round(parseFloat(remoteCursor.style.top)), 270);
+cursorPacket(4, false, 0, 0);
+assert.equal(remoteCursor.hidden, false, 'an out-of-order packet cannot hide the current cursor');
+cursorPacket(6, false, 0, 0);
+assert.equal(remoteCursor.hidden, true, 'the cursor is hidden outside the selected display');
+cursorPacket(7, true, 32768, 32768);
+input.close();
+assert.equal(remoteCursor.hidden, true, 'disconnect clears the cursor overlay');
 console.log('Verified keyboard focus, mouse mapping, right-click gestures, pinch mapping, dragging and cancellation.');

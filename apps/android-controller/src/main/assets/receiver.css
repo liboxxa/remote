@@ -16,6 +16,20 @@ video {
     touch-action: none;
     transform-origin: top left;
 }
+#remote-cursor {
+    position: fixed;
+    width: 16px;
+    height: 22px;
+    pointer-events: none;
+    filter: drop-shadow(0 0 1px #101827) drop-shadow(0 1px 1px #101827);
+}
+#remote-cursor::before {
+    content: '';
+    display: block;
+    height: 100%;
+    background: #fff;
+    clip-path: polygon(0 0, 93% 63%, 55% 65%, 75% 91%, 56% 100%, 37% 71%, 0 95%);
+}
 #touchpad-cursor {
     position: fixed;
     width: 10px;

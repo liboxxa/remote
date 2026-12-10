@@ -239,7 +239,7 @@ func reportVideoError(ctx context.Context, err error, report hostEvents) {
 
 func bindSessionChannels(peer *webrtc.PeerConnection, stop context.CancelFunc,
 	ready chan<- *webrtc.DataChannel, controls chan<- *webrtc.DataChannel, recovery *sessionRecovery, canControl bool) {
-	var hasSession, hasHealth, hasInput, hasMotion, hasClipboard, hasFiles atomic.Bool
+	var hasSession, hasHealth, hasInput, hasMotion, hasClipboard, hasFiles, hasCursor atomic.Bool
 	peer.OnDataChannel(func(channel *webrtc.DataChannel) {
 		reliable := channel.Ordered() && channel.MaxRetransmits() == nil && channel.MaxPacketLifeTime() == nil
 		retransmits := channel.MaxRetransmits()
@@ -273,6 +273,11 @@ func bindSessionChannels(peer *webrtc.PeerConnection, stop context.CancelFunc,
 		case clipboardChannel:
 			if recovery.clipboard != nil && reliable && hasClipboard.CompareAndSwap(false, true) {
 				recovery.clipboard.bind(channel)
+				return
+			}
+		case cursorChannel:
+			if recovery.display != nil && unreliable && hasCursor.CompareAndSwap(false, true) {
+				channel.OnOpen(func() { go recovery.publishCursor(channel) })
 				return
 			}
 		case fileChannel:

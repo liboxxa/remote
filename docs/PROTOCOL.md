@@ -96,3 +96,7 @@ Android 打开系统文件选择器前经会话通道发送 `file-picker`。在�
 - 主机进入等待恢复时停止键鼠注入，释放该会话尚持有的输入。确认原连接恢复后，主机在 `romate-input/1` 发送 `sync/<八位十六进制epoch>`。Android 清空本地输入状态并在同一有序通道回显。主机在接收回显前丢弃所有输入，完成同步后才发送 `enabled`。无序移动使用新 epoch。仅观看会话保持原审批权限。
 - 跨网 Android 端通过已批准的可靠通道发送 `restart/1`。Windows 建立短期信令租约后，在同一通道发送 `restart-key/<32字节种子的无填充Base64url>`。网络地址变更或持续丢失心跳时，Android 在原 PeerConnection 发起 ICE Restart。双方保留原 DTLS 指纹、媒体方向与通道，并为本轮生成新 ICE 凭证。Windows 在应用提议前主动暂停输入并清除旧心跳；应答发布后等待新探测与原有输入同步。
 - `stop` 和关闭控制窗口可随时结束会话。只支持原路径恢复的端点继续使用心跳机制。 [信令 API](API.md) · [RFC 8445](https://www.rfc-editor.org/rfc/rfc8445.html)
+
+## 会话光标位置
+
+通过授权会话的 `romate-cursor/1` 无序且无重传的数据通道，Windows 在正在共享的活动显示器内发送物理光标位置。固定七字节数据由小端 `uint16` 序号、可见标记和两个小端 `uint16` 归一化坐标组成。状态以最多每秒 30 次采样，静止时每秒刷新一次。离开共享显示器、切换画面、失联或离开普通输入桌面时隐藏位置。Android 用实际渲染区域映射坐标并忽略乱序记录，触屏、键鼠及仅观看共用该显示。该通道无需控制授权，也不接收输入命令。 [物理光标坐标](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getphysicalcursorpos)

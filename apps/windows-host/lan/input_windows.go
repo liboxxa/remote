@@ -30,14 +30,15 @@ const (
 )
 
 var (
-	user32           = windows.NewLazySystemDLL("user32.dll")
-	sendInput        = user32.NewProc("SendInput")
-	asyncKeyState    = user32.NewProc("GetAsyncKeyState")
-	openInputDesktop = user32.NewProc("OpenInputDesktop")
-	closeDesktop     = user32.NewProc("CloseDesktop")
-	threadDesktop    = user32.NewProc("GetThreadDesktop")
-	station          = user32.NewProc("GetProcessWindowStation")
-	userObjectName   = user32.NewProc("GetUserObjectInformationW")
+	user32            = windows.NewLazySystemDLL("user32.dll")
+	sendInput         = user32.NewProc("SendInput")
+	asyncKeyState     = user32.NewProc("GetAsyncKeyState")
+	getPhysicalCursor = user32.NewProc("GetPhysicalCursorPos")
+	openInputDesktop  = user32.NewProc("OpenInputDesktop")
+	closeDesktop      = user32.NewProc("CloseDesktop")
+	threadDesktop     = user32.NewProc("GetThreadDesktop")
+	station           = user32.NewProc("GetProcessWindowStation")
+	userObjectName    = user32.NewProc("GetUserObjectInformationW")
 
 	registerClass     = user32.NewProc("RegisterClassExW")
 	createWindow      = user32.NewProc("CreateWindowExW")
@@ -148,6 +149,17 @@ func defaultInputDesktop() bool {
 	defer closeDesktop.Call(active)
 	return strings.EqualFold(objectName(currentStation), "WinSta0") &&
 		strings.EqualFold(objectName(current), "Default") && strings.EqualFold(objectName(active), "Default")
+}
+
+func physicalCursor() (int32, int32, bool) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if !defaultInputDesktop() {
+		return 0, 0, false
+	}
+	var point struct{ x, y int32 }
+	ok, _, _ := getPhysicalCursor.Call(uintptr(unsafe.Pointer(&point)))
+	return point.x, point.y, ok != 0
 }
 
 func objectName(handle uintptr) string {

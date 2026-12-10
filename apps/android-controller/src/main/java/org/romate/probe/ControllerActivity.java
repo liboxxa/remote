@@ -24,6 +24,8 @@ import android.text.InputType;
 import android.util.Log;
 import android.view.Display;
 import android.view.Gravity;
+import android.view.InputDevice;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -341,6 +343,8 @@ public class ControllerActivity extends Activity {
         receiver.getSettings().setAllowContentAccess(false);
         receiver.getSettings().setMediaPlaybackRequiresUserGesture(false);
         receiver.setWebViewClient(new LocalReceiver());
+        receiver.setOnGenericMotionListener((view, event) -> detectPhysicalMouse(event));
+        receiver.setOnTouchListener((view, event) -> detectPhysicalMouse(event));
         receiver.addJavascriptInterface(new ReceiverBridge(), "RomateLink");
         files = new FileTransfer(this, receiver, appearance, () -> stop("选择文件超时，会话已结束。", "文件选择超时"));
         receiver.addJavascriptInterface(files, "RomateFiles");
@@ -533,6 +537,16 @@ public class ControllerActivity extends Activity {
 
     protected String takeStartupInvitation() {
         return null;
+    }
+
+    private boolean detectPhysicalMouse(MotionEvent event) {
+        if (desktopShown && !mouseMode && controlAvailable() &&
+                (event.isFromSource(InputDevice.SOURCE_MOUSE) || event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE))) {
+            mouseMode = true;
+            updateInputTools();
+            receiver.evaluateJavascript("window.setReceiverMouseMode(" + generation + ",true)", null);
+        }
+        return false;
     }
 
     protected void verifiedWindows(String identity) { }
