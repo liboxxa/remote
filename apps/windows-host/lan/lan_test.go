@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pion/rtcp"
 	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media"
 )
@@ -146,12 +147,29 @@ func testPairedPeers(t *testing.T, control, recoverControl bool) {
 			}
 		}
 	}
+	sources := sessionSources{video: relay, clipboard: clipboardSource}
+	keyframes := make(chan struct{}, 1)
+	if !control {
+		sources.encoder = func(video *videoQuality, _ func(string) bool) mediaSource {
+			return func(ctx context.Context, send func(media.Sample) error) error {
+				return relay(ctx, func(sample media.Sample) error {
+					if video.takeKeyframe(time.Now()) {
+						select {
+						case keyframes <- struct{}{}:
+						default:
+						}
+					}
+					return send(sample)
+				})
+			}
+		}
+	}
 	pairing, err := newPairServer(func(_ context.Context, _ string, _ string) bool {
 		approved.Store(true)
 		return true
 	}, func(request context.Context, sdp string) (string, error) {
 		answer, closed, err := prepareSession(request, ctx, stop, ip,
-			sessionSources{video: relay, clipboard: clipboardSource}, sdp, factory, report)
+			sources, sdp, factory, report)
 		sessionDone <- closed
 		return answer, err
 	})
@@ -168,10 +186,16 @@ func testPairedPeers(t *testing.T, control, recoverControl bool) {
 	}
 	defer controller.Close()
 	payloads := make(chan []byte, 1)
+	feedback := make(chan error, 1)
 	controller.OnTrack(func(track *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
 		packet, _, err := track.ReadRTP()
 		if err == nil {
 			payloads <- packet.Payload
+			if !control {
+				feedback <- controller.WriteRTCP([]rtcp.Packet{&rtcp.PictureLossIndication{
+					MediaSSRC: uint32(track.SSRC()),
+				}})
+			}
 		}
 	})
 	if _, err = controller.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{
@@ -274,6 +298,21 @@ func testPairedPeers(t *testing.T, control, recoverControl bool) {
 		}
 	case <-ctx.Done():
 		t.Fatal("no H.264 RTP payload arrived")
+	}
+	if !control {
+		select {
+		case err := <-feedback:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-ctx.Done():
+			t.Fatal("no picture loss feedback was sent")
+		}
+		select {
+		case <-keyframes:
+		case <-ctx.Done():
+			t.Fatal("the video source did not receive the RTCP keyframe request")
+		}
 	}
 	if control {
 		nextControlMessage := func() string {

@@ -13,7 +13,7 @@ var h264Codec = webrtc.RTPCodecCapability{
 	MimeType:     webrtc.MimeTypeH264,
 	ClockRate:    90000,
 	SDPFmtpLine:  "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f",
-	RTCPFeedback: []webrtc.RTCPFeedback{{Type: "nack"}},
+	RTCPFeedback: []webrtc.RTCPFeedback{{Type: "nack"}, {Type: "nack", Parameter: "pli"}},
 }
 
 func newLANPeer(ip net.IP) (*webrtc.PeerConnection, error) {

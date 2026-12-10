@@ -82,6 +82,8 @@ python scripts/Test-SavedDeviceEmulator.py --signal https://192.168.1.30:4852 --
 
 加 `--quality-loss` 可在具备 `su 0` 的隔离模拟器复现弱网测试。脚本对来自指定 Windows 私有地址的 UDP 临时施加 22% 随机丢包，核对自动降档，再移除规则并验证原会话恢复清晰档。
 
+双端 Pion 测试从接收端发送真实 RTCP PLI，核对视频源收到请求。具备 NVIDIA 编码硬件时运行 `python scripts/Test-NvencStream.py`，验证周期关键帧到期前可主动请求同时带 SPS 和 PPS 的 IDR。请求频率上限由 Go 用例覆盖。
+
 ## 文本剪贴板
 
 使用新构建的图形主机和专用 Android 模拟器。用以下命令验证批准和未批准两种会话。将地址替换为本机私有 IPv4 与端口。

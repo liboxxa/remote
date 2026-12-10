@@ -47,11 +47,21 @@ func processEncoder(executable string, diagnostics io.Writer, option string) vid
 					return nil
 				}
 				pendingStatus, target, revision := quality.frame(applied)
+				var command [2]byte
+				length := 0
 				if target != requested {
-					if _, err := commands.Write([]byte{byte('0' + target)}); err != nil {
-						return fmt.Errorf("send encoder quality: %w", err)
-					}
+					command[length] = byte('0' + target)
+					length++
 					requested = target
+				}
+				if quality.takeKeyframe(time.Now()) {
+					command[length] = 'i'
+					length++
+				}
+				if length > 0 {
+					if _, err := commands.Write(command[:length]); err != nil {
+						return fmt.Errorf("send encoder command: %w", err)
+					}
 				}
 				if (pendingStatus != sentStatus || revision != sentRevision) && status(pendingStatus) {
 					sentStatus, sentRevision = pendingStatus, revision

@@ -85,7 +85,7 @@ HANDLE qualityPipe() {
     return input != INVALID_HANDLE_VALUE && GetFileType(input) == FILE_TYPE_PIPE ? input : nullptr;
 }
 
-void readQuality(HANDLE input, unsigned& requested) {
+void readCommands(HANDLE input, unsigned& requested, bool& forceIdr) {
     DWORD available = 0;
     if (!input || !PeekNamedPipe(input, nullptr, 0, nullptr, &available, nullptr) || !available) {
         return;
@@ -97,6 +97,8 @@ void readQuality(HANDLE input, unsigned& requested) {
             const char command = buffer[index];
             if (command >= '0' && command <= '2') {
                 requested = static_cast<unsigned>(command - '0');
+            } else if (command == 'i') {
+                forceIdr = true;
             }
         }
     }
@@ -342,7 +344,7 @@ struct PacketResult {
 };
 
 PacketResult encode(NvSession& session, unsigned frame, FrameSize size, bool streaming,
-                    std::optional<unsigned> quality) {
+                    std::optional<unsigned> quality, bool forceIdr) {
     NV_ENC_MAP_INPUT_RESOURCE mapped{};
     mapped.version = NV_ENC_MAP_INPUT_RESOURCE_VER;
     mapped.registeredResource = session.resource;
@@ -358,7 +360,7 @@ PacketResult encode(NvSession& session, unsigned frame, FrameSize size, bool str
     pic.pictureStruct = NV_ENC_PIC_STRUCT_FRAME;
     pic.outputBitstream = session.output;
     pic.inputTimeStamp = frame;
-    if (frame == 0 || (streaming && frame % 60 == 0)) {
+    if (forceIdr || frame == 0 || (streaming && frame % 60 == 0)) {
         pic.encodePicFlags = NV_ENC_PIC_FLAG_FORCEIDR | NV_ENC_PIC_FLAG_OUTPUT_SPSPPS;
     }
     checkNv(session.api.nvEncEncodePicture(session.encoder, &pic), "encode GPU frame");
@@ -452,10 +454,11 @@ void runProbe(Mode mode) {
     auto requested = defaultQuality;
     auto attempted = requested;
     auto applied = requested;
+    bool forceIdr = false;
     while (streaming || (frames < frameCount && (!desktop || Clock::now() < deadline))) {
         if (streaming) {
             std::this_thread::sleep_until(nextFrame);
-            readQuality(commands, requested);
+            readCommands(commands, requested, forceIdr);
             if (requested != attempted) {
                 attempted = requested;
                 if (requested != applied && reconfigure(session, qualities[requested])) {
@@ -486,7 +489,8 @@ void runProbe(Mode mode) {
         }
         context->Flush();
         const auto packet = encode(session, frames, size, streaming,
-                                   commands ? std::optional{applied} : std::nullopt);
+                                   commands ? std::optional{applied} : std::nullopt, forceIdr);
+        forceIdr = false;
         bytes += packet.bytes;
         idrFrames += packet.idr ? 1u : 0u;
         ++frames;

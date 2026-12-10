@@ -81,3 +81,21 @@ func TestRMA2CarriesAppliedFramePacing(t *testing.T) {
 		t.Fatalf("invalid tier was not rejected: %v", err)
 	}
 }
+
+func TestVideoKeyframeRequestsAreCoalesced(t *testing.T) {
+	quality := newVideoQuality()
+	start := time.Unix(100, 0)
+	quality.requestKeyframe(start)
+	quality.requestKeyframe(start)
+	if !quality.takeKeyframe(start) || quality.takeKeyframe(start) {
+		t.Fatal("expected one pending keyframe")
+	}
+	quality.requestKeyframe(start.Add(time.Second - time.Millisecond))
+	if quality.takeKeyframe(start.Add(time.Second)) {
+		t.Fatal("keyframe request inside the cooldown was forwarded")
+	}
+	quality.requestKeyframe(start.Add(time.Second))
+	if !quality.takeKeyframe(start.Add(time.Second)) {
+		t.Fatal("keyframe request after the cooldown was dropped")
+	}
+}

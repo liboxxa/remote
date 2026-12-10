@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/pion/rtcp"
 	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media"
 )
@@ -37,7 +38,7 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 			_ = peer.Close()
 		}
 	}()
-	track, err := addSampleTrack(peer, h264Codec, "screen")
+	track, err := webrtc.NewTrackLocalStaticSample(h264Codec, "screen", "romate")
 	if err != nil {
 		return "", nil, err
 	}
@@ -45,8 +46,13 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 	controls := make(chan *webrtc.DataChannel, 1)
 	input := newRemoteInput(lifetime)
 	recovery := &sessionRecovery{ctx: lifetime, stop: stop, input: input, restart: restart, report: report}
+	var keyframe func(time.Time)
 	if sources.encoder != nil {
 		recovery.quality = newVideoQuality()
+		keyframe = recovery.quality.requestKeyframe
+	}
+	if err := addSessionTrack(peer, track, keyframe); err != nil {
+		return "", nil, err
 	}
 	if sources.clipboard != nil {
 		recovery.clipboard = &sessionClipboard{desktop: sources.clipboard, ctx: lifetime}
@@ -59,7 +65,7 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 		if err != nil {
 			return "", nil, err
 		}
-		if err := addSessionTrack(peer, audio); err != nil {
+		if err := addSessionTrack(peer, audio, nil); err != nil {
 			return "", nil, err
 		}
 		recovery.audio = newSessionAudio(onDemand, captureOpus(audio, sources.audio))
@@ -167,23 +173,25 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 	return answer, closed, nil
 }
 
-func addSampleTrack(peer *webrtc.PeerConnection, codec webrtc.RTPCodecCapability, id string) (*webrtc.TrackLocalStaticSample, error) {
-	track, err := webrtc.NewTrackLocalStaticSample(codec, id, "romate")
-	if err != nil {
-		return nil, err
-	}
-	return track, addSessionTrack(peer, track)
-}
-
-func addSessionTrack(peer *webrtc.PeerConnection, track webrtc.TrackLocal) error {
+func addSessionTrack(peer *webrtc.PeerConnection, track webrtc.TrackLocal, keyframe func(time.Time)) error {
 	sender, err := peer.AddTrack(track)
 	if err != nil {
 		return err
 	}
+	ssrc := sender.GetParameters().Encodings[0].SSRC
 	go func() {
 		for {
-			if _, _, err := sender.ReadRTCP(); err != nil {
+			packets, _, err := sender.ReadRTCP()
+			if err != nil {
 				return
+			}
+			if keyframe != nil {
+				for _, packet := range packets {
+					if pli, ok := packet.(*rtcp.PictureLossIndication); ok && pli.MediaSSRC == uint32(ssrc) {
+						keyframe(time.Now())
+						break
+					}
+				}
 			}
 		}
 	}()

@@ -24,6 +24,8 @@ type videoQuality struct {
 	revision     uint64
 	lastFeedback time.Time
 	poor, good   int
+	lastKeyframe time.Time
+	keyframe     bool
 }
 
 func newVideoQuality() *videoQuality {
@@ -102,4 +104,23 @@ func (q *videoQuality) frame(applied int) (string, int, uint64) {
 	defer q.mu.Unlock()
 	q.available = true
 	return "quality/" + q.mode + "/" + strconv.Itoa(applied), q.target, q.revision
+}
+
+func (q *videoQuality) requestKeyframe(now time.Time) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if now.Sub(q.lastKeyframe) >= time.Second {
+		q.keyframe = true
+	}
+}
+
+func (q *videoQuality) takeKeyframe(now time.Time) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if !q.keyframe {
+		return false
+	}
+	q.keyframe = false
+	q.lastKeyframe = now
+	return true
 }

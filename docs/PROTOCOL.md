@@ -12,6 +12,8 @@ Android 校验会话证书指纹、有时效的证书及 IP 主机名，经 TLS 
 
 标准输出以四字节 ASCII `RMA1` 或 `RMA2` 开头，随后为两个 32 位无符号小端尺寸。宽高为偶数，最大 1280×720，并保持原始宽高比。编码进程检测到主机提供标准输入管道时采用 `RMA2`。每个访问单元包含 32 位无符号小端码流长度、仅在 `RMA2` 中出现的 32 位无符号小端生效档位，以及至多 1 MiB 的 Annex B H.264 字节。主机写入 ASCII `0`、`1` 或 `2` 来请求画质档位。档位分别对应 15、24、30 FPS。`RMA1` 保留 30 FPS 样本节拍。编码进程每 60 帧插入带 SPS/PPS 的 IDR，换档也请求 IDR。管道仅存在于 Windows 进程之间。
 
+H.264 SDP 协商支持 `nack pli`。Windows 接收与当前发送轨 SSRC 匹配的 PLI，将请求合并并限至每秒一次。运行 `RMA2` 的主机向标准输入写入 ASCII `i`，编码器随下一帧输出 IDR、SPS 和 PPS。 [RFC 4585](https://www.rfc-editor.org/rfc/rfc4585.html#section-6.3.1)
+
 ## 会话内画质
 
 Windows 从编码进程读到 `RMA2` 帧后通过可靠有序的 `romate-session/1` 发送 `quality/<模式>/<生效档位>`。模式为自动 `a` 或手动 `0` 至 `2`。Android 在收到状态后显示入口，用 `quality/set/<模式>` 选择画质。Windows 回报模式和编码器当前有效档位。

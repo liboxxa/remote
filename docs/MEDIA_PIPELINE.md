@@ -11,7 +11,9 @@ Windows 探针已验证 DXGI 桌面纹理通过一次 D3D11 GPU 内复制进入 
 
 Windows 使用 DXGI 获得主显示器纹理。D3D11 将较大画面在 GPU 上缩放至 1280×720 以内。NVENC 采用 H.264 Constrained Baseline Level 3.1、CBR 和周期性 IDR。Windows 的 Pion 进程通过本地管道逐帧读取 Annex B，封装为加密 WebRTC 视频。Android WebView 接收视频并报告真实解码帧数及尺寸。
 
-Android 的画质菜单提供自动、流畅、均衡和清晰。三个手动档的编码目标分别为 1.0 Mbps / 15 FPS、2.2 Mbps / 24 FPS 和 4.0 Mbps / 30 FPS。切换时 NVENC 在同一编码会话重设目标，并生成 IDR。主机根据实际生效档更新 RTP 时间戳节拍并回报给 Android。静态桌面沿用最近纹理。静态检测、动态分辨率、PLI 响应及零复制封装待实现。 [NVENC 编程指南](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.0/nvenc-video-encoder-api-prog-guide/) · [画质协议](PROTOCOL.md#会话内画质)
+Android 的画质菜单提供自动、流畅、均衡和清晰。三个手动档的编码目标分别为 1.0 Mbps / 15 FPS、2.2 Mbps / 24 FPS 和 4.0 Mbps / 30 FPS。切换时 NVENC 在同一编码会话重设目标，并生成 IDR。主机根据实际生效档更新 RTP 时间戳节拍并回报给 Android。静态桌面沿用最近纹理。静态检测、动态分辨率及零复制封装待实现。 [NVENC 编程指南](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.0/nvenc-video-encoder-api-prog-guide/) · [画质协议](PROTOCOL.md#会话内画质)
+
+接收端失去解码所需的画面时可通过 RTCP PLI 请求新关键帧。主机为当前视频轨合并请求，最多每秒触发一次 NVENC IDR，并随帧附带 SPS 和 PPS。 [RTCP PLI](https://www.rfc-editor.org/rfc/rfc4585.html#section-6.3.1)
 
 ## Windows 系统音频
 
