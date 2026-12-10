@@ -71,6 +71,8 @@ out/romate-release.exe sign -key 'C:/private/romate-release.pem' -packages out/r
 
 用 MSI 安装且配置更新渠道的 Windows，可在「设置 → 版本与更新」手动下载，或主动开启「空闲时自动安装更新」。自动安装前保留当前待确认请求和远程连接。安装后 Romate 自动启动，并沿用此前接收或暂停接收连接的状态。
 
+曾收到 0.1.14 或更早试用包的用户，覆盖安装 0.1.22 后即可接入公网更新渠道。Android 试用包沿用同一签名和应用 ID，覆盖安装会保留已有应用数据。 [试用渠道状态](PROGRESS.md)
+
 ## Android 验证 APK
 
 需要 JDK 17、SDK API 36 和 Build Tools 35.0.0。仓库根目录可执行 SDK 离线构建。

@@ -1,4 +1,4 @@
-// romate-release 生成离线签名密钥、客户端公开配置和发布清单。
+// romate-release 生成离线签名清单，并发布和分发已签名的安装包。
 package main
 
 import (
@@ -52,11 +52,14 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("use romate-release init, config, sign, or serve (append -h for options)")
+		return errors.New("use romate-release init, config, sign, publish, or serve (append -h for options)")
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	if args[0] == "serve" {
 		return serveCommand(flags, args[1:])
+	}
+	if args[0] == "publish" {
+		return publishCommand(flags, args[1:])
 	}
 	keyPath := flags.String("key", "", "path to the private RSA release key")
 	switch args[0] {
@@ -150,14 +153,8 @@ func writeConfig(out io.Writer, key rsa.PublicKey, base, pin string) error {
 }
 
 func sign(keyPath, dir, version string, code int, notesPath string) error {
-	if dir == "" || !versionPattern.MatchString(version) || code < 1 || code > 2100000000 {
+	if _, err := versionOrder(version); err != nil || dir == "" || code < 1 || code > 2100000000 {
 		return errors.New("specify the packages directory, a valid installer version, and an Android versionCode")
-	}
-	for i, part := range strings.Split(version, ".") {
-		number, _ := strconv.Atoi(part)
-		if number > []int{255, 255, 65535}[i] {
-			return errors.New("version exceeds Windows Installer limits")
-		}
 	}
 	key, err := readKey(keyPath)
 	if err != nil {
@@ -201,6 +198,21 @@ func sign(keyPath, dir, version string, code int, notesPath string) error {
 		return err
 	}
 	return os.Rename(candidate.Name(), filepath.Join(dir, "latest.rmu"))
+}
+
+func versionOrder(version string) (uint32, error) {
+	if !versionPattern.MatchString(version) {
+		return 0, errors.New("invalid release version")
+	}
+	var code uint32
+	for i, part := range strings.Split(version, ".") {
+		number, _ := strconv.Atoi(part)
+		if number > [...]int{255, 255, 65535}[i] {
+			return 0, errors.New("version exceeds Windows Installer limits")
+		}
+		code |= uint32(number) << [...]uint{24, 16, 0}[i]
+	}
+	return code, nil
 }
 
 func describe(path string) (packageInfo, error) {

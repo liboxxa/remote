@@ -43,14 +43,17 @@ turnserver -c /etc/turnserver.conf
 
 ## 更新分发服务
 
-更新目录可部署到 HTTPS 静态站点，也可用发布工具内置的独立服务。按已有运维流程指定受信任的完整 TLS 证书链和非特权服务账户。目录仅需允许服务账户读取。
+更新目录可部署到 HTTPS 静态站点，也可用发布工具内置的独立服务。Linux 单机用 `install-updates.sh` 安装独立的 systemd 服务。服务以 `romate-release` 账号运行，只读公开制品和 TLS 配置，绑定 TCP 8444。部署前应确认端口空闲和防火墙范围。
 
 ```sh
-go build -trimpath -o out/romate-release ./cmd/romate-release
-./out/romate-release serve -listen 127.0.0.1:8444 -dir /srv/romate-releases \
-  -cert /etc/romate-updates/fullchain.pem -tls-key /etc/romate-updates/privkey.pem
+CGO_ENABLED=0 go build -trimpath -o out/romate-release ./cmd/romate-release
+sudo bash infra/deploy/install-updates.sh out/romate-release /path/to/fullchain.pem /path/to/privkey.pem
+sudo /usr/local/bin/romate-release publish -config /path/to/update-config.json \
+  -packages /path/to/staged-release -dir /srv/romate-updates
 ```
 
-将该服务的 `/releases/` 路径通过 HTTPS 开放，客户端构建时使用相同基地址。先放入已校验的版本化 MSI 和 APK，再以同目录原子替换发布 `latest.rmu`。每次发布保持包名对应的内容不变。清单禁用缓存，安装包可长期缓存，服务同时传输最多八个安装包。测试环境可使用 `config -pin <证书的 SHA-256>`，该证书仍需匹配更新域名并处于有效期。正式渠道使用系统信任证书。
+将该服务的 `/releases/` 路径通过 HTTPS 开放，客户端构建时使用相同基地址。上面的发布命令读取客户端公开配置，验证清单签名、两端包长度及 SHA-256，要求产品版本和 Android versionCode 同时递增。先写不可覆盖的版本化 MSI 与 APK，最后原子替换 `latest.rmu`。相同清单可以安全重试。清单禁用缓存，安装包可长期缓存，服务同时传输最多八个安装包。测试环境可使用 `config -pin <证书的 SHA-256>`，该证书仍需匹配更新地址并处于有效期。正式渠道使用系统信任证书。
 
-发布服务只开放清单和匹配版本命名的安装包。签名私钥、信令数据和其他服务器配置保存在发布目录外。可用 `HEAD /releases/latest.rmu` 核对路由和缓存策略，同时用真实客户端验证发布签名。 [签名构建](BUILD_GUIDE.md#签名更新包)
+发布服务只开放清单和匹配版本命名的安装包。发布签名私钥保留在离线签发机上。服务器只接收客户端公开配置和已签名制品。用 `HEAD /releases/latest.rmu` 核对路由和缓存策略，同时用真实客户端验证发布签名。
+
+公网试用渠道当前运行在 TCP 8444，与信令和 TURN 服务独立。试用客户端固定了当前 TLS 叶证书，该证书在 2027-01-24 22:07（北京时间）到期。需要在到期前用旧渠道发布包含新信任配置的迁移包，或分发一个可手动覆盖的安装包。公测长期渠道应使用可自动续期的系统信任证书。 [签名构建](BUILD_GUIDE.md#签名更新包)
