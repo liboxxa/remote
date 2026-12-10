@@ -60,6 +60,14 @@ func (r *remoteInput) start(device inputDevice) {
 	r.device = device
 }
 
+func (r *remoteInput) setDisplay(display captureDisplay) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if device, ok := r.device.(interface{ setDisplay(captureDisplay) }); ok {
+		device.setDisplay(display)
+	}
+}
+
 func (r *remoteInput) enable() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()

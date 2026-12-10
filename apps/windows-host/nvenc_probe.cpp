@@ -22,6 +22,7 @@
 #include <string_view>
 #include <thread>
 #include <type_traits>
+#include <vector>
 
 #include "desktop_scaler.h"
 
@@ -156,30 +157,93 @@ void writeAccessUnit(const NV_ENC_LOCK_BITSTREAM& packet, std::optional<unsigned
     }
 }
 
-ComPtr<IDXGIOutputDuplication> openDesktop(IDXGIAdapter1* adapter, ID3D11Device* device, DWORD& refresh) {
+struct CaptureDisplay {
+    ComPtr<IDXGIAdapter1> adapter;
+    ComPtr<IDXGIOutput> output;
+    DXGI_OUTPUT_DESC description;
+    std::string name;
+    bool primary;
+};
+
+std::vector<CaptureDisplay> captureDisplays() {
+    ComPtr<IDXGIFactory1> factory;
+    checkWin(CreateDXGIFactory1(IID_PPV_ARGS(&factory)), "CreateDXGIFactory1");
     const auto primary = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    std::vector<CaptureDisplay> displays;
     for (UINT index = 0; ; ++index) {
-        ComPtr<IDXGIOutput> output;
-        const auto status = adapter->EnumOutputs(index, &output);
+        ComPtr<IDXGIAdapter1> adapter;
+        const auto status = factory->EnumAdapters1(index, &adapter);
         if (status == DXGI_ERROR_NOT_FOUND) {
-            throw std::runtime_error("The selected NVIDIA adapter does not own the primary display");
+            break;
         }
-        checkWin(status, "EnumOutputs");
-        DXGI_OUTPUT_DESC description{};
-        checkWin(output->GetDesc(&description), "GetDesc");
-        if (description.AttachedToDesktop && description.Monitor == primary) {
-            DEVMODEW mode{};
-            mode.dmSize = sizeof(mode);
-            if (EnumDisplaySettingsW(description.DeviceName, ENUM_CURRENT_SETTINGS, &mode)) {
-                refresh = mode.dmDisplayFrequency;
+        checkWin(status, "EnumAdapters1");
+        DXGI_ADAPTER_DESC1 info{};
+        checkWin(adapter->GetDesc1(&info), "GetDesc1");
+        if (info.VendorId != 0x10de || (info.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0) {
+            continue;
+        }
+        for (UINT number = 0; ; ++number) {
+            ComPtr<IDXGIOutput> output;
+            const auto outputStatus = adapter->EnumOutputs(number, &output);
+            if (outputStatus == DXGI_ERROR_NOT_FOUND) {
+                break;
             }
-            ComPtr<IDXGIOutput1> output1;
-            checkWin(output.As(&output1), "IDXGIOutput1");
-            ComPtr<IDXGIOutputDuplication> duplication;
-            checkWin(output1->DuplicateOutput(device, &duplication), "DuplicateOutput");
-            return duplication;
+            checkWin(outputStatus, "EnumOutputs");
+            DXGI_OUTPUT_DESC description{};
+            checkWin(output->GetDesc(&description), "GetDesc");
+            const std::wstring_view name(description.DeviceName);
+            constexpr std::wstring_view prefix = LR"(\\.\DISPLAY)";
+            if (description.AttachedToDesktop && name.starts_with(prefix) && name.size() > prefix.size() &&
+                name.size() <= prefix.size() + 4 &&
+                std::all_of(name.begin() + prefix.size(), name.end(), [](wchar_t digit) {
+                    return digit >= L'0' && digit <= L'9';
+                })) {
+                std::string localName = "DISPLAY";
+                for (const auto digit : name.substr(prefix.size())) {
+                    localName.push_back(static_cast<char>(digit));
+                }
+                displays.push_back({adapter, output, description, localName, description.Monitor == primary});
+            }
         }
     }
+    std::stable_partition(displays.begin(), displays.end(), [](const auto& display) { return display.primary; });
+    return displays;
+}
+
+CaptureDisplay selectDisplay(std::string_view name) {
+    auto displays = captureDisplays();
+    if (!displays.empty() && name.empty() && displays.front().primary) {
+        return displays.front();
+    }
+    const auto match = std::find_if(displays.begin(), displays.end(), [name](const auto& display) {
+        return display.name == name;
+    });
+    if (match == displays.end()) {
+        throw std::runtime_error("The requested display is unavailable on an NVIDIA adapter");
+    }
+    return *match;
+}
+
+void listDisplays() {
+    for (const auto& display : captureDisplays()) {
+        const auto& bounds = display.description.DesktopCoordinates;
+        std::cout << display.name << ' ' << bounds.left << ' ' << bounds.top << ' '
+                  << bounds.right - bounds.left << ' ' << bounds.bottom - bounds.top << ' '
+                  << display.primary << '\n';
+    }
+}
+
+ComPtr<IDXGIOutputDuplication> openDesktop(const CaptureDisplay& display, ID3D11Device* device, DWORD& refresh) {
+    DEVMODEW mode{};
+    mode.dmSize = sizeof(mode);
+    if (EnumDisplaySettingsW(display.description.DeviceName, ENUM_CURRENT_SETTINGS, &mode)) {
+        refresh = mode.dmDisplayFrequency;
+    }
+    ComPtr<IDXGIOutput1> output;
+    checkWin(display.output.As(&output), "IDXGIOutput1");
+    ComPtr<IDXGIOutputDuplication> duplication;
+    checkWin(output->DuplicateOutput(device, &duplication), "DuplicateOutput");
+    return duplication;
 }
 
 void waitUntil(Clock::time_point time, HANDLE timer) {
@@ -422,7 +486,7 @@ PacketResult encode(NvSession& session, unsigned frame, FrameSize size, bool str
     return {bitstream.bitstreamSizeInBytes, bitstream.pictureType == NV_ENC_PIC_TYPE_IDR};
 }
 
-void runProbe(Mode mode) {
+void runProbe(Mode mode, std::string_view displayName) {
     const bool desktop = mode == Mode::desktopProbe || mode == Mode::desktopStream;
     const bool streaming = mode == Mode::patternStream || mode == Mode::desktopStream;
     const auto commands = streaming ? qualityPipe() : nullptr;
@@ -431,7 +495,8 @@ void runProbe(Mode mode) {
     if (!library) {
         throw std::runtime_error("NVENC driver DLL unavailable in System32");
     }
-    auto adapter = findNvidiaAdapter();
+    const auto display = desktop ? std::optional{selectDisplay(displayName)} : std::nullopt;
+    auto adapter = display ? display->adapter : findNvidiaAdapter();
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     checkWin(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
@@ -446,14 +511,17 @@ void runProbe(Mode mode) {
     NvSession session;
     openSession(session, library.get(), device.Get());
     FrameSize desktopSize = highRefreshRequested ? highRefreshSize : FrameSize{320, 180};
+    auto captureSize = desktopSize;
+    unsigned rotation = 0;
     if (desktop) {
-        duplication = openDesktop(adapter.Get(), device.Get(), desktopRefresh);
+        duplication = openDesktop(*display, device.Get(), desktopRefresh);
         DXGI_OUTDUPL_DESC desktopDesc{};
         duplication->GetDesc(&desktopDesc);
-        if (desktopDesc.Rotation != DXGI_MODE_ROTATION_IDENTITY) {
-            throw std::runtime_error("Rotated displays are not supported yet");
-        }
-        desktopSize = {desktopDesc.ModeDesc.Width, desktopDesc.ModeDesc.Height};
+        const auto& bounds = display->description.DesktopCoordinates;
+        desktopSize = {static_cast<UINT>(bounds.right - bounds.left), static_cast<UINT>(bounds.bottom - bounds.top)};
+        rotation = desktopDesc.Rotation >= DXGI_MODE_ROTATION_ROTATE90
+            ? static_cast<unsigned>(desktopDesc.Rotation - DXGI_MODE_ROTATION_IDENTITY) : 0;
+        captureSize = rotation % 2 ? FrameSize{desktopSize.height, desktopSize.width} : desktopSize;
     }
 
     const bool highRefresh = highRefreshRequested && (!desktop || desktopRefresh >= 119) &&
@@ -475,13 +543,13 @@ void runProbe(Mode mode) {
 
     ComPtr<ID3D11Texture2D> desktopCopy = texture;
     std::optional<DesktopScaler> scaler;
-    if (desktop && (size.width != desktopSize.width || size.height != desktopSize.height)) {
-        desc.Width = desktopSize.width;
-        desc.Height = desktopSize.height;
+    if (desktop && (rotation || size.width != desktopSize.width || size.height != desktopSize.height)) {
+        desc.Width = captureSize.width;
+        desc.Height = captureSize.height;
         desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         checkWin(device->CreateTexture2D(&desc, nullptr, desktopCopy.ReleaseAndGetAddressOf()),
                  "create full-size GPU texture");
-        scaler.emplace(device.Get(), desktopCopy.Get(), texture.Get());
+        scaler.emplace(device.Get(), desktopCopy.Get(), texture.Get(), rotation);
     }
     ComPtr<ID3D11RenderTargetView> view;
     if (!desktop) {
@@ -508,7 +576,7 @@ void runProbe(Mode mode) {
     auto requested = defaultQuality;
     auto attempted = requested;
     auto applied = requested;
-    bool forceIdr = false;
+    bool forceIdr = streaming;
     while (streaming || (frames < frameCount && (!desktop || Clock::now() < deadline))) {
         if (streaming) {
             waitUntil(nextFrame, timer.get());
@@ -524,7 +592,7 @@ void runProbe(Mode mode) {
         }
         if (desktop) {
             const bool updated = copyDesktopFrame(duplication.Get(), context.Get(), desktopCopy.Get(),
-                                                  desktopSize, streaming ? 0 : 100);
+                                                  captureSize, streaming ? 0 : 100);
             if (updated && scaler) {
                 scaler->draw(context.Get());
             }
@@ -570,25 +638,37 @@ void runProbe(Mode mode) {
 }  // namespace
 
 int main(int argc, char* argv[]) {
+    const auto dpiSymbol = GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetProcessDpiAwarenessContext");
+    using SetDpiContext = BOOL (WINAPI*)(DPI_AWARENESS_CONTEXT);
+    if (!dpiSymbol || !std::bit_cast<SetDpiContext>(dpiSymbol)(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) {
+        SetProcessDPIAware();
+    }
     Mode mode = Mode::patternProbe;
-    if (argc == 2) {
+    std::string_view display;
+    bool list = false;
+    bool valid = argc <= 3;
+    if (argc >= 2 && valid) {
         const std::string_view argument = argv[1];
-        if (argument == "--desktop") {
+        if (argc == 2 && argument == "--desktop") {
             mode = Mode::desktopProbe;
         } else if (argument == "--stream") {
             mode = Mode::desktopStream;
-        } else if (argument == "--stream-test-pattern") {
+            if (argc == 3) display = argv[2];
+        } else if (argc == 2 && argument == "--stream-test-pattern") {
             mode = Mode::patternStream;
+        } else if (argc == 2 && argument == "--list-displays") {
+            list = true;
         } else {
-            argc = 3;
+            valid = false;
         }
     }
-    if (argc > 2) {
-        std::cerr << "Usage: romate-nvenc-probe [--desktop|--stream|--stream-test-pattern]\n";
+    if (!valid) {
+        std::cerr << "Usage: romate-nvenc-probe [--desktop|--stream [DISPLAYn]|--stream-test-pattern|--list-displays]\n";
         return 2;
     }
     try {
-        runProbe(mode);
+        if (list) listDisplays();
+        else runProbe(mode, display);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

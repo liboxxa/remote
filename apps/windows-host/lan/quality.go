@@ -112,6 +112,10 @@ func (q *videoQuality) frame(applied int, highRefresh bool) (string, int, uint64
 	defer q.mu.Unlock()
 	q.available = true
 	q.highRefresh = highRefresh
+	if q.mode == "3" && !highRefresh {
+		q.mode, q.target = qualityAuto, qualityHigh
+		q.revision++
+	}
 	status := "quality/" + q.mode + "/" + strconv.Itoa(applied)
 	if highRefresh {
 		status += "/3"

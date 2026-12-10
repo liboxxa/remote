@@ -24,6 +24,7 @@ function openDesktopInput(peer, granted, paused, failed) {
     const pressed = new Set();
     let active = false;
     let transportReady = true;
+    let displayReady = true;
     let serverReady = false;
     let epoch = 0;
     let sequence = 0;
@@ -120,7 +121,7 @@ function openDesktopInput(peer, granted, paused, failed) {
     }
 
     function activate() {
-        if (!active && serverReady && transportReady && !events.signal.aborted) {
+        if (!active && serverReady && transportReady && displayReady && !events.signal.aborted) {
             active = true;
             tools.hidden = false;
             granted();
@@ -279,6 +280,14 @@ function openDesktopInput(peer, granted, paused, failed) {
 
     return {
         close,
+        display(ready) {
+            displayReady = ready;
+            if (ready) activate();
+            else {
+                serverReady = false;
+                suspend();
+            }
+        },
         transport(ready) {
             transportReady = ready;
             if (ready) activate();

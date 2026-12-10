@@ -38,6 +38,7 @@
 | P1 | 逐次授权的双向文本剪贴板 | IMPLEMENTED | WPF、双端 Pion 和 API 35 模拟器已验证授权、传输、断开及恢复。系统剪贴板按钮待独立手工验收 |
 | P1 | 双向文件传输 | IMPLEMENTED | 独立授权、逐文件接收、进度和取消。双端 Pion 验证校验、同名保护与断线清理 |
 | P1 | 会话内码率和帧率调节 | VERIFIED | Windows NVENC 与 API 35 模拟器实测三档切换及 22% 随机丢包下自动降档和回升 |
+| P1 | 会话内选择 NVIDIA 显示器 | IMPLEMENTED | 单块实体屏枚举与采集，以及 Windows + API 35 模拟器对同分辨率双测试屏的切换及切回通过。实体副屏和竖屏待验收 |
 | P1 | 接收端关键帧请求 | VERIFIED | 双端 Pion 实发 RTCP PLI，NVENC 管道实测按请求生成 IDR，模拟器通过短断恢复回归 |
 | P1 | 最高 1080p、120 FPS | IMPLEMENTED | NVIDIA 1080p 编码及 Windows 桌面 WebRTC 环回达标，60 Hz 模拟器通过常规档回归，120 Hz 安卓真机待验收 |
 | P1 | 弱网、产品功能与发布 | TODO | 见 [路线](ROADMAP.md) |

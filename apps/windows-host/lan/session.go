@@ -38,7 +38,7 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 			_ = peer.Close()
 		}
 	}()
-	track, err := webrtc.NewTrackLocalStaticSample(h264Codec, "screen", "romate")
+	track, err := newVideoTrack()
 	if err != nil {
 		return "", nil, err
 	}
@@ -46,6 +46,11 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 	controls := make(chan *webrtc.DataChannel, 1)
 	input := newRemoteInput(lifetime)
 	recovery := &sessionRecovery{ctx: lifetime, stop: stop, input: input, restart: restart, report: report}
+	if sources.displays != nil {
+		if displays := sources.displays(request); len(displays) != 0 {
+			recovery.display = &displayState{displays: displays, pending: -1}
+		}
+	}
 	var keyframe func(time.Time)
 	if sources.encoder != nil {
 		recovery.quality = newVideoQuality()
@@ -72,12 +77,12 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 	}
 	peer.OnConnectionStateChange(recovery.state)
 	bindSessionChannels(peer, stop, ready, controls, recovery, factory != nil)
-	writeVideo := func(sample media.Sample) error {
-		err := track.WriteSample(sample)
+	writeVideo := func(sample media.Sample) (uint32, error) {
+		stamp, err := track.write(sample)
 		if err != nil && recovery.inRecovery() {
-			return nil
+			return stamp, nil
 		}
-		return err
+		return stamp, err
 	}
 	answer, err := answerPeer(request, peer, offerSDP)
 	if err != nil {
@@ -120,11 +125,13 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 			return
 		}
 		video := sources.video
+		highRefresh := acceptsHighRefresh(offerSDP)
+		status := func(message string) bool {
+			return session.ReadyState() == webrtc.DataChannelStateOpen && session.BufferedAmount() < 1024 &&
+				session.SendText(message) == nil
+		}
 		if sources.encoder != nil {
-			video = sources.encoder(acceptsHighRefresh(offerSDP), recovery.quality, func(message string) bool {
-				return session.ReadyState() == webrtc.DataChannelStateOpen && session.BufferedAmount() < 1024 &&
-					session.SendText(message) == nil
-			})
+			video = sources.encoder(highRefresh, recovery.quality, status)
 		}
 		if recovery.audio != nil {
 			done := make(chan struct{})
@@ -142,7 +149,7 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 		if factory == nil {
 			log.Print("Connected. Screen sharing is active. Type 'stop' to end.")
 			recovery.sharing(false)
-			playSession(lifetime, video, writeVideo, report)
+			runCapture(lifetime, video, sources.displayEncoder, highRefresh, recovery, status, writeVideo, func() {}, report)
 			return
 		}
 
@@ -162,15 +169,29 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 		log.Print("Connected. Screen sharing is active. Remote keyboard and mouse approved. Type 'stop' to end.")
 		recovery.sharing(true)
 		var granted sync.Once
-		playSession(lifetime, video, func(sample media.Sample) error {
-			if err := writeVideo(sample); err != nil {
-				return err
-			}
-			granted.Do(func() { recovery.grant(channel) })
-			return nil
-		}, report)
+		runCapture(lifetime, video, sources.displayEncoder, highRefresh, recovery, status, writeVideo,
+			func() { granted.Do(func() { recovery.grant(channel) }) }, report)
 	}()
 	return answer, closed, nil
+}
+
+func runCapture(ctx context.Context, source mediaSource, encoder func(string) videoEncoder, highRefresh bool,
+	recovery *sessionRecovery, status func(string) bool, write func(media.Sample) (uint32, error),
+	firstFrame func(), report hostEvents) {
+	if recovery.display != nil {
+		err := recovery.playDisplays(ctx, func(name string) mediaSource {
+			return encoder(name)(highRefresh, recovery.quality, status)
+		}, write, firstFrame)
+		reportVideoError(ctx, err, report)
+		return
+	}
+	playSession(ctx, source, func(sample media.Sample) error {
+		_, err := write(sample)
+		if err == nil {
+			firstFrame()
+		}
+		return err
+	}, report)
 }
 
 func addSessionTrack(peer *webrtc.PeerConnection, track webrtc.TrackLocal, keyframe func(time.Time)) error {
@@ -199,7 +220,11 @@ func addSessionTrack(peer *webrtc.PeerConnection, track webrtc.TrackLocal, keyfr
 }
 
 func playSession(ctx context.Context, source mediaSource, sample func(media.Sample) error, report hostEvents) {
-	if err := source(ctx, sample); err != nil && ctx.Err() == nil {
+	reportVideoError(ctx, source(ctx, sample), report)
+}
+
+func reportVideoError(ctx context.Context, err error, report hostEvents) {
+	if err != nil && ctx.Err() == nil {
 		log.Printf("Video stopped: %v", err)
 		report.send(hostEvent{Type: "error", Text: err.Error()})
 	}

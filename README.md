@@ -16,6 +16,7 @@ Romate 面向 Android 手机和平板控制 Windows 10/11，目标是高清、�
 - Android 登录后直接打开设备列表。点击已保存的设备或输入同一账号内的 Windows 设备 ID 即可发起连接。首次连接在 Windows 核对后批准。已绑定设备输入正确的临时或固定密码即可连接，也可向 Windows 申请批准。ICE 优先直连，必要时自动使用中继。 [设置方法](docs/BUILD_GUIDE.md#已保存设备密码连接)
 - 一次性邀请仍可通过两端设置使用。 [跨网部署](docs/DEPLOYMENT.md)
 - 会话画质默认自动调节。需要手动切换时，在 Android 会话顶部点「画质」。两端设备符合条件时可选择最高 1080p、120 FPS 的高帧率档。 [画质档位](docs/MEDIA_PIPELINE.md#局域网实时路径)
+- Windows 有多块可采集的 NVIDIA 显示器时，可在 Android 会话顶部点「显示器」切换。获准控制时，Android 显示新画面后才恢复键鼠。 [显示器切换](docs/MEDIA_PIPELINE.md#显示器切换)
 - Windows 采集诊断：编译并运行 DXGI 探针，生成 H.264 验证片段。
 - Android 本地解码诊断：在 Android 11+ 真机或模拟器播放验证片段，观察解码器和输出帧数。
 - WebRTC：运行本地验证页面，观察实际编解码器、连接路径和数据通道回显。

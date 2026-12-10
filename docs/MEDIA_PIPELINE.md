@@ -9,13 +9,17 @@ Windows 探针已验证 DXGI 桌面纹理通过一次 D3D11 GPU 内复制进入 
 
 ## 局域网实时路径
 
-Windows 使用 DXGI 获得主显示器纹理。D3D11 在 GPU 上按原始比例缩放。普通会话上限为 1280×720，NVENC 使用 H.264 Constrained Baseline Level 3.1。高刷新率会话上限为 1920×1080，使用 Level 5.1。Windows 的 Pion 进程通过本地管道逐帧读取 Annex B，封装为加密 WebRTC 视频。Android WebView 报告实际尺寸、解码帧数和近一秒的解码帧率。
+Windows 使用 DXGI 获得选中显示器的纹理。D3D11 在 GPU 上按原始比例缩放。普通会话上限为 1280×720，NVENC 使用 H.264 Constrained Baseline Level 3.1。高刷新率会话上限为 1920×1080，使用 Level 5.1。Windows 的 Pion 进程通过本地管道逐帧读取 Annex B，封装为加密 WebRTC 视频。Android WebView 报告实际尺寸、解码帧数和近一秒的解码帧率。
 
 Android 的画质菜单提供自动、流畅、均衡和清晰。三个手动档的编码目标分别为 1.0 Mbps / 15 FPS、2.2 Mbps / 24 FPS 和 4.0 Mbps / 30 FPS。切换时 NVENC 在同一编码会话重设目标，并生成 IDR。主机根据实际生效档更新 RTP 时间戳节拍并回报给 Android。静态桌面沿用最近纹理。静态检测、动态分辨率及零复制封装待实现。 [NVENC 编程指南](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.0/nvenc-video-encoder-api-prog-guide/) · [画质协议](PROTOCOL.md#会话内画质)
 
-Windows 当前显示刷新率接近或超过 120 Hz，且 NVENC 和 Android 硬件解码、屏幕模式符合条件时，画质菜单加入「高帧率（120 FPS）」。目标码率为 14 Mbps。Android 在编码器确认换档后向系统请求可用的高刷新率。切回自动回到常规 15、24、30 FPS 的自适应档位。高刷新率会话全程沿用已协商的分辨率。 [Android 编解码能力](https://developer.android.com/reference/android/media/MediaCodecInfo.VideoCapabilities) · [Android 屏幕帧率](https://developer.android.com/media/optimize/performance/frame-rate)
+Windows 当前显示刷新率接近或超过 120 Hz，且 NVENC 和 Android 硬件解码、屏幕模式符合条件时，画质菜单加入「高帧率（120 FPS）」。目标码率为 14 Mbps。Android 在编码器确认换档后向系统请求可用的高刷新率。切回自动回到常规 15、24、30 FPS 的自适应档位。切换到普通刷新率显示器时，高帧率档恢复为自动。 [Android 编解码能力](https://developer.android.com/reference/android/media/MediaCodecInfo.VideoCapabilities) · [Android 屏幕帧率](https://developer.android.com/media/optimize/performance/frame-rate)
 
 接收端失去解码所需的画面时可通过 RTCP PLI 请求新关键帧。主机为当前视频轨合并请求，最多每秒触发一次 NVENC IDR，并随帧附带 SPS 和 PPS。 [RTCP PLI](https://www.rfc-editor.org/rfc/rfc4585.html#section-6.3.1)
+
+## 显示器切换
+
+Windows 列出由 NVIDIA 适配器驱动的活动 DXGI 输出，优先共享可用主屏。Android 在拥有多块可用显示器的会话顶部显示「显示器」。切换时 Windows 回收原编码进程并启动选中显示器的采集，在同一 WebRTC 视频轨发送新 IDR。D3D11 在 GPU 上处理缩放及 DXGI 纹理旋转。Android 确认呈现新画面后才恢复已获准的键鼠控制。Windows 将指针坐标映射至选中显示器在虚拟桌面中的物理区域，包括负坐标。检测到目标显示器的名称或位置变化时停止注入。 [DXGI 纹理旋转](https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/desktop-dup-api) · [切换协议](PROTOCOL.md#会话内显示器切换)
 
 ## Windows 系统音频
 

@@ -21,10 +21,12 @@ type mediaSource func(context.Context, func(media.Sample) error) error
 type videoEncoder func(bool, *videoQuality, func(string) bool) mediaSource
 
 type sessionSources struct {
-	clipboard    *desktopClipboard
-	files        *desktopFiles
-	video, audio mediaSource
-	encoder      videoEncoder
+	clipboard      *desktopClipboard
+	files          *desktopFiles
+	video, audio   mediaSource
+	encoder        videoEncoder
+	displayEncoder func(string) videoEncoder
+	displays       func(context.Context) []captureDisplay
 }
 
 func processSource(executable string, diagnostics io.Writer, read func(io.Reader, func(media.Sample) error) error,
@@ -34,7 +36,7 @@ func processSource(executable string, diagnostics io.Writer, read func(io.Reader
 	}, args...)
 }
 
-func processEncoder(executable string, diagnostics io.Writer, option string) videoEncoder {
+func processEncoder(executable string, diagnostics io.Writer, options ...string) videoEncoder {
 	return func(highRefresh bool, quality *videoQuality, status func(string) bool) mediaSource {
 		return processMedia(executable, diagnostics, true, highRefresh, func(input io.Reader, commands io.Writer, write func(media.Sample) error) error {
 			requested, sentStatus := qualityHigh, ""
@@ -68,7 +70,7 @@ func processEncoder(executable string, diagnostics io.Writer, option string) vid
 				}
 				return nil
 			})
-		}, option)
+		}, options...)
 	}
 }
 

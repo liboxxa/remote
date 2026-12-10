@@ -93,6 +93,12 @@ python scripts/Test-SavedDeviceEmulator.py --signal https://192.168.1.30:4852 --
 
 双端 Pion 测试从接收端发送真实 RTCP PLI，核对视频源收到请求。具备 NVIDIA 编码硬件时运行 `python scripts/Test-NvencStream.py`，验证周期关键帧到期前可主动请求同时带 SPS 和 PPS 的 IDR。请求频率上限由 Go 用例覆盖。
 
+### 会话内显示器切换
+
+Windows 用 `romate-nvenc-probe.exe --list-displays` 核对 NVIDIA 输出的名称、物理位置和宽高。至少连接一块副屏，分别放在主屏右边和左边。通过 `Test-LanEmulator.py --listen <Windows私有地址:端口> --desktop --displays` 检查 Android 当前屏幕随选择更新、同一会话持续解码并切回主屏。用 Windows 专用测试窗口复验副屏的点击、按住鼠标时切屏及断开后释放。追加竖屏和不同 DPI 布局以检查画面与指针匹配。
+
+没有副屏时，可构建 `go build -o out/windows/display-test/display-encoder.exe ./scripts/fixtures/display-encoder`，并将 `ROMATE_DISPLAY_FIXTURE` 指向 NVENC 测试图案输出的 `RMA1` 头、第一帧长度和第一帧 IDR 数据。以 `--encoder out/windows/display-test/display-encoder.exe --desktop --displays` 运行同一脚本。夹具模拟两块同分辨率显示器，可核对 WebView 的 RTP 呈现确认和切回流程。Go 用例验证负坐标、边缘像素和跨编码器的 RTP 时间戳。设置 `ROMATE_TEST_NVENC` 后运行 `TestWindowsDisplayPointMatchesDXGIOutput`，可以核对 Win32 实际物理坐标和显示器名称。
+
 ### 最高 120 FPS
 
 在 NVIDIA Windows 主机运行 `python scripts/Test-NvencStream.py --high-refresh`，验证 1920×1080 H.264 Level 5.1 的实际输出帧率和会话内切回 30 FPS。设置 `ROMATE_TEST_NVENC` 为编码器的绝对路径后运行以下测试，核对接收端真实收到的 WebRTC 视频访问单元速率和 RTP 时间戳。设置 `ROMATE_TEST_NVENC_DESKTOP=1` 可在运行于高刷新率主显示器的 Windows 交互桌面上验证 DXGI 链路。

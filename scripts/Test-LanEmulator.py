@@ -375,6 +375,35 @@ def verify_quality(adb, find_node, tap, loss_host=None):
     print("Android returned to full quality in the same session after loss ended.", flush=True)
 
 
+def verify_display_switch(find_node, tap):
+    def picker():
+        return find_node(lambda node: node.get("text") == "显示器" and node.get("enabled") == "true")
+
+    def frames():
+        node = find_node(lambda node: VIDEO_STATS.search(node.get("text", "")))
+        return int(VIDEO_STATS.search(node["text"])[3])
+
+    before = frames()
+    tap(picker())
+    primary = find_node(lambda node: node.get("text", "").startswith("显示器 ") and node.get("checked") == "true")["text"]
+    secondary = find_node(lambda node: node.get("text", "").startswith("显示器 ") and node.get("checked") == "false")
+    label = secondary["text"]
+    tap(secondary)
+    for wanted in (label, primary):
+        node = picker()
+        if node.get("content-desc") != "显示器，当前" + wanted:
+            node = find_node(lambda item: item.get("content-desc") == "显示器，当前" + wanted and
+                             item.get("enabled") == "true")
+        after = frames()
+        if after <= before:
+            raise RuntimeError("the rendered-display confirmation did not advance decoded frames")
+        before = after
+        if wanted == label:
+            tap(node)
+            tap(find_node(lambda item: item.get("text") == primary and item.get("checked") == "false"))
+    print("Android rendered the selected display and returned to the initial display in one session.", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Verify Romate video using the isolated Android emulator")
     parser.add_argument("--adb", default="adb")
@@ -404,6 +433,7 @@ def main():
     parser.add_argument("--control", action="store_true", help="test control with a dedicated Windows window")
     parser.add_argument("--expect-path", choices=("direct", "relay"))
     parser.add_argument("--quality", action="store_true", help="verify live NVENC quality changes and Android decode pacing")
+    parser.add_argument("--displays", action="store_true", help="verify selecting and rendering two displays within one session")
     parser.add_argument("--quality-loss", action="store_true", help="also verify automatic quality under emulator UDP loss")
     recovery = parser.add_mutually_exclusive_group()
     recovery.add_argument("--loss-seconds", type=int, choices=[*range(5, 19), *range(25, 31)],
@@ -415,6 +445,8 @@ def main():
     args = parser.parse_args()
     if args.control and not args.desktop:
         parser.error("--control requires --desktop")
+    if args.displays and not args.desktop:
+        parser.error("--displays requires a desktop or synthetic display encoder")
     if args.desktop_events and not args.desktop:
         parser.error("--desktop-events requires --desktop")
     if args.quality_loss and (not args.quality or not args.listen):
@@ -641,6 +673,8 @@ def main():
                 print(f"Android confirmed the {args.expect_path} WebRTC path.", flush=True)
             if args.quality:
                 verify_quality(adb, find_node, tap, udp_host if args.quality_loss else None)
+            if args.displays:
+                verify_display_switch(find_node, tap)
             clipboard_epoch = None
             if args.clipboard:
                 clipboard_epoch = verify_clipboard(adb, find_node, tap, host_event, host_command)

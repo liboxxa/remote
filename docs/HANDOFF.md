@@ -24,4 +24,5 @@
 - `Build-TrialPackages.ps1` 汇总 Windows MSI、Android APK 及校验文件。Windows 以每用户 MSI 版本升级，应用数据位于独立目录。公开发布流程仍需配置正式签名。 [试用包](BUILD_GUIDE.md#双端试用包)
 - 0.1.2 默认打开简化首页。Windows 登记配置用 DPAPI 保存，九位设备 ID 由信令迁移和保存，临时密码只留在主机进程。使用 `Test-SavedDeviceEmulator.py --simplified --preconfigured --relay-udp-port 3478` 复测试用信令与安卓模拟器。
 - 公网信令与 Coturn 4.18.0-r0 以独立 systemd 服务部署，分别使用独立的服务账户和密钥访问权限。试用安装包通过 `Build-TrialPackages.ps1` 的参数嵌入信令地址及公开证书。服务保留 UDP/TCP 客户端 ICE 地址，TLS 中继已用专用信任根实测。 [部署](DEPLOYMENT.md)
+- `nvenc_probe.cpp` 枚举 NVIDIA 显示器，`displays.go` 在同一视频轨串行切换编码器，`video_track.go` 跟踪帧的 RTP 时间戳。安卓 `receiver.js` 回传呈现确认，再由 `recovery.go` 同步输入。当前环境只有一块实体屏。用 `Test-LanEmulator.py --displays` 和双测试屏夹具复测。 [验收步骤](TEST_PLAN.md#会话内显示器切换)
 - 真机测试按用户安排后置，包括两个独立客户端网络、Wi-Fi 和移动数据切换、真机高刷新呈现及硬解。

@@ -27,6 +27,7 @@ type sessionRecovery struct {
 	input     *remoteInput
 	audio     *sessionAudio
 	quality   *videoQuality
+	display   *displayState
 	clipboard *sessionClipboard
 	files     *sessionFiles
 	restart   chan<- restartRequest
@@ -105,6 +106,10 @@ func (s *sessionRecovery) state(state webrtc.PeerConnectionState) {
 }
 
 func (s *sessionRecovery) message(channel *webrtc.DataChannel, message string, now time.Time) {
+	if command, display := strings.CutPrefix(message, "display/"); display {
+		s.displayMessage(channel, command, now)
+		return
+	}
 	if command, audio := strings.CutPrefix(message, "audio/"); audio {
 		if s.audio != nil {
 			s.audio.command(command)
@@ -162,6 +167,11 @@ func (s *sessionRecovery) pulseReply(message string, now time.Time) {
 func (s *sessionRecovery) tick(now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.display != nil && !s.display.started.IsZero() && now.Sub(s.display.started) >= displaySwitchLimit {
+		s.report.send(hostEvent{Type: "error", Text: "The selected display did not render before the switch timeout."})
+		s.stop()
+		return
+	}
 	if !s.supported {
 		return
 	}
@@ -233,6 +243,12 @@ func (s *sessionRecovery) resume() {
 	if s.files != nil {
 		s.files.suspend(false)
 	}
+	if s.display == nil || s.display.started.IsZero() {
+		s.syncInput()
+	}
+}
+
+func (s *sessionRecovery) syncInput() {
 	if s.controls == nil {
 		return
 	}
@@ -264,7 +280,7 @@ func (s *sessionRecovery) grant(channel *webrtc.DataChannel) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.controls = channel
-	if s.suspended.IsZero() && s.input.enable() {
+	if s.suspended.IsZero() && (s.display == nil || s.display.started.IsZero()) && s.input.enable() {
 		s.send(channel, "enabled")
 	}
 }

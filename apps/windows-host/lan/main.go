@@ -86,6 +86,10 @@ func run(parent context.Context, address, signaling, ca, encoder, audioCapture s
 		option = "--stream-test-pattern"
 	}
 	sources := sessionSources{encoder: processEncoder(executable, os.Stderr, option)}
+	if !pattern {
+		sources.displays = func(ctx context.Context) []captureDisplay { return enumerateDisplays(ctx, executable) }
+		sources.displayEncoder = func(name string) videoEncoder { return processEncoder(executable, os.Stderr, option, name) }
+	}
 	if enableClipboard {
 		sources.clipboard = &desktopClipboard{report: report}
 	}

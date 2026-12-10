@@ -1,0 +1,199 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os/exec"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v4/pkg/media"
+)
+
+const displaySwitchLimit = 20 * time.Second
+
+var displayName = regexp.MustCompile(`^DISPLAY[0-9]{1,4}$`)
+
+type screenRect struct{ left, top, width, height int32 }
+
+type captureDisplay struct {
+	name    string
+	bounds  screenRect
+	primary bool
+}
+
+func enumerateDisplays(parent context.Context, encoder string) []captureDisplay {
+	ctx, stop := context.WithTimeout(parent, 3*time.Second)
+	defer stop()
+	output, err := exec.CommandContext(ctx, encoder, "--list-displays").Output()
+	if err != nil {
+		return nil
+	}
+	return readDisplays(string(output))
+}
+
+func readDisplays(output string) []captureDisplay {
+	if len(output) > 2048 {
+		return nil
+	}
+	var displays []captureDisplay
+	seen := make(map[string]bool)
+	for _, line := range strings.Split(strings.TrimSpace(output), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 6 || !displayName.MatchString(fields[0]) || seen[fields[0]] ||
+			(fields[5] != "0" && fields[5] != "1") {
+			return nil
+		}
+		var coordinates [4]int32
+		for i := range coordinates {
+			value, err := strconv.ParseInt(fields[i+1], 10, 32)
+			if err != nil || value < -32768 || value >= 32768 {
+				return nil
+			}
+			coordinates[i] = int32(value)
+		}
+		if coordinates[2] < 2 || coordinates[3] < 2 || len(displays) == 16 {
+			return nil
+		}
+		seen[fields[0]] = true
+		displays = append(displays, captureDisplay{
+			name: fields[0], bounds: screenRect{coordinates[0], coordinates[1], coordinates[2], coordinates[3]},
+			primary: fields[5] == "1",
+		})
+	}
+	return displays
+}
+
+// The session lock protects the capture cursor and the rendered-frame acknowledgement.
+type displayState struct {
+	displays    []captureDisplay
+	client      *webrtc.DataChannel
+	stopCapture context.CancelFunc
+	active      int
+	pending     int
+	ready       bool
+	started     time.Time
+	marker      string
+}
+
+func (d *displayState) catalog() bool {
+	if d.client == nil || !d.ready {
+		return false
+	}
+	var message strings.Builder
+	fmt.Fprintf(&message, "display/list/%s", d.displays[d.active].name)
+	for _, display := range d.displays {
+		fmt.Fprintf(&message, "/%s,%d,%d,%t", display.name, display.bounds.width, display.bounds.height, display.primary)
+	}
+	return d.send(message.String())
+}
+
+func (d *displayState) send(message string) bool {
+	return d.client != nil && d.client.ReadyState() == webrtc.DataChannelStateOpen &&
+		d.client.BufferedAmount() < 2048 && d.client.SendText(message) == nil
+}
+
+func (s *sessionRecovery) displayMessage(channel *webrtc.DataChannel, command string, now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d := s.display
+	if d == nil || !s.supported {
+		return
+	}
+	if command == "1" && d.client == nil {
+		d.client = channel
+		d.catalog()
+		return
+	}
+	if d.client != channel {
+		return
+	}
+	if marker, ok := strings.CutPrefix(command, "seen/"); ok {
+		if d.marker != "" && d.marker == marker {
+			if !d.catalog() {
+				s.stop()
+				return
+			}
+			d.marker, d.started = "", time.Time{}
+			if s.suspended.IsZero() && s.connected {
+				s.syncInput()
+			}
+		}
+		return
+	}
+	name, ok := strings.CutPrefix(command, "set/")
+	if !ok || d.stopCapture == nil || !d.ready || !d.started.IsZero() || !s.connected || !s.suspended.IsZero() {
+		return
+	}
+	for i, display := range d.displays {
+		if display.name != name || i == d.active {
+			continue
+		}
+		if !d.send("display/wait") || s.input.suspend() != nil {
+			s.stop()
+			return
+		}
+		s.pendingSync = ""
+		if s.controls != nil {
+			s.send(s.controls, "paused")
+		}
+		d.ready, d.pending, d.started = false, i, now
+		d.stopCapture()
+		return
+	}
+}
+
+func (s *sessionRecovery) playDisplays(ctx context.Context, makeSource func(string) mediaSource,
+	write func(media.Sample) (uint32, error), firstFrame func()) error {
+	d := s.display
+	for ctx.Err() == nil {
+		s.mu.Lock()
+		if d.pending >= 0 {
+			d.active, d.pending = d.pending, -1
+		}
+		display := d.displays[d.active]
+		capture, stop := context.WithCancel(ctx)
+		d.stopCapture = stop
+		s.mu.Unlock()
+		s.input.setDisplay(display)
+		first := true
+		err := makeSource(display.name)(capture, func(sample media.Sample) error {
+			stamp, err := write(sample)
+			if err != nil || !first {
+				return err
+			}
+			first = false
+			s.mu.Lock()
+			if d.started.IsZero() {
+				d.ready = true
+				d.catalog()
+			} else if d.pending < 0 {
+				d.ready = true
+				d.marker = fmt.Sprintf("%08x", stamp)
+				if !d.send("display/frame/" + d.marker) {
+					s.stop()
+				}
+			}
+			s.mu.Unlock()
+			firstFrame()
+			return nil
+		})
+		stop()
+		s.mu.Lock()
+		switching := d.pending >= 0
+		d.stopCapture = nil
+		s.mu.Unlock()
+		if !switching {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+func desktopAxis(point uint16, origin, pixels, minimum, span int32) int32 {
+	offset := int64(origin-minimum) + (int64(point)*int64(pixels-1)+32767)/65535
+	return int32(min(int64(65535), (offset*65536+32768)/int64(span)))
+}

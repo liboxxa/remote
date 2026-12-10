@@ -70,6 +70,11 @@ public class ControllerActivity extends Activity {
     private Button disconnect;
     private Button audioButton;
     private Button qualityButton;
+    private Button displayButton;
+    private String[] displayNames = {};
+    private String[] displayLabels = {};
+    private int activeDisplay;
+    private boolean displayWaiting;
     private static final String QUALITY_MODES = "a0123";
     private static final String[] QUALITY_LABELS = {"自动", "流畅", "均衡", "清晰", "高帧率（120 FPS）"};
     private int qualityMode;
@@ -131,6 +136,10 @@ public class ControllerActivity extends Activity {
         qualityButton.setOnClickListener(view -> showQuality());
         qualityButton.setVisibility(View.GONE);
         addSessionAction(header, qualityButton, appearance);
+        displayButton = appearance.button("显示器", false, false);
+        displayButton.setVisibility(View.GONE);
+        displayButton.setOnClickListener(view -> showDisplays());
+        addSessionAction(header, displayButton, appearance);
         layout.addView(header, new LinearLayout.LayoutParams(-1, -2));
 
         var stage = new FrameLayout(this);
@@ -345,6 +354,10 @@ public class ControllerActivity extends Activity {
         highRefreshActive = false;
         setPreferredRefreshRate(0);
         qualityButton.setVisibility(View.GONE);
+        displayButton.setVisibility(View.GONE);
+        displayNames = new String[0];
+        displayLabels = new String[0];
+        displayWaiting = false;
         audioButton.setText("开启声音");
         audioButton.setVisibility(View.GONE);
         if (current != null) {
@@ -374,6 +387,20 @@ public class ControllerActivity extends Activity {
                             + QUALITY_MODES.charAt(option) + "')", null);
                 })
                 .setNegativeButton("关闭", null).show();
+    }
+
+    private void showDisplays() {
+        if (displayNames.length < 2 || displayWaiting || recovering) return;
+        var names = displayNames;
+        int id = generation;
+        new AlertDialog.Builder(this).setTitle("选择显示器")
+                .setSingleChoiceItems(displayLabels, activeDisplay, (dialog, selected) -> {
+                    dialog.dismiss();
+                    if (id == generation && current != null && !displayWaiting) {
+                        receiver.evaluateJavascript("window.selectReceiverDisplay(" + id + ",'"
+                                + names[selected] + "')", null);
+                    }
+                }).setNegativeButton("关闭", null).show();
     }
 
     private float findHighRefreshRate() {
@@ -745,7 +772,7 @@ public class ControllerActivity extends Activity {
                         + (rttMillis >= 0 ? " " + rttMillis + " ms" : "");
                 String pacing = decodedFps >= 0 && decodedFps <= 360 ? " · " + decodedFps + " FPS" : "";
                 runOnUiThread(() -> {
-                    if (id == generation && current != null) {
+                    if (id == generation && current != null && !displayWaiting) {
                         status.setText((controlGranted ? "键鼠已授权" : "已连接") + " · H.264 "
                                 + width + "×" + height + " · 已解码 " + frames + " 帧" + pacing + network);
                     }
@@ -766,6 +793,46 @@ public class ControllerActivity extends Activity {
                 setPreferredRefreshRate(applied == 3 && !recovering ? highRefreshRate : 0);
                 qualityButton.setEnabled(!recovering);
                 qualityButton.setVisibility(View.VISIBLE);
+            });
+        }
+
+        @JavascriptInterface
+        public void updateDisplays(int id, String active, String catalog) {
+            if (active == null || catalog == null || catalog.length() > 600) return;
+            String[] rows = catalog.split("/");
+            if (rows.length == 0 || rows.length > 16) return;
+            String[] names = new String[rows.length];
+            String[] labels = new String[rows.length];
+            int selected = -1;
+            for (int i = 0; i < rows.length; i++) {
+                if (!rows[i].matches("DISPLAY[0-9]{1,4},[0-9]{1,5},[0-9]{1,5},(?:true|false)")) return;
+                String[] fields = rows[i].split(",");
+                names[i] = fields[0];
+                labels[i] = "显示器 " + fields[0].substring("DISPLAY".length()) + " · "
+                        + fields[1] + " × " + fields[2] + ("true".equals(fields[3]) ? "（主屏）" : "");
+                if (active.equals(names[i])) selected = i;
+            }
+            if (selected < 0) return;
+            int index = selected;
+            runOnUiThread(() -> {
+                if (id != generation || current == null) return;
+                displayNames = names;
+                displayLabels = labels;
+                activeDisplay = index;
+                displayWaiting = false;
+                displayButton.setContentDescription("显示器，当前" + labels[index]);
+                displayButton.setVisibility(names.length > 1 ? View.VISIBLE : View.GONE);
+                displayButton.setEnabled(!recovering);
+            });
+        }
+
+        @JavascriptInterface
+        public void switchingDisplay(int id) {
+            runOnUiThread(() -> {
+                if (id != generation || current == null) return;
+                displayWaiting = true;
+                displayButton.setEnabled(false);
+                status.setText("正在切换显示器…");
             });
         }
 
@@ -794,12 +861,14 @@ public class ControllerActivity extends Activity {
                         Log.i("RomateRecovery", "Video resumed");
                     }
                     qualityButton.setEnabled(true);
+                    displayButton.setEnabled(!displayWaiting);
                     if (appliedQuality == 3) setPreferredRefreshRate(highRefreshRate);
                     showDesktop();
                     status.setText("已连接 · 观看 Windows 桌面");
                 } else if ("recovering".equals(message)) {
                     recovering = true;
                     qualityButton.setEnabled(false);
+                    displayButton.setEnabled(false);
                     setPreferredRefreshRate(0);
                     setClipboardEpoch("");
                     controlGranted = false;

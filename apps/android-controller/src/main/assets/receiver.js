@@ -58,6 +58,47 @@ window.setReceiverQuality = function (id, mode) {
     sendQualityRequest(receiver);
 };
 
+window.selectReceiverDisplay = function (id, name) {
+    const receiver = session;
+    if (receiver?.id === id && receiver.displays.includes(name) &&
+        !receiver.displayWaiting && !receiver.recovering && receiver.displayActive !== name) {
+        sendSession(receiver.control, 'display/set/' + name);
+    }
+};
+
+function handleDisplayMessage(receiver, data) {
+    if (data === 'display/wait') {
+        receiver.displayWaiting = true;
+        receiver.input.display(false);
+        RomateLink.switchingDisplay(receiver.id);
+        return;
+    }
+    if (data.startsWith('display/list/')) {
+        const [, , active, ...rows] = data.split('/');
+        if (rows.length === 0 || rows.length > 16 ||
+            rows.some(row => !/^DISPLAY[0-9]{1,4},[0-9]{1,5},[0-9]{1,5},(?:true|false)$/.test(row))) return;
+        const devices = rows.map(row => row.split(',')[0]);
+        if (!devices.includes(active)) return;
+        receiver.displays = devices;
+        receiver.displayActive = active;
+        receiver.displayWaiting = false;
+        receiver.input.display(true);
+        RomateLink.updateDisplays(receiver.id, active, rows.join('/'));
+        return;
+    }
+    const frame = /^display\/frame\/([a-f0-9]{8})$/.exec(data);
+    if (!frame || !receiver.displayWaiting) return;
+    const boundary = Number.parseInt(frame[1], 16);
+    const waitForFrame = (_, metadata) => {
+        if (session !== receiver || !receiver.displayWaiting) return;
+        const timestamp = metadata.rtpTimestamp;
+        if (Number.isInteger(timestamp) && ((timestamp - boundary) >>> 0) < 0x80000000 &&
+            sendSession(receiver.control, 'display/seen/' + frame[1])) return;
+        screenVideo.requestVideoFrameCallback(waitForFrame);
+    };
+    screenVideo.requestVideoFrameCallback(waitForFrame);
+}
+
 function sendQualityRequest(receiver) {
     const pending = receiver.pendingQuality;
     if (!pending || receiver.recovering || receiver.peer.connectionState !== 'connected') return;
@@ -364,6 +405,7 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
             remoteMedia: new MediaStream(), audioReady: false, playAudio: false, audioLogged: false, audioEnergy: 0,
             audioOnDemand: false, audioSequence: 0, sentAudioSequence: 0,
             qualityMode: '', qualitySample: null, pendingQuality: null, videoSample: null,
+            displays: [], displayActive: '', displayWaiting: false,
             highRefresh, highRefreshActive: false
         };
         receiver.files = new ReceiverFiles(id, peer, () => session === receiver && !receiver.recovering &&
@@ -375,6 +417,7 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
         };
         control.onopen = () => {
             sendSession(control, 'recover/1');
+            if (typeof screenVideo.requestVideoFrameCallback === 'function') sendSession(control, 'display/1');
             if (signalRestart) sendSession(control, 'restart/1');
         };
         control.onclose = () => {
@@ -389,6 +432,8 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
                 RomateLink.enableRestart(id, data.slice('restart-key/'.length));
             } else if (data.startsWith('audio/')) {
                 handleAudioMessage(receiver, data);
+            } else if (data.startsWith('display/')) {
+                handleDisplayMessage(receiver, data);
             } else if (/^quality\/[a0123]\/[0123](?:\/3)?$/.test(data)) {
                 const [, mode, applied, ceiling] = data.split('/');
                 const highRefreshActive = ceiling === '3';

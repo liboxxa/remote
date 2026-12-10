@@ -47,10 +47,10 @@ go build -trimpath -o out/windows/Release/romate-lan-host.exe ./apps/windows-hos
 先完成 Windows Release 构建并安装安卓 SDK、JDK 17 和 .NET 运行时。在仓库根目录构建同版本的 Windows MSI、Android APK 和 SHA-256 校验文件。
 
 ```powershell
-./scripts/Build-TrialPackages.ps1 -Version 0.1.2 -AndroidVersionCode 4
+./scripts/Build-TrialPackages.ps1 -Version 0.1.3 -AndroidVersionCode 5
 ```
 
-制品在 `out/release/0.1.2`。可添加 `-SignalOrigin` 和 `-SignalCertificate` 预置试用 HTTPS 地址与公开证书。Windows 安装完成页提供创建桌面快捷方式、登录 Windows 时启动 Romate 和立即运行三个选项。登录时启动默认关闭。开始菜单也会建立 Romate 入口，应用文件安装在当前用户的 `%LOCALAPPDATA%\Programs\Romate`。安装更高版本的 MSI 可原位升级。可从系统的「已安装的应用」卸载，应用配置和已绑定设备保存在独立的数据目录。Windows 防火墙按系统规则处理新程序的网络访问。
+制品在 `out/release/0.1.3`。可添加 `-SignalOrigin` 和 `-SignalCertificate` 预置试用 HTTPS 地址与公开证书。Windows 安装完成页提供创建桌面快捷方式、登录 Windows 时启动 Romate 和立即运行三个选项。登录时启动默认关闭。开始菜单也会建立 Romate 入口，应用文件安装在当前用户的 `%LOCALAPPDATA%\Programs\Romate`。安装更高版本的 MSI 可原位升级。可从系统的「已安装的应用」卸载，应用配置和已绑定设备保存在独立的数据目录。Windows 防火墙按系统规则处理新程序的网络访问。
 
 Android 可直接安装 APK，也可用 `adb install -r` 覆盖同一签名的内测包。后续提高 `AndroidVersionCode` 并沿用工作区调试签名。Windows MSI 可用 `Get-FileHash -Algorithm SHA256` 与 `SHA256SUMS.txt` 核对。内测 MSI 采用文件校验，APK 使用工作区调试证书。
 

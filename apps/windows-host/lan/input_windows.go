@@ -15,6 +15,7 @@ import (
 const (
 	mouseMove     = 0x0001
 	mouseAbsolute = 0x8000
+	mouseVirtual  = 0x4000
 	keyExtended   = 0x0001
 	keyUp         = 0x0002
 	keyUnicode    = 0x0004
@@ -44,6 +45,9 @@ var (
 	postQuit          = user32.NewProc("PostQuitMessage")
 	setTimer          = user32.NewProc("SetTimer")
 	systemMetrics     = user32.NewProc("GetSystemMetrics")
+	threadDPI         = user32.NewProc("SetThreadDpiAwarenessContext")
+	monitorAt         = user32.NewProc("MonitorFromRect")
+	monitorInfo       = user32.NewProc("GetMonitorInfoW")
 	moduleHandle      = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetModuleHandleW")
 )
 
@@ -66,8 +70,9 @@ type nativeInput struct {
 }
 
 type windowsInput struct {
-	window uintptr
-	done   <-chan struct{}
+	window  uintptr
+	done    <-chan struct{}
+	display captureDisplay
 }
 
 func openDesktopInput(ctx context.Context, stop context.CancelFunc) (inputDevice, error) {
@@ -184,10 +189,65 @@ func (w *windowsInput) button(button byte, down bool) (bool, error) {
 }
 
 func (w *windowsInput) move(x, y uint16) error {
+	if w.display.name != "" {
+		return w.moveOnDisplay(x, y)
+	}
 	_, err := sendDesktop([]nativeInput{{value: nativeMouse{
 		x: int32(x), y: int32(y), flags: mouseMove | mouseAbsolute,
 	}}})
 	return err
+}
+
+func (w *windowsInput) setDisplay(display captureDisplay) { w.display = display }
+
+type winRect struct{ left, top, right, bottom int32 }
+
+func (w *windowsInput) moveOnDisplay(x, y uint16) error {
+	point, err := displayPoint(w.display, x, y)
+	if err != nil {
+		return err
+	}
+	_, err = sendDesktop([]nativeInput{{value: point}})
+	return err
+}
+
+func displayPoint(display captureDisplay, x, y uint16) (nativeMouse, error) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	// DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 is the signed pseudo-handle -4.
+	if threadDPI.Find() == nil {
+		if previous, _, _ := threadDPI.Call(^uintptr(3)); previous != 0 {
+			defer threadDPI.Call(previous)
+		}
+	}
+	bounds := display.bounds
+	target := winRect{bounds.left, bounds.top, bounds.left + bounds.width, bounds.top + bounds.height}
+	monitor, _, _ := monitorAt.Call(uintptr(unsafe.Pointer(&target)), 0)
+	var info struct {
+		size       uint32
+		rect, work winRect
+		flags      uint32
+		name       [32]uint16
+	}
+	info.size = uint32(unsafe.Sizeof(info))
+	ok, _, _ := monitorInfo.Call(monitor, uintptr(unsafe.Pointer(&info)))
+	if ok == 0 || info.rect != target || windows.UTF16ToString(info.name[:]) != `\\.\`+display.name {
+		return nativeMouse{}, errors.New("the captured monitor layout changed")
+	}
+	xOrigin, _, _ := systemMetrics.Call(76) // SM_XVIRTUALSCREEN
+	yOrigin, _, _ := systemMetrics.Call(77) // SM_YVIRTUALSCREEN
+	width, _, _ := systemMetrics.Call(78)   // SM_CXVIRTUALSCREEN
+	height, _, _ := systemMetrics.Call(79)  // SM_CYVIRTUALSCREEN
+	left, top, spanX, spanY := int32(xOrigin), int32(yOrigin), int32(width), int32(height)
+	if spanX <= 0 || spanY <= 0 || target.left < left || target.top < top ||
+		target.right > left+spanX || target.bottom > top+spanY {
+		return nativeMouse{}, errors.New("the captured monitor is outside the active virtual desktop")
+	}
+	return nativeMouse{
+		x:     desktopAxis(x, bounds.left, bounds.width, left, spanX),
+		y:     desktopAxis(y, bounds.top, bounds.height, top, spanY),
+		flags: mouseMove | mouseAbsolute | mouseVirtual,
+	}, nil
 }
 
 func (w *windowsInput) wheel(steps int8) error {
