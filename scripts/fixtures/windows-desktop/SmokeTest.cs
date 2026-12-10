@@ -73,12 +73,17 @@ namespace Romate.Desktop
             int port = ((IPEndPoint)probe.LocalEndpoint).Port;
             probe.Stop();
             controller.ShowRunning(false);
-            ((ComboBox)window.FindName("LanAddress")).ItemsSource = new[] { "127.0.0.1" };
-            ((ComboBox)window.FindName("LanAddress")).SelectedIndex = 0;
+            var address = (ComboBox)window.FindName("LanAddress");
+            address.ItemsSource = new[] { "127.0.0.1" };
+            address.SelectedIndex = 0;
             ((TextBox)window.FindName("LanPort")).Text = port.ToString();
             var start = (Button)window.FindName("StartShare");
             var stop = (Button)window.FindName("StopShare");
-            start.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            window.Dispatcher.BeginInvoke(new Action(delegate {
+                // An unattended runner need not have a usable adapter or an editable selection yet.
+                address.Text = "127.0.0.1";
+                start.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            }));
             try
             {
                 WaitForState(window, "等待连接");
@@ -103,7 +108,11 @@ namespace Romate.Desktop
             try { Dispatcher.PushFrame(frame); }
             finally { timer.Stop(); }
             if (current.Text != expected)
-                throw new InvalidOperationException("The desktop app timed out in state " + current.Text + " while waiting for " + expected);
+            {
+                var detail = ((TextBlock)window.FindName("Detail")).Text;
+                throw new InvalidOperationException("The desktop app timed out in state " + current.Text +
+                    " while waiting for " + expected + ". " + detail);
+            }
         }
 
         private static void Capture(FrameworkElement content, string path)
