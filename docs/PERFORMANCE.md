@@ -1,5 +1,9 @@
 # 性能验收与基线
 
+## 2026-12-11 · P5 预设下的运动文字
+
+比较 0.1.28 的 P4 和 0.1.30 的 P5。`Test-NvencTextQuality.py --motion` 在 1080p30 的 6 Mbps 和 4K30 的 24 Mbps 目标码率下替换合成小字。1080p 的第 10、19、29 帧分别提高 1.06、0.92、1.04 dB，第 21 帧降低 0.95 dB。4K 的第 10、19、29 帧分别提高 0.98、1.38、1.66 dB。1080p120、1440p60 和 4K60 码流回归分别达到 120、60、60 FPS。画质结果来自 RTX 4070 Laptop 合成场景。 [NVENC 预设说明](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.0/nvenc-video-encoder-api-prog-guide/index.html)
+
 ## 2026-12-11 · 画面变化后的文字清晰度
 
 `Test-NvencTextQuality.py --motion` 在相同的 30 FPS 和清晰档码率下，每十帧替换一次整屏合成小字。NVENC 的码率缓冲容量从两帧预算增到三帧，目标码率维持 1080p 6 Mbps 和 4K 24 Mbps。测试截取小字区域，用解码亮度值对照原始字形计算 PSNR。 [NVENC 码率控制](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.1/nvenc-video-encoder-api-prog-guide/index.html)

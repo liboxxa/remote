@@ -1,9 +1,24 @@
 package main
 
 import (
+	"bytes"
 	"encoding/binary"
 	"testing"
 )
+
+func TestCursorPacketKeepsLegacyLayoutAndIncludesInputVersion(t *testing.T) {
+	sample := cursorSample{position: [5]byte{1, 24, 1, 96, 2}, epoch: 0x11223344, motion: 0x55667788}
+	legacy := sample.packet(17)
+	if len(legacy) != 7 || !bytes.Equal(legacy, []byte{17, 0, 1, 24, 1, 96, 2}) {
+		t.Fatalf("invalid legacy packet: %x", legacy)
+	}
+	sample.versioned = true
+	packet := sample.packet(17)
+	if len(packet) != 15 || !bytes.Equal(packet[:7], legacy) ||
+		binary.LittleEndian.Uint32(packet[7:11]) != sample.epoch || binary.LittleEndian.Uint32(packet[11:15]) != sample.motion {
+		t.Fatalf("invalid versioned packet: %x", packet)
+	}
+}
 
 func TestCursorPayloadUsesSelectedDisplayCoordinates(t *testing.T) {
 	left := screenRect{left: -1920, top: 0, width: 1920, height: 1080}

@@ -9,10 +9,16 @@ import (
 
 const cursorChannel = "romate-cursor/1"
 
+type cursorSample struct {
+	position      [5]byte
+	epoch, motion uint32
+	versioned     bool
+}
+
 func (s *sessionRecovery) publishCursor(channel *webrtc.DataChannel) {
 	ticker := time.NewTicker(time.Second / 30)
 	defer ticker.Stop()
-	var previous [5]byte
+	var previous cursorSample
 	var sentAt time.Time
 	var sequence uint16
 	for {
@@ -23,36 +29,46 @@ func (s *sessionRecovery) publishCursor(channel *webrtc.DataChannel) {
 			if channel.ReadyState() != webrtc.DataChannelStateOpen {
 				return
 			}
-			position := s.cursorPosition()
-			if channel.BufferedAmount() != 0 || (position == previous && now.Sub(sentAt) < time.Second) {
+			sample := s.cursorPosition()
+			if channel.BufferedAmount() != 0 || (sample == previous && now.Sub(sentAt) < time.Second) {
 				continue
 			}
-			var packet [7]byte
-			binary.LittleEndian.PutUint16(packet[:2], sequence+1)
-			copy(packet[2:], position[:])
-			if channel.Send(packet[:]) == nil {
+			if channel.Send(sample.packet(sequence+1)) == nil {
 				sequence++
-				previous, sentAt = position, now
+				previous, sentAt = sample, now
 			}
 		}
 	}
 }
 
-func (s *sessionRecovery) cursorPosition() [5]byte {
+func (sample cursorSample) packet(sequence uint16) []byte {
+	var packet [15]byte
+	binary.LittleEndian.PutUint16(packet[:2], sequence)
+	copy(packet[2:7], sample.position[:])
+	if !sample.versioned {
+		return packet[:7]
+	}
+	binary.LittleEndian.PutUint32(packet[7:11], sample.epoch)
+	binary.LittleEndian.PutUint32(packet[11:15], sample.motion)
+	return packet[:]
+}
+
+func (s *sessionRecovery) cursorPosition() cursorSample {
 	s.mu.Lock()
-	var bounds screenRect
+	defer s.mu.Unlock()
+	sample := cursorSample{versioned: s.cursorEpochs}
+	if sample.versioned && s.input != nil {
+		// Position and input versions are sampled together relative to input injection.
+		s.input.mu.Lock()
+		defer s.input.mu.Unlock()
+		sample.epoch, sample.motion = s.input.epoch, s.input.motionSequence
+	}
 	if d := s.display; d != nil && d.ready && d.started.IsZero() && s.connected && s.suspended.IsZero() {
-		bounds = d.displays[d.active].bounds
+		if x, y, ok := physicalCursor(); ok {
+			sample.position = cursorPayload(d.displays[d.active].bounds, x, y)
+		}
 	}
-	s.mu.Unlock()
-	if bounds.width < 2 || bounds.height < 2 {
-		return [5]byte{}
-	}
-	x, y, ok := physicalCursor()
-	if !ok {
-		return [5]byte{}
-	}
-	return cursorPayload(bounds, x, y)
+	return sample
 }
 
 func cursorPayload(bounds screenRect, x, y int32) [5]byte {

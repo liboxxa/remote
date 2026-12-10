@@ -197,6 +197,8 @@ python scripts/Test-LanEmulator.py --listen 192.168.1.30:8443 --desktop --deskto
 
 ## 外接鼠标与远端光标
 
+用 `node scripts/Test-DesktopInput.js` 重放抬手 600 毫秒后才到的旧光标样本，核对光标保持于滑动结束点。新版帧在相邻轮次重复旧位置时不得误确认，收到当前轮次的落点确认后可继续显示 Windows 本地鼠标移动。外接鼠标点击后切换触屏的用例核对早前采样不会覆盖新起点。手势用例核对适应窗口和已放大画面的双指水平平移、返回和仅观看限制。
+
 运行 `go test ./apps/windows-host/lan -run TestCursorPayload` 和 `node scripts/Test-DesktopInput.js`，检查共享屏坐标、仅观看显示、乱序丢弃和断开清理。在已授权控制的模拟器会话中，使用 `adb shell input mouse scroll 145 300` 注入鼠标来源而没有滚动轴变化的事件。展开会话设置，确认显示「控制模式 · 键鼠」。选择仅观看后再次发送鼠标事件，验证仍保持仅观看。真机复验同时检查蓝牙或 USB 鼠标、整屏缩放和显示器切换。
 
 ## Windows 本机卡片

@@ -53,7 +53,9 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     let cursor;
     let cursorPosition;
     let cursorSequence;
-    let localCursorUntil = 0;
+    let cursorVersioned = false;
+    let cursorAwaiting = false;
+    let cursorMotion = 0;
     let zoom = { scale: 1, x: 0, y: 0 };
 
     function send(packet) {
@@ -104,7 +106,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
 
     function moveCursor(position) {
         cursor = cursorPosition = position;
-        localCursorUntil = performance.now() + 500;
+        cursorAwaiting = true;
         paintRemoteCursor();
     }
 
@@ -127,12 +129,17 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
             y: Math.max(0, Math.min(1, (point.y - picture.top) / picture.height)) };
     }
 
+    function renderZoom() {
+        desktop.style.transform = zoom.scale !== 1 || zoom.x || zoom.y
+            ? `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.scale})` : '';
+        paintRemoteCursor();
+    }
+
     function setZoom(scale, center, anchor) {
         scale = Math.max(1, Math.min(maxZoom, scale));
         if (scale === 1) {
             zoom = { scale: 1, x: 0, y: 0 };
-            desktop.style.transform = '';
-            paintRemoteCursor();
+            renderZoom();
             return;
         }
         const { viewport, width, height } = anchor;
@@ -146,8 +153,15 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         zoom = { scale, x: translation(viewport.left, viewport.width, width, center.x, anchor.x),
             y: translation(viewport.top, viewport.height, height, center.y, anchor.y) };
         // pictureBounds 读取变换后的绘制矩形，输入仍按真实图像坐标发送。
-        desktop.style.transform = `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.scale})`;
-        paintRemoteCursor();
+        renderZoom();
+    }
+
+    function panHorizontally(gesture, delta) {
+        const width = gesture.anchor.width * gesture.startScale;
+        const available = gesture.anchor.viewport.width;
+        const limit = width > available ? (width - available) / 2 : width / 3;
+        zoom.x = Math.max(-limit, Math.min(limit, gesture.startPan + delta));
+        renderZoom();
     }
 
     function touchPair(touches) {
@@ -170,6 +184,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         const packet = new DataView(new ArrayBuffer(length));
         packet.setUint8(0, kind);
         packet.setUint32(1, ++epoch, true);
+        cursorMotion = 0;
         packet.setUint16(5, position[0], true);
         packet.setUint16(7, position[1], true);
         return packet;
@@ -198,6 +213,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
             const packet = new DataView(new ArrayBuffer(5));
             packet.setUint8(0, 5);
             packet.setUint32(1, ++epoch, true);
+            cursorMotion = 0;
             send(packet.buffer);
         }
     }
@@ -259,6 +275,8 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
             suspend();
             epoch = Number.parseInt(event.data.slice(5), 16);
             sequence = 0;
+            cursorMotion = 0;
+            cursorAwaiting = false;
             try {
                 // 同一有序通道上的旧输入先于该确认到达主机。
                 reliable.send(event.data);
@@ -268,24 +286,40 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         }
     }, { signal: events.signal });
     reliable.addEventListener('close', () => {
-        if (active) failed();
-        close();
+        if (active) {
+            failed();
+            close();
+        } else {
+            // A viewing session may close the input channel while the video remains active.
+            serverReady = false;
+            suspend();
+        }
     }, { signal: events.signal });
 
     const on = (target, event, handler) => target.addEventListener(
         event, handler, { signal: events.signal, passive: false });
     on(hostCursor, 'message', event => {
-        if (!(event.data instanceof ArrayBuffer) || event.data.byteLength !== 7) return;
+        if (!displayReady || !transportReady || !(event.data instanceof ArrayBuffer) || ![7, 15].includes(event.data.byteLength)) return;
         const packet = new DataView(event.data);
+        if (cursorVersioned && packet.byteLength === 7) return;
         const sequence = packet.getUint16(0, true);
         const delta = (sequence - cursorSequence) & 65535;
         if (cursorSequence !== undefined && (!delta || delta > 32767)) return;
         cursorSequence = sequence;
-        if (!active || !cursor || (!drag && performance.now() >= localCursorUntil)) {
-            cursorPosition = packet.getUint8(2) === 1 ? [packet.getUint16(3, true), packet.getUint16(5, true)] : undefined;
-            if (cursorPosition) cursor = cursorPosition;
-            paintRemoteCursor();
+        cursorVersioned = packet.byteLength === 15;
+        const position = packet.getUint8(2) === 1 ? [packet.getUint16(3, true), packet.getUint16(5, true)] : undefined;
+        if (active) {
+            if (drag?.touches || (packet.byteLength === 15 &&
+                (packet.getUint32(7, true) !== epoch || packet.getUint32(11, true) < cursorMotion))) return;
+            if (cursorAwaiting) {
+                // A Windows pixel rounds differently from the normalized touch coordinate.
+                if (position && position.every((value, i) => Math.abs(value - cursor[i]) <= 128)) cursorAwaiting = false;
+                return;
+            }
         }
+        cursorPosition = position;
+        if (position) cursor = position;
+        paintRemoteCursor();
     });
     on(hostCursor, 'close', () => {
         cursorPosition = undefined;
@@ -375,6 +409,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
                 drag.anchor = zoomAnchor(pair.center);
                 drag.startSpan = pair.span;
                 drag.startScale = zoom.scale;
+                drag.startPan = zoom.x;
                 drag.startCenter = pair.center;
                 drag.scrollY = pair.center.y;
                 for (const finger of drag.touches.values()) {
@@ -416,6 +451,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
             packet.setUint16(10, pending[1], true);
             try {
                 motion.send(packet.buffer);
+                cursorMotion = sequence;
             } catch {
                 // 指针移动可在通道关闭时丢弃。
             }
@@ -427,16 +463,19 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         if (gesture.touches.size !== 2 || !gesture.anchor || !gesture.startSpan) return;
         const pair = touchPair(gesture.touches);
         const [first, second] = gesture.touches.values();
+        const firstX = first.x - first.startX, secondX = second.x - second.startX;
         const firstY = first.y - first.startY, secondY = second.y - second.startY;
-        const movedFirst = Math.hypot(first.x - first.startX, firstY);
-        const movedSecond = Math.hypot(second.x - second.startX, secondY);
+        const movedFirst = Math.hypot(firstX, firstY);
+        const movedSecond = Math.hypot(secondX, secondY);
         const spanChange = Math.abs(pair.span - gesture.startSpan);
         const dx = pair.center.x - gesture.startCenter.x, dy = pair.center.y - gesture.startCenter.y;
         if (!gesture.twoFingerAction) {
-            const parallelScroll = firstY * secondY > 0 && Math.min(Math.abs(firstY), Math.abs(secondY)) >= 5 &&
-                Math.abs(dy) >= dragThreshold && Math.abs(dy) > Math.abs(dx) && spanChange < Math.abs(dy);
+            const horizontal = Math.abs(dx) > Math.abs(dy);
+            const [a, b, delta] = horizontal ? [firstX, secondX, dx] : [firstY, secondY, dy];
+            const parallel = a * b > 0 && Math.min(Math.abs(a), Math.abs(b)) >= 5 &&
+                Math.abs(delta) >= dragThreshold && spanChange < Math.abs(delta);
             const pinch = spanChange >= dragThreshold && spanChange > Math.hypot(dx, dy) * 1.3;
-            if (parallelScroll) gesture.twoFingerAction = 'scroll';
+            if (parallel) gesture.twoFingerAction = horizontal ? 'pan' : 'scroll';
             else if (pinch && (allowAnchoredPinch || Math.min(movedFirst, movedSecond) >= 4)) {
                 gesture.twoFingerAction = 'pinch';
             } else if (pinch && gesture.pinchTimer === undefined) {
@@ -448,6 +487,8 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         }
         if (gesture.twoFingerAction === 'pinch') {
             setZoom(gesture.startScale * pair.span / gesture.startSpan, pair.center, gesture.anchor);
+        } else if (gesture.twoFingerAction === 'pan') {
+            panHorizontally(gesture, dx);
         } else if (gesture.twoFingerAction === 'scroll') {
             const steps = Math.max(-8, Math.min(8, Math.trunc((pair.center.y - gesture.scrollY) / scrollStep)));
             if (steps) {
@@ -529,7 +570,8 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     on(desktop, 'lostpointercapture', cancelPointer);
     on(window, 'resize', () => {
         if (zoom.scale === 1) {
-            paintRemoteCursor();
+            if (zoom.x) setZoom(1);
+            else paintRemoteCursor();
             return;
         }
         if (drag) release();
@@ -640,6 +682,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
             else {
                 release();
                 active = false;
+                cursorAwaiting = false;
                 tools.hidden = true;
                 setKeyboard(false);
             }
@@ -659,7 +702,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
             else {
                 cursorPosition = undefined;
                 cursor = undefined;
-                localCursorUntil = 0;
+                cursorAwaiting = false;
                 serverReady = false;
                 suspend();
                 setZoom(1);
@@ -671,6 +714,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
             if (ready) activate();
             else {
                 cursorPosition = undefined;
+                cursorAwaiting = false;
                 serverReady = false;
                 suspend();
             }

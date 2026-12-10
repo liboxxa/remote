@@ -69,6 +69,13 @@ func TestSessionRecoveryFencesRemoteInput(t *testing.T) {
 	if err := input.motion(move[:]); err != nil || len(device.seen) != len(want)+1 {
 		t.Fatal("the fresh pointer epoch was not accepted")
 	}
+	if sample := health.cursorPosition(); sample.versioned {
+		t.Fatal("legacy receivers should receive the original cursor packet")
+	}
+	health.message(nil, "cursor/2", interruption)
+	if sample := health.cursorPosition(); !sample.versioned || sample.epoch != 123 || sample.motion != 42 {
+		t.Fatalf("cursor sample did not acknowledge the new input epoch: %+v", sample)
+	}
 }
 
 func TestSessionRecoveryExpiresAndLegacyStops(t *testing.T) {

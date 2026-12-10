@@ -477,11 +477,12 @@ bool supportsFormat(NvSession& session, FrameSize profile, unsigned fps, NV_ENC_
 }
 
 void initializeEncoder(NvSession& session, FrameSize size, bool streaming, unsigned modes, bool resize) {
+    const auto& presetGuid = streaming ? NV_ENC_PRESET_P5_GUID : NV_ENC_PRESET_P4_GUID;
     NV_ENC_PRESET_CONFIG preset{};
     preset.version = NV_ENC_PRESET_CONFIG_VER;
     preset.presetCfg.version = NV_ENC_CONFIG_VER;
     checkNv(session.api.nvEncGetEncodePresetConfigEx(
-                session.encoder, NV_ENC_CODEC_H264_GUID, NV_ENC_PRESET_P4_GUID,
+                session.encoder, NV_ENC_CODEC_H264_GUID, presetGuid,
                 NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY, &preset), "query H.264 preset");
     preset.presetCfg.frameIntervalP = 1;
     preset.presetCfg.rcParams.enableLookahead = 0;
@@ -507,7 +508,7 @@ void initializeEncoder(NvSession& session, FrameSize size, bool streaming, unsig
     auto& init = session.init;
     init.version = NV_ENC_INITIALIZE_PARAMS_VER;
     init.encodeGUID = NV_ENC_CODEC_H264_GUID;
-    init.presetGUID = NV_ENC_PRESET_P4_GUID;
+    init.presetGUID = presetGuid;
     init.tuningInfo = NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;
     init.encodeWidth = size.width;
     init.encodeHeight = size.height;

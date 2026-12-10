@@ -512,6 +512,7 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
         };
         control.onopen = () => {
             sendSession(control, 'recover/1');
+            sendSession(control, 'cursor/2');
             if (typeof screenVideo.requestVideoFrameCallback === 'function') sendSession(control, 'display/1');
             if (signalRestart) sendSession(control, 'restart/1');
         };

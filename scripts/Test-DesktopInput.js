@@ -8,9 +8,10 @@ class Target {
         this.style = {};
         this.hidden = true;
     }
-    addEventListener(name, handler) { this.listeners.set(name, handler); }
+    addEventListener(name, handler, options) { this.listeners.set(name, { handler, signal: options?.signal }); }
     dispatch(name, event = {}) {
-        this.listeners.get(name)?.({ preventDefault() {}, ...event });
+        const listener = this.listeners.get(name);
+        if (listener && !listener.signal?.aborted) listener.handler({ preventDefault() {}, ...event });
     }
     setAttribute() {}
     setPointerCapture() {}
@@ -158,6 +159,9 @@ const rightClick = [[2, 1], [2, 0]];
 }
 
 input.mapButtons(false);
+input.transport(false);
+input.transport(true);
+message('enabled');
 advance(now + 650);
 cursorPacket(1, true, 20000, 15000);
 tap(600, now + 650);
@@ -234,12 +238,45 @@ assert.deepEqual(clicks(start), []);
 start = sent.length;
 pointer('pointerdown', 1, 700);
 pointer('pointerdown', 2, 1100);
+pointer('pointermove', 1, 760);
+pointer('pointermove', 2, 1160);
+pointer('pointerup', 1, 760);
+pointer('pointerup', 2, 1160);
+assert.equal(video.style.transform, 'translate(60px, 0px) scale(1)', 'parallel horizontal motion pans the fitted picture');
+assert.equal(sent.length, start, 'horizontal panning sends no Windows pointer events');
+pointer('pointerdown', 1, 760);
+pointer('pointerdown', 2, 1160);
+pointer('pointermove', 1, 700);
+pointer('pointermove', 2, 1100);
+pointer('pointerup', 1, 700);
+pointer('pointerup', 2, 1100);
+assert.equal(video.style.transform, '', 'the opposite swipe brings the picture back');
+start = sent.length;
+pointer('pointerdown', 1, 700);
+pointer('pointerdown', 2, 1100);
 pointer('pointermove', 1, 500);
 pointer('pointermove', 2, 1300);
 pointer('pointerup', 1, 500);
 pointer('pointerup', 2, 1300);
 assert.equal(video.style.transform, 'translate(-900px, -400px) scale(2)', 'pinch preserves the image under the midpoint');
 assert.deepEqual(clicks(start), [], 'zooming sends no remote clicks');
+input.useLocalControl(false);
+start = sent.length;
+pointer('pointerdown', 1, 750);
+pointer('pointerdown', 2, 1050);
+pointer('pointermove', 1, 810);
+pointer('pointermove', 2, 1110);
+pointer('pointerup', 1, 810);
+pointer('pointerup', 2, 1110);
+assert.equal(video.style.transform, 'translate(-840px, -400px) scale(2)', 'view-only horizontal pan preserves the zoom and height');
+assert.equal(sent.length, start, 'view-only panning sends no input');
+pointer('pointerdown', 1, 810);
+pointer('pointerdown', 2, 1110);
+pointer('pointermove', 1, 750);
+pointer('pointermove', 2, 1050);
+pointer('pointerup', 1, 750);
+pointer('pointerup', 2, 1050);
+input.useLocalControl(true);
 advance(now + 700);
 pointer('pointerdown', 1, 900);
 pointer('pointermove', 1, 920);
@@ -258,12 +295,16 @@ pointer('pointerup', 1, 700);
 pointer('pointerup', 2, 1100);
 assert.equal(video.style.transform, '', 'pinch inward restores the fitted image in viewing mode');
 assert.equal(sent.length, start, 'viewing mode zoom produces no remote input');
-function cursorPacket(sequence, visible, x, y) {
-    const bytes = new DataView(new ArrayBuffer(7));
+function cursorPacket(sequence, visible, x, y, epoch, motion = 0) {
+    const bytes = new DataView(new ArrayBuffer(epoch === undefined ? 7 : 15));
     bytes.setUint16(0, sequence, true);
     bytes.setUint8(2, visible ? 1 : 0);
     bytes.setUint16(3, x, true);
     bytes.setUint16(5, y, true);
+    if (epoch !== undefined) {
+        bytes.setUint32(7, epoch, true);
+        bytes.setUint32(11, motion, true);
+    }
     cursorChannel.dispatch('message', { data: bytes.buffer });
 }
 cursorPacket(5, true, 32768, 16384);
@@ -296,6 +337,41 @@ assert.equal(end.getUint16(5, true), 32768 + Math.round(40 / 1920 * 65535));
 advance(now + 600);
 video.dispatch('resize');
 assert.equal(remoteCursor.style.left, settled, 'a discarded host sample cannot resurface after a repaint');
+cursorPacket(9, true, 32768, 32768);
+assert.equal(remoteCursor.style.left, settled, 'a newly delivered but stale cursor sample cannot snap back after 500 ms');
+const endEpoch = end.getUint32(1, true);
+const endX = end.getUint16(5, true);
+cursorPacket(10, true, endX, 32768, endEpoch - 1);
+cursorPacket(11, true, 32768, 32768, endEpoch - 1);
+assert.equal(remoteCursor.style.left, settled, 'an old epoch cannot confirm or change the settled cursor');
+cursorPacket(12, true, endX + 8, 32768, endEpoch);
+assert.equal(remoteCursor.style.left, settled, 'a quantized acknowledgment preserves the precise position');
+cursorPacket(13, true, 32000, 32768, endEpoch - 1);
+cursorPacket(14, true, 32000, 32768);
+assert.equal(remoteCursor.style.left, settled, 'a previous epoch or old format cannot overwrite a confirmed cursor');
+cursorPacket(15, true, 32000, 32768, endEpoch);
+assert.equal(Math.round(parseFloat(remoteCursor.style.left)), 938, 'subsequent Windows cursor movement remains visible');
+pointer('pointerdown', 1, 640, 'mouse', 0, 400);
+pointer('pointerup', 1, 640, 'mouse', 0, 400);
+const mouseEpoch = new DataView(sent.at(-1)).getUint32(1, true);
+cursorPacket(16, true, 32000, 32768, mouseEpoch - 2);
+pointer('pointerdown', 1, 800, 'touch', 0, 700);
+pointer('pointermove', 1, 820, 'touch', 0, 700);
+pointer('pointerup', 1, 820, 'touch', 0, 700);
+assert.equal(new DataView(sent.at(-1)).getUint16(7, true), Math.round(400 / 1080 * 65535),
+    'switching from mouse to touch cannot start from a stale Windows sample');
 input.close();
 assert.equal(remoteCursor.hidden, true, 'disconnect clears the cursor overlay');
-console.log('Verified keyboard focus, mouse mapping, right-click gestures, pinch mapping, dragging and cancellation.');
+const viewer = vm.runInContext('openDesktopInput(peer, () => {}, () => {}, () => {}, keyboardRequested)', environment);
+channel.dispatch('close');
+start = sent.length;
+pointer('pointerdown', 1, 700);
+pointer('pointerdown', 2, 1100);
+pointer('pointermove', 1, 670);
+pointer('pointermove', 2, 1070);
+pointer('pointerup', 1, 670);
+pointer('pointerup', 2, 1070);
+assert.equal(video.style.transform, 'translate(-30px, 0px) scale(1)', 'viewer panning survives the host closing its unapproved input channel');
+assert.equal(sent.length, start, 'a viewing session still sends no input');
+viewer.close();
+console.log('Verified cursor acknowledgment, touch and mouse changes, horizontal panning, scrolling, zoom and input release.');

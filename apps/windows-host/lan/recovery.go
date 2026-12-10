@@ -36,6 +36,7 @@ type sessionRecovery struct {
 	mu            sync.Mutex
 	connected     bool
 	supported     bool
+	cursorEpochs  bool
 	pulse         *webrtc.DataChannel
 	healthControl *webrtc.DataChannel
 	controls      *webrtc.DataChannel
@@ -139,6 +140,8 @@ func (s *sessionRecovery) message(channel *webrtc.DataChannel, message string, n
 			s.healthControl = channel
 			s.send(channel, recoveryHello)
 		}
+	case message == "cursor/2":
+		s.cursorEpochs = true
 	case message == "restart/1" && s.restart != nil:
 		s.restart <- restartRequest{channel: channel, recovery: s}
 		s.restart = nil
