@@ -5,7 +5,8 @@ param(
     [string]$VersionName = '0.1-probe',
     [ValidateRange(1, 2100000000)]
     [int]$VersionCode = 1,
-    [string]$SignalProperties
+    [string]$SignalProperties,
+    [string]$UpdateConfig
 )
 
 $ErrorActionPreference = 'Stop'
@@ -32,6 +33,13 @@ function Invoke-BuildTool {
 $manifestPath = Join-Path $output.FullName 'AndroidManifest.xml'
 $manifest = [xml](Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $project 'src/main/AndroidManifest.xml'))
 $manifest.DocumentElement.SetAttribute('package', 'org.romate.probe')
+if ($UpdateConfig) {
+    $permission = $manifest.CreateElement('uses-permission')
+    $name = $manifest.CreateAttribute('android', 'name', 'http://schemas.android.com/apk/res/android')
+    $name.Value = 'android.permission.REQUEST_INSTALL_PACKAGES'
+    $permission.Attributes.Append($name) | Out-Null
+    $manifest.DocumentElement.InsertBefore($permission, $manifest.DocumentElement.SelectSingleNode('application')) | Out-Null
+}
 $manifest.Save($manifestPath)
 
 $unsigned = Join-Path $output.FullName 'unsigned.apk'
@@ -64,6 +72,11 @@ try {
     if ($SignalProperties) {
         [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
             $archive, (Resolve-Path -LiteralPath $SignalProperties).Path, 'assets/romate-signal.properties',
+            [System.IO.Compression.CompressionLevel]::NoCompression) | Out-Null
+    }
+    if ($UpdateConfig) {
+        [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+            $archive, (Resolve-Path -LiteralPath $UpdateConfig).Path, 'assets/romate-update.json',
             [System.IO.Compression.CompressionLevel]::NoCompression) | Out-Null
     }
 } finally {

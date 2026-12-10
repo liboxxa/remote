@@ -40,3 +40,17 @@ turnserver -c /etc/turnserver.conf
 试用构建可用 `Build-TrialPackages.ps1 -SignalOrigin <HTTPS地址> -SignalCertificate <公开PEM>` 将信令和证书预置在两端。试用证书有有效期，续签部署前需同步客户端信任。客户端 ICE 列表可以先启用 TURN UDP 和 TCP，终端系统信任中继服务器证书后再公布 TLS 端点。生产环境使用受系统信任的 TLS 证书，并记录续期和监控验证。
 
 部署现状见 [进度](PROGRESS.md)。
+
+## 更新分发服务
+
+更新目录可部署到 HTTPS 静态站点，也可用发布工具内置的独立服务。按已有运维流程指定受信任的完整 TLS 证书链和非特权服务账户。目录仅需允许服务账户读取。
+
+```sh
+go build -trimpath -o out/romate-release ./cmd/romate-release
+./out/romate-release serve -listen 127.0.0.1:8444 -dir /srv/romate-releases \
+  -cert /etc/romate-updates/fullchain.pem -tls-key /etc/romate-updates/privkey.pem
+```
+
+将该服务的 `/releases/` 路径通过 HTTPS 开放，客户端构建时使用相同基地址。先放入已校验的版本化 MSI 和 APK，再以同目录原子替换发布 `latest.rmu`。每次发布保持包名对应的内容不变。清单禁用缓存，安装包可长期缓存，服务同时传输最多八个安装包。测试环境可使用 `config -pin <证书的 SHA-256>`，该证书仍需匹配更新域名并处于有效期。正式渠道使用系统信任证书。
+
+发布服务只开放清单和匹配版本命名的安装包。签名私钥、信令数据和其他服务器配置保存在发布目录外。可用 `HEAD /releases/latest.rmu` 核对路由和缓存策略，同时用真实客户端验证发布签名。 [签名构建](BUILD_GUIDE.md#签名更新包)

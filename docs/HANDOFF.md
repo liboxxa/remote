@@ -3,6 +3,7 @@
 当前版本能通过经 Windows 逐次确认的局域网会话，在 Android 观看真实桌面，并在单独授权后输入键鼠。API 35 的 `RomateLanApi35` 模拟器已覆盖关键路径。
 
 - 最新产品范围见需求文档。局域网通过设备 ID、已保存设备或邀请连接。 [产品需求](REQUIREMENTS.md#已保存设备的连接体验)
+- 更新通过 `romate-release` 管理离线签名和独立 HTTPS 分发。用 `Build-TrialPackages.ps1 -UpdateConfig <公开 JSON>` 把同一渠道嵌入两端。WPF 的 `--release-feed` 与 `Test-ReleaseUpdateEmulator.py` 复测签名、下载和系统确认。当前公开试用版本仍为 0.1.14，隔离渠道的版本号用于测试。 [构建](BUILD_GUIDE.md#签名更新包) · [验收](TEST_PLAN.md#签名更新验收)
 - 0.1.14 的设备邀请链接采用 `romate://connect/<设备 ID>`，使用当前信令和原有认证流程。在 Android 首页粘贴，或由系统打开并填好设备 ID。Windows 两个新按钮共用私有剪贴板写入路径。 [验收](TEST_PLAN.md#临时密码和邀请链接复制)
 - 0.1.13 的 WPF 首页在同一 `CardScroll` 样式下统一三个可滚动区域。滚动条常态指示宽 3 DIP，实际拖动区域宽 12 DIP。自检输出 `home-devices.png` 和 `home-compact.png`。
 - 0.1.12 两端保存本机设备别名。Windows 用 DPAPI，Android 用应用私有存储。可用 `Test-SavedDeviceEmulator.py --automatic --rename` 复测。 [设备重命名](TEST_PLAN.md#设备重命名)

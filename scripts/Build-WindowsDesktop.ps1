@@ -2,7 +2,10 @@ param(
     [string]$OutputDirectory = (Join-Path $PSScriptRoot '../out/windows/Release'),
     [switch]$Smoke,
     [string]$SignalOriginFile,
-    [string]$SignalCertificate
+    [string]$SignalCertificate,
+    [ValidatePattern('^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,4})$')]
+    [string]$Version = '0.0.0',
+    [string]$UpdateConfig
 )
 
 $ErrorActionPreference = 'Stop'
@@ -23,16 +26,28 @@ if ($SignalOriginFile -and $SignalCertificate) {
 } elseif ($SignalOriginFile -or $SignalCertificate) {
     throw 'Supply both the signal origin file and its public certificate.'
 }
+if ($UpdateConfig) {
+    $compilerArguments += '/resource:' + (Resolve-Path -LiteralPath $UpdateConfig).Path + ',Romate.UpdateConfig.json'
+}
 $compilerArguments += Join-Path $source 'DesktopHost.cs'
 $compilerArguments += Join-Path $source 'FileTransfer.cs'
 $compilerArguments += Join-Path $source 'HostProfile.cs'
 $compilerArguments += Join-Path $source 'DeviceAliases.cs'
 $compilerArguments += Join-Path $source 'HostDiagnostics.cs'
 $compilerArguments += Join-Path $source 'InstallChoices.cs'
+$compilerArguments += Join-Path $source 'ReleaseUpdates.cs'
+$compilerArguments += Join-Path $source 'UpdateWindow.cs'
 if ($Smoke) {
     $compilerArguments += '/main:Romate.Desktop.SmokeTest'
     $compilerArguments += Join-Path $PSScriptRoot 'fixtures/windows-desktop/SmokeTest.cs'
 }
-& (Join-Path $framework 'csc.exe') @compilerArguments
-if ($LASTEXITCODE -ne 0) { throw 'Could not build the Romate desktop application.' }
+$versionFile = [IO.Path]::GetTempFileName()
+try {
+    [IO.File]::WriteAllText($versionFile, $Version, [Text.Encoding]::ASCII)
+    $compilerArguments += '/resource:' + $versionFile + ',Romate.AppVersion'
+    & (Join-Path $framework 'csc.exe') @compilerArguments
+    if ($LASTEXITCODE -ne 0) { throw 'Could not build the Romate desktop application.' }
+} finally {
+    Remove-Item -LiteralPath $versionFile
+}
 Write-Output $binary

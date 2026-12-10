@@ -163,6 +163,7 @@ namespace Romate.Desktop
             Ui<Button>("OpenSettings").Click += delegate { OpenSettings(); };
             Ui<Button>("CloseSettings").Click += delegate { SetSetup(false); };
             Ui<Button>("OpenDiagnostic").Click += delegate { OpenDiagnostic(); };
+            Ui<Button>("OpenUpdates").Click += delegate { OpenUpdates(); };
             Ui<Button>("StartShare").Click += StartShare;
             Ui<Button>("StopShare").Click += delegate {
                 resumeAfterStop = directoryMode && rememberSettings;
@@ -204,12 +205,16 @@ namespace Romate.Desktop
             trayMenu.Items.Add("连接诊断", null, delegate {
                 window.Dispatcher.BeginInvoke(new Action(() => { Activate(); OpenDiagnostic(); }));
             });
+            trayMenu.Items.Add("版本与更新", null, delegate {
+                window.Dispatcher.BeginInvoke(new Action(() => { Activate(); OpenUpdates(); }));
+            });
             trayMenu.Items.Add("退出 Romate", null, delegate { window.Dispatcher.BeginInvoke(new Action(Exit)); });
             trayStop.Enabled = false;
             tray.ContextMenuStrip = trayMenu;
             tray.DoubleClick += delegate { window.Dispatcher.BeginInvoke(new Action(Activate)); };
             tray.Visible = true;
             window.Closed += delegate { tray.Dispose(); trayMenu.Dispose(); };
+            InitializeUpdates();
             ResetSession();
             if (rememberSettings && ReadyToGoOnline())
                 window.Loaded += delegate { StartShare(null, null); };
@@ -231,7 +236,7 @@ namespace Romate.Desktop
             Ui<Button>("StartShare").Visibility = open && !running ? Visibility.Visible : Visibility.Collapsed;
             Ui<TextBlock>("SetupRequired").Visibility = !open && !ReadyToGoOnline() && !running
                 ? Visibility.Visible : Visibility.Collapsed;
-            Ui<Button>("OpenSettings").Content = open ? "返回" : "设置";
+            Ui<Button>("OpenSettings").Content = open ? "返回" : UpdateSettingsLabel;
         }
 
         private void OpenSettings()
@@ -250,6 +255,7 @@ namespace Romate.Desktop
                 menu.Items.Add(control);
                 menu.Items.Add(clipboard);
                 menu.Items.Add(DiagnosticMenuItem());
+                menu.Items.Add(UpdateMenuItem());
                 var pause = new MenuItem { Header = "暂停接收连接" };
                 pause.Click += delegate { StopShare(); };
                 menu.Items.Add(pause);
@@ -266,6 +272,7 @@ namespace Romate.Desktop
                 menu.Items.Add(resume);
                 menu.Items.Add(setup);
                 menu.Items.Add(DiagnosticMenuItem());
+                menu.Items.Add(UpdateMenuItem());
                 menu.IsOpen = true;
                 return;
             }

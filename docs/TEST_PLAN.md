@@ -71,6 +71,12 @@
 
 运行 `./scripts/Test-WindowsInstaller.ps1`。脚本使用独立的测试产品名和安装路径，在当前用户范围依次验证安装、原位升级、拒绝降级、开始菜单快捷方式和卸载。另核对可选桌面快捷方式和登录启动快捷方式指向已安装程序，并确认升级保留、卸载移除。在 Windows 安装完成页测试各勾选项，核对立即运行确实打开应用。脚本比较已安装文件的哈希，用用户配置目录中的测试标记核对数据保留，并从安装路径启动真实 Windows 环回主机。发布试用包前，另核对 MSI 和 APK 与 `SHA256SUMS.txt` 一致。
 
+## 签名更新验收
+
+使用隔离的 HTTPS 更新服务、同一个发布签名公钥和两个连续版本。Windows 用 `Build-WindowsDesktop.ps1 -Smoke -Version <旧版> -UpdateConfig <公开配置>` 构建自检，启动 `Romate.DesktopSmoke.exe <测试目录> --release-feed <新版>`。检查双版本显示、安装动作及 MSI 摘要、产品族和版本校验。用独立目录分别修改签名过的清单字节或原长度 MSI 的字节，切换到对应地址重新构建自检并传入 `reject-manifest` 或 `reject-package`。
+
+在隔离 Android 模拟器安装旧 APK，运行 `python scripts/Test-ReleaseUpdateEmulator.py --current <旧版> --latest <新版>`。脚本验证后台更新提示、双版本显示、系统安装确认、覆盖后实际版本与重新检查状态。只有模拟器运行在环回 HTTPS 测试环境时，使用 adb reverse 连接主机测试端口。正式发布另验公网证书信任、旧版接入及覆盖安装保留的真实配置。 [发布步骤](BUILD_GUIDE.md#签名更新包)
+
 ## 已保存设备密码连接
 
 在独立的本机 HTTPS 信令实例启用 `-accounts-db`，设置临时 `ROMATE_SIGNUP_TOKEN`，并安装新版 Android APK。用已构建的图形主机内核运行：

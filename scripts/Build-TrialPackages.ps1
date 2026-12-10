@@ -10,18 +10,29 @@ param(
     [string]$BinaryDirectory = (Join-Path $PSScriptRoot '../out/windows/Release'),
     [string]$WixPackage,
     [uri]$SignalOrigin,
-    [string]$SignalCertificate
+    [string]$SignalCertificate,
+    [string]$UpdateConfig
 )
 
 $ErrorActionPreference = 'Stop'
 $root = (New-Item -ItemType Directory -Path (Join-Path $PSScriptRoot '../out/release') -Force).FullName
 $staging = (New-Item -ItemType Directory -Path (Join-Path $root ('.staging-' + [Guid]::NewGuid().ToString('N')))).FullName
 try {
+    $buildPayload = New-Item -ItemType Directory -Path (Join-Path $staging 'payload')
+    $payload = (Resolve-Path -LiteralPath $BinaryDirectory).Path
+    foreach ($file in @('romate-lan-host.exe', 'romate-nvenc-probe.exe', 'romate-audio-capture.exe', 'libopus-COPYING.txt')) {
+        Copy-Item -LiteralPath (Join-Path $payload $file) -Destination $buildPayload.FullName
+    }
     $windowsArgs = @{
-        Version = $Version; BinaryDirectory = $BinaryDirectory; WixPackage = $WixPackage; OutputDirectory = $staging
+        Version = $Version; BinaryDirectory = $buildPayload.FullName; WixPackage = $WixPackage; OutputDirectory = $staging
     }
     $androidArgs = @{
         AndroidSdk = $AndroidSdk; JavaHome = $JavaHome; VersionName = $Version; VersionCode = $AndroidVersionCode
+    }
+    $desktopArgs = @{ OutputDirectory = $buildPayload.FullName; Version = $Version }
+    if ($UpdateConfig) {
+        $desktopArgs.UpdateConfig = $UpdateConfig
+        $androidArgs.UpdateConfig = $UpdateConfig
     }
     if ($SignalOrigin -or $SignalCertificate) {
         if (!$SignalOrigin -or !$SignalCertificate -or $SignalOrigin.Scheme -ne 'https' -or
@@ -43,16 +54,11 @@ try {
         $properties = Join-Path $staging 'romate-signal.properties'
         Set-Content -LiteralPath $originFile -Encoding ascii -Value $origin
         Set-Content -LiteralPath $properties -Encoding ascii -Value @("origin=$origin","fingerprint=$pin")
-        $pilotPayload = New-Item -ItemType Directory -Path (Join-Path $staging 'payload')
-        $payload = (Resolve-Path -LiteralPath $BinaryDirectory).Path
-        foreach ($file in @('romate-lan-host.exe', 'romate-nvenc-probe.exe', 'romate-audio-capture.exe', 'libopus-COPYING.txt')) {
-            Copy-Item -LiteralPath (Join-Path $payload $file) -Destination $pilotPayload.FullName
-        }
-        $desktopArgs = @{ OutputDirectory = $pilotPayload.FullName; SignalOriginFile = $originFile; SignalCertificate = $certificate }
-        & (Join-Path $PSScriptRoot 'Build-WindowsDesktop.ps1') @desktopArgs | Out-Host
-        $windowsArgs.BinaryDirectory = $pilotPayload.FullName
+        $desktopArgs.SignalOriginFile = $originFile
+        $desktopArgs.SignalCertificate = $certificate
         $androidArgs.SignalProperties = $properties
     }
+    & (Join-Path $PSScriptRoot 'Build-WindowsDesktop.ps1') @desktopArgs | Out-Host
     $msi = & (Join-Path $PSScriptRoot 'Build-WindowsInstaller.ps1') @windowsArgs
     $apk = & (Join-Path $PSScriptRoot 'Build-AndroidProbe.ps1') @androidArgs
     $windowsName = Split-Path -Leaf $msi

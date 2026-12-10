@@ -22,6 +22,11 @@ namespace Romate.Desktop
         [STAThread]
         private static int Main(string[] arguments)
         {
+            if (arguments.Length == 3 && arguments[1] == "--release-feed")
+            {
+                TestReleaseFeed(arguments[0], arguments[2]);
+                return 0;
+            }
             bool liveClipboard = arguments.Length == 2 && arguments[1] == "--clipboard-sync";
             if (arguments.Length != 1 && arguments.Length != 3 && !liveClipboard) return 2;
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
@@ -178,6 +183,84 @@ namespace Romate.Desktop
                 return 0;
             }
             finally { window.Close(); app.Shutdown(); }
+        }
+
+        private static void TestReleaseFeed(string output, string expectedVersion)
+        {
+            var updater = new ReleaseUpdates();
+            if (!updater.Configured) throw new InvalidOperationException("The test build has no release channel.");
+            if (expectedVersion == "reject-manifest")
+            {
+                try { updater.Check(); }
+                catch (CryptographicException)
+                {
+                    Console.WriteLine("Windows rejected the modified manifest signature.");
+                    return;
+                }
+                throw new InvalidOperationException("Windows accepted a modified release manifest.");
+            }
+            var release = updater.Check();
+            if (release.Version <= updater.InstalledVersion ||
+                (expectedVersion != "reject-package" && release.Version.ToString(3) != expectedVersion) ||
+                !release.Notes.Contains("Romate"))
+                throw new InvalidOperationException("Windows did not obtain the expected newer release.");
+            if (expectedVersion == "reject-package")
+            {
+                try { updater.Download(release, output); }
+                catch (InvalidDataException)
+                {
+                    Console.WriteLine("Windows rejected the corrupted update package.");
+                    return;
+                }
+                throw new InvalidOperationException("Windows accepted a corrupted update package.");
+            }
+            string path = updater.Download(release, output);
+            if (!File.Exists(path)) throw new InvalidOperationException("The verified MSI was not staged.");
+            File.Delete(path);
+            Console.WriteLine("Windows validated the manifest, MSI digest, product family and version.");
+            TestReleaseDialog(updater.InstalledVersion.ToString(3), expectedVersion);
+        }
+
+        private static void TestReleaseDialog(string current, string latest)
+        {
+            var application = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            var window = DesktopHost.LoadWindow();
+            var controller = new DesktopHost(window, false);
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+            bool requested = false, verified = false;
+            var deadline = DateTime.UtcNow.AddSeconds(18);
+            timer.Tick += delegate {
+                foreach (Window candidate in application.Windows)
+                {
+                    if (candidate.Title != "版本与更新") continue;
+                    var panel = (StackPanel)candidate.Content;
+                    var versions = (TextBlock)panel.Children[0];
+                    var actions = (StackPanel)panel.Children[3];
+                    if (!requested)
+                    {
+                        requested = true;
+                        ((Button)actions.Children[0]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }
+                    verified = versions.Text.Contains("当前版本  " + current) && versions.Text.Contains("最新版本  " + latest) &&
+                        ((Button)actions.Children[1]).Visibility == Visibility.Visible;
+                    if (verified || DateTime.UtcNow >= deadline) candidate.Close();
+                    break;
+                }
+            };
+            try
+            {
+                window.Show();
+                timer.Start();
+                ((Button)window.FindName("OpenUpdates")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            }
+            finally
+            {
+                timer.Stop();
+                controller.Exit();
+                application.Shutdown();
+            }
+            if (!verified) throw new InvalidOperationException("Windows did not display the running version and signed update.");
+            Console.WriteLine("Windows displayed both versions and the verified update action.");
         }
 
         private static void TestLocalDeviceCard(string output)

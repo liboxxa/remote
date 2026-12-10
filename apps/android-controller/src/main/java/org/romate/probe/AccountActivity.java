@@ -48,10 +48,12 @@ public final class AccountActivity extends Activity {
         @Override
         public void run() {
             refresh();
+            updates.maybeCheck();
             clock.postDelayed(this, 10000);
         }
     };
     private SessionAppearance appearance;
+    private UpdatePanel updates;
     private LinearLayout card;
     private TextView status;
     private EditText deviceInput;
@@ -94,6 +96,7 @@ public final class AccountActivity extends Activity {
         heading.setAccessibilityHeading(true);
         header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
         var settings = appearance.button("设置", false, false);
+        updates = new UpdatePanel(this, appearance, settings);
         settings.setOnClickListener(this::openSettings);
         header.addView(settings, new LinearLayout.LayoutParams(-2, appearance.dp(48)));
         content.addView(header, new LinearLayout.LayoutParams(width, -2));
@@ -458,6 +461,10 @@ public final class AccountActivity extends Activity {
             SessionDiagnostics.showLatest(this);
             return true;
         });
+        menu.getMenu().add(updates.menuTitle()).setOnMenuItemClickListener(item -> {
+            updates.open();
+            return true;
+        });
         menu.show();
     }
 
@@ -757,18 +764,21 @@ public final class AccountActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        updates.markForeground(true);
         clock.post(heartbeat);
     }
 
     @Override
     protected void onPause() {
         clock.removeCallbacks(heartbeat);
+        updates.markForeground(false);
         super.onPause();
     }
 
     @Override
     protected void onDestroy() {
         if (connecting != null) connecting.set(true);
+        updates.close();
         worker.shutdownNow();
         super.onDestroy();
     }

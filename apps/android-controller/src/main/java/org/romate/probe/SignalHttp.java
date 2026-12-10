@@ -77,17 +77,12 @@ final class SignalHttp {
     Reply send(URI url, String method, String bearer, String contentType, byte[] body,
             int timeout, int limit, String rememberDevice) throws IOException {
         if (cancelled) throw new IOException("连接已取消");
-        HttpsURLConnection https = (HttpsURLConnection) url.toURL().openConnection(Proxy.NO_PROXY);
+        HttpsURLConnection https = open(url, timeout);
         if (!connection.compareAndSet(null, https)) {
             throw new IOException("已有连接请求");
         }
         try {
             if (cancelled) throw new IOException("连接已取消");
-            https.setSSLSocketFactory(socketFactory);
-            https.setConnectTimeout(6000);
-            https.setReadTimeout(timeout);
-            https.setInstanceFollowRedirects(false);
-            https.setUseCaches(false);
             https.setRequestMethod(method);
             if (bearer != null && !bearer.isEmpty()) {
                 https.setRequestProperty("Authorization", "Bearer " + bearer);
@@ -120,6 +115,16 @@ final class SignalHttp {
             connection.compareAndSet(https, null);
             https.disconnect();
         }
+    }
+
+    HttpsURLConnection open(URI url, int timeout) throws IOException {
+        var https = (HttpsURLConnection) url.toURL().openConnection(Proxy.NO_PROXY);
+        https.setSSLSocketFactory(socketFactory);
+        https.setConnectTimeout(6000);
+        https.setReadTimeout(timeout);
+        https.setInstanceFollowRedirects(false);
+        https.setUseCaches(false);
+        return https;
     }
 
     boolean cancelled() {

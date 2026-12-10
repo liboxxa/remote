@@ -54,6 +54,21 @@ go build -trimpath -o out/windows/Release/romate-lan-host.exe ./apps/windows-hos
 
 Android 可直接安装 APK，也可用 `adb install -r` 覆盖同一签名的内测包。后续提高 `AndroidVersionCode` 并沿用工作区调试签名。Windows MSI 可用 `Get-FileHash -Algorithm SHA256` 与 `SHA256SUMS.txt` 核对。内测 MSI 采用文件校验，APK 使用工作区调试证书。
 
+### 签名更新包
+
+先编译发布工具并生成一次签名密钥。把私钥放在仅发布者可访问的位置，并单独备份。构建两端只需包含公开密钥、HTTPS 地址和可选证书指纹的配置文件。
+
+```powershell
+go build -o out/romate-release.exe ./cmd/romate-release
+out/romate-release.exe init -key 'C:/private/romate-release.pem'
+out/romate-release.exe config -key 'C:/private/romate-release.pem' -base 'https://updates.example.com/releases/' |
+    Set-Content -Encoding utf8 out/update-config.json
+./scripts/Build-TrialPackages.ps1 -Version '0.2.0' -AndroidVersionCode 20 -UpdateConfig out/update-config.json
+out/romate-release.exe sign -key 'C:/private/romate-release.pem' -packages out/release/0.2.0 -version 0.2.0 -android-code 20 -notes out/release-notes.txt
+```
+
+发布工具按两个安装包的实际长度和 SHA-256 生成 `latest.rmu`。发布前核对 Android 签名和 `versionCode`、Windows 的产品及版本。正式分发需另配置 Windows Authenticode 和 Android 正式应用签名。启用更新的 Android 直发包声明系统安装权限，安装时仍由系统要求用户确认。没有更新渠道的构建可查看当前版本。 [部署](DEPLOYMENT.md#更新分发服务)
+
 ## Android 验证 APK
 
 需要 JDK 17、SDK API 36 和 Build Tools 35.0.0。仓库根目录可执行 SDK 离线构建。

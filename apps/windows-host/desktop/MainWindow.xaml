@@ -296,6 +296,7 @@
                             <DockPanel>
                                 <Button x:Name="CloseSettings" DockPanel.Dock="Right" Content="返回" />
                                 <Button x:Name="OpenDiagnostic" DockPanel.Dock="Right" Content="连接诊断" Margin="0,0,8,0" />
+                                <Button x:Name="OpenUpdates" DockPanel.Dock="Right" Content="版本与更新" Margin="0,0,8,0" />
                                 <TextBlock Text="设置" Style="{StaticResource SectionTitle}" VerticalAlignment="Center" />
                             </DockPanel>
                             <TextBlock x:Name="HostName" Visibility="Collapsed" />

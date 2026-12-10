@@ -12,6 +12,7 @@ Romate 面向 Android 手机和平板控制 Windows 10/11，目标是高清、�
 ## 快速启动
 
 - 试用者可下载 Windows MSI 和 Android APK。Windows 安装后从开始菜单打开 Romate。 [试用包](docs/BUILD_GUIDE.md#双端试用包)
+- 配置签名更新渠道的构建可在「设置 → 版本与更新」查看当前和最新版本，并下载经校验的新版。 [发布与更新](docs/BUILD_GUIDE.md#签名更新包)
 - 试用版 Windows 首次打开会自动登记并上线。首页显示九位设备 ID、随机临时密码、固定密码设置和设备列表。关闭窗口后仍可接收连接，从系统托盘选择「退出 Romate」可结束程序。 [图形版构建和运行](docs/BUILD_GUIDE.md#windows-图形被控端)
 - Windows「本机」卡片内容超出窗口时可纵向滚动。键鼠控制默认开启，已保存的关闭设置在升级时继续生效。 [验收](docs/TEST_PLAN.md#windows-本机卡片)
 - Windows「本机」可复制当前临时密码或邀请链接。Android 在「设备 ID 或邀请链接」输入框中粘贴链接后点「连接」。首次连接可输入密码，也可申请 Windows 本机批准。 [使用方法](docs/BUILD_GUIDE.md#已保存设备密码连接)
