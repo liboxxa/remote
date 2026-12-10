@@ -151,6 +151,14 @@ python scripts/Test-LanEmulator.py --listen 192.168.1.30:8443 --desktop --deskto
 
 `Test-LanEmulator.py --listen 192.168.1.30:8443 --desktop --control --virtual-input` 通过专用 WinForms 编辑窗口实测双击后的文字输入及映射后的虚拟右键。仅使用 `--desktop --control` 时，额外验证 Android 被强制结束后释放远端鼠标。脚本只在测试窗口可见且目标坐标可达时输入。
 
+## 触控手势
+
+`node scripts/Test-DesktopInput.js` 验证短触、双指轻点、长按、直接触屏拖拽、实体鼠标、取消与断连释放。双指移动时局部缩放保持中点对应的画面，限制在适应窗口的尺寸至四倍。缩放后的触点映射到远端图像坐标。仅观看也可双指缩放。会话内切换捕获画面时恢复适应窗口。
+
+`Test-LanEmulator.py --desktop --control --virtual-input` 使用 Android 系统键盘向 Windows 测试编辑框输入，检查收起键盘后恢复虚拟键鼠，并验证触屏和相对触控板模式的长按只发右键。
+
+在 Android 模拟器向专用 Windows 编辑窗口双指轻点，核对收到一次右键。再以编辑窗口中点为缩放中心，改变两指距离到两倍及原距离，分别点击同一目标在放大和还原后的显示位置，核对 Windows 指针落在同一物理像素附近。0.1.11 最终 APK 在 API 35 模拟器用 Android 系统触摸事件通过上述检查。
+
 ## 连接诊断
 
 ```powershell

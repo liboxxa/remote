@@ -1,6 +1,7 @@
 html, body {
     margin: 0;
     height: 100%;
+    overflow: hidden;
     background: #171a20;
 }
 body {
@@ -13,6 +14,7 @@ video {
     width: 100%;
     object-fit: contain;
     touch-action: none;
+    transform-origin: top left;
 }
 #touchpad-cursor {
     position: fixed;
@@ -28,7 +30,7 @@ video {
 [hidden], #control-tools {
     display: none;
 }
-#control-tools button, #remote-text {
+#control-tools button {
     color: #182233;
     background: #fff;
     border: 1px solid #bbc8d6;
@@ -37,7 +39,7 @@ video {
     padding: 7px 12px;
     font: inherit;
 }
-#control-tools button:focus-visible, #remote-text:focus-visible {
+#control-tools button:focus-visible {
     outline: 2px solid #2357be;
 }
 #control-tools button[aria-pressed="true"] {
@@ -68,16 +70,14 @@ video {
     font: inherit;
 }
 #remote-text {
-    resize: none;
-    margin: 0 8px 6px;
-}
-.fullscreen #remote-text {
     position: fixed;
-    bottom: 0;
-    left: 50%;
-    transform: translateX(-50%);
-}
-.fullscreen #remote-text {
-    bottom: 0;
-    width: min(75%, 420px);
+    top: 0;
+    left: 0;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    border: 0;
+    opacity: 0;
+    pointer-events: none;
+    resize: none;
 }

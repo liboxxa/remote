@@ -82,6 +82,7 @@ public class ControllerActivity extends Activity {
     private ConnectionProgress progress;
     private boolean desktopShown;
     private boolean showMetrics;
+    private boolean imeVisible;
     private TextView mode;
     private View header;
     private View sessionLayout;
@@ -164,6 +165,11 @@ public class ControllerActivity extends Activity {
         sessionLayout = layout;
         layout.setOrientation(LinearLayout.VERTICAL);
         layout.setOnApplyWindowInsetsListener((view, insets) -> {
+            boolean keyboard = insets.isVisible(WindowInsets.Type.ime());
+            if (imeVisible && !keyboard && desktopShown && current != null) {
+                receiver.evaluateJavascript("window.receiverInputTool(" + generation + ",'keyboard-close')", null);
+            }
+            imeVisible = keyboard;
             var bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
             if (fullscreen) {
                 view.setPadding(0, 0, 0, insets.getInsets(WindowInsets.Type.ime()).bottom);
@@ -472,7 +478,6 @@ public class ControllerActivity extends Activity {
         footer.setVisibility(View.GONE);
         exitFullscreen.setText(enabled ? "退出全屏" : "全屏");
         receiver.setClipToOutline(!enabled);
-        receiver.evaluateJavascript("window.setReceiverFullscreen(" + generation + "," + enabled + ")", null);
         stageLayout.topMargin = enabled ? 0 : stageMargin;
         sessionLayout.requestLayout();
         var insets = getWindow().getInsetsController();

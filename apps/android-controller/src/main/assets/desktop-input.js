@@ -6,6 +6,10 @@ const textEntry = document.querySelector('#remote-text');
 const touchpadCursor = document.querySelector('#touchpad-cursor');
 const virtualMouse = document.querySelector('#virtual-mouse');
 const characters = new TextEncoder();
+const longPressMs = 500;
+const twoFingerTapMs = 450;
+const dragThreshold = 8;
+const maxZoom = 4;
 
 const virtualKeys = new Map(Object.entries({
     Backspace: 8, Tab: 9, Enter: 13, Escape: 27, Space: 32,
@@ -43,6 +47,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     let focusRequest;
     let focusSerial = 0;
     let cursor = [32768, 32768];
+    let zoom = { scale: 1, x: 0, y: 0 };
 
     function send(packet) {
         if (!active || reliable.readyState !== 'open') {
@@ -67,14 +72,52 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         pending = undefined;
     }
 
-    function pictureBounds() {
-        const bounds = desktop.getBoundingClientRect();
+    function pictureBounds(bounds = desktop.getBoundingClientRect()) {
         const scale = Math.min(bounds.width / desktop.videoWidth, bounds.height / desktop.videoHeight);
         const width = desktop.videoWidth * scale;
         const height = desktop.videoHeight * scale;
         if (!width || !height) return null;
         return { left: bounds.left + (bounds.width - width) / 2,
             top: bounds.top + (bounds.height - height) / 2, width, height };
+    }
+
+    function zoomAnchor(center) {
+        const bounds = desktop.getBoundingClientRect();
+        const picture = pictureBounds(bounds);
+        if (!picture) return null;
+        const viewport = { left: bounds.left - zoom.x, top: bounds.top - zoom.y,
+            width: bounds.width / zoom.scale, height: bounds.height / zoom.scale };
+        const point = center ?? { x: viewport.left + viewport.width / 2, y: viewport.top + viewport.height / 2 };
+        return { viewport, point, width: picture.width / zoom.scale, height: picture.height / zoom.scale,
+            x: Math.max(0, Math.min(1, (point.x - picture.left) / picture.width)),
+            y: Math.max(0, Math.min(1, (point.y - picture.top) / picture.height)) };
+    }
+
+    function setZoom(scale, center, anchor) {
+        scale = Math.max(1, Math.min(maxZoom, scale));
+        if (scale === 1) {
+            zoom = { scale: 1, x: 0, y: 0 };
+            desktop.style.transform = '';
+            return;
+        }
+        const { viewport, width, height } = anchor;
+        function translation(edge, available, image, focal, fraction) {
+            const size = image * scale;
+            const desired = focal - fraction * size;
+            const position = size <= available ? edge + (available - size) / 2
+                : Math.max(edge + available - size, Math.min(edge, desired));
+            return position - edge - (available - image) / 2 * scale;
+        }
+        zoom = { scale, x: translation(viewport.left, viewport.width, width, center.x, anchor.x),
+            y: translation(viewport.top, viewport.height, height, center.y, anchor.y) };
+        // pictureBounds 读取变换后的绘制矩形，输入仍按真实图像坐标发送。
+        desktop.style.transform = `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.scale})`;
+    }
+
+    function touchPair(touches) {
+        const [first, second] = touches.values();
+        return { center: { x: (first.x + second.x) / 2, y: (first.y + second.y) / 2 },
+            span: Math.hypot(first.x - second.x, first.y - second.y) };
     }
 
     function coordinates(event, clamp) {
@@ -100,6 +143,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
 
     function clearLocalInput() {
         clearMotion();
+        clearTimeout(drag?.timer);
         drag = undefined;
         pressed.clear();
         touchpadCursor.hidden = true;
@@ -118,6 +162,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
 
     function close() {
         release();
+        setZoom(1);
         active = false;
         events.abort();
         tools.hidden = true;
@@ -184,6 +229,29 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     const on = (target, event, handler) => target.addEventListener(
         event, handler, { signal: events.signal, passive: false });
     const mappedButton = button => swapButtons && button !== 1 ? 2 - button : button;
+    function takeButton(button) {
+        const selected = right ? 2 : mappedButton(button);
+        clearRight();
+        return selected;
+    }
+
+    function clearRight() {
+        right = false;
+        rightButton.setAttribute('aria-pressed', 'false');
+    }
+
+    function clickAt(position, button) {
+        pointerAction(2, position, button, true);
+        pointerAction(2, position, button, false);
+    }
+
+    function touchRightClick(gesture) {
+        gesture.handled = true;
+        lastTap = focusRequest = undefined;
+        clearRight();
+        clickAt(gesture.position, 2);
+    }
+
     function updateVirtualMouse() {
         virtualMouse.hidden = !active || !virtualEnabled || !textEntry.hidden;
     }
@@ -210,9 +278,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         if (!active || !button) return;
         focusRequest = lastTap = undefined;
         if (button.dataset.mouse !== undefined) {
-            const mapped = mappedButton(Number(button.dataset.mouse));
-            pointerAction(2, cursor, mapped, true);
-            pointerAction(2, cursor, mapped, false);
+            clickAt(cursor, mappedButton(Number(button.dataset.mouse)));
         } else if (button.dataset.wheel !== undefined) {
             pointerAction(3, cursor, Number(button.dataset.wheel));
         } else if (button.dataset.key !== undefined) {
@@ -229,27 +295,51 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         if (active) event.preventDefault();
     });
     on(desktop, 'pointerdown', event => {
-        if (!active || drag || ![0, 1, 2].includes(event.button)) return;
-        focusRequest = undefined;
-        if (mouseMode && event.pointerType === 'touch') {
+        const touch = event.pointerType === 'touch';
+        if ((!active && !touch) || ![0, 1, 2].includes(event.button)) return;
+        if (drag) {
+            if (!touch || !drag.touches || drag.moved || drag.handled || drag.touches.has(event.pointerId)) return;
             event.preventDefault();
-            desktop.focus({ preventScroll: true });
+            clearTimeout(drag.timer);
+            if (drag.paired) drag.cancelled = true;
+            drag.paired = true;
+            lastTap = undefined;
+            drag.touches.set(event.pointerId, { x: event.clientX, y: event.clientY,
+                startX: event.clientX, startY: event.clientY });
+            if (!drag.cancelled) {
+                const pair = touchPair(drag.touches);
+                drag.anchor = zoomAnchor(pair.center);
+                drag.startSpan = pair.span;
+                drag.startScale = zoom.scale;
+            }
+            touchpadCursor.hidden = true;
             desktop.setPointerCapture(event.pointerId);
-            drag = { id: event.pointerId, touchpad: true, moved: false, x: event.clientX, y: event.clientY,
-                startX: event.clientX, startY: event.clientY };
             return;
         }
-        const position = coordinates(event, false);
+        const touchpad = mouseMode && touch;
+        const position = touchpad ? cursor : coordinates(event, false);
         if (!position) return;
+        focusRequest = undefined;
         event.preventDefault();
         cursor = position;
         desktop.focus({ preventScroll: true });
-        const button = right ? 2 : mappedButton(event.button);
-        right = false;
-        rightButton.setAttribute('aria-pressed', 'false');
         desktop.setPointerCapture(event.pointerId);
-        drag = { id: event.pointerId, button, position, startX: event.clientX, startY: event.clientY, moved: false };
-        pointerAction(2, position, button, true);
+        const point = { x: event.clientX, y: event.clientY, startX: event.clientX, startY: event.clientY };
+        const gesture = { id: event.pointerId, button: touchpad || !active ? null : takeButton(event.button),
+            position, start: point, x: point.x, y: point.y, touchpad, moved: false };
+        drag = gesture;
+        if (touch) {
+            // 手势成立前延迟按下，避免右键动作先触发一次左键。
+            gesture.touches = new Map([[event.pointerId, point]]);
+            gesture.startedAt = performance.now();
+            if (active) {
+                gesture.timer = setTimeout(() => {
+                    if (active && drag === gesture && !gesture.moved && !gesture.paired) touchRightClick(gesture);
+                }, longPressMs);
+            }
+        } else {
+            pointerAction(2, position, gesture.button, true);
+        }
     });
     function sendMotion(position) {
         pending = position;
@@ -272,12 +362,31 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     }
 
     on(desktop, 'pointermove', event => {
+        if (drag?.paired) {
+            const touch = drag.touches.get(event.pointerId);
+            if (!touch || drag.cancelled) return;
+            touch.x = event.clientX;
+            touch.y = event.clientY;
+            drag.pinching ||= Math.hypot(touch.x - touch.startX, touch.y - touch.startY) >= dragThreshold;
+            if (drag.pinching && drag.touches.size === 2 && drag.anchor && drag.startSpan > 0) {
+                const pair = touchPair(drag.touches);
+                setZoom(drag.startScale * pair.span / drag.startSpan, pair.center, drag.anchor);
+            }
+            return;
+        }
         if (!active || (drag && drag.id !== event.pointerId)) return;
+        if (drag?.handled) return;
+        if (drag?.touches && !drag.moved) {
+            const threshold = drag.touchpad ? 5 : dragThreshold;
+            if (Math.hypot(event.clientX - drag.start.x, event.clientY - drag.start.y) < threshold) return;
+            clearTimeout(drag.timer);
+            lastTap = undefined;
+            drag.moved = true;
+            if (!drag.touchpad) pointerAction(2, drag.position, drag.button, true);
+        }
         if (drag?.touchpad) {
             const picture = pictureBounds();
             if (!picture) return;
-            if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 5) return;
-            drag.moved = true;
             const move = [(event.clientX - drag.x) / picture.width, (event.clientY - drag.y) / picture.height];
             cursor = cursor.map((value, index) => Math.round(Math.max(0, Math.min(65535, value + move[index] * 65535))));
             drag.x = event.clientX;
@@ -292,36 +401,41 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         if (!position) return;
         touchpadCursor.hidden = true;
         cursor = position;
-        if (drag) {
-            drag.position = position;
-            drag.moved ||= Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) >= 8;
-        }
+        if (drag) drag.position = position;
         sendMotion(position);
     });
     on(desktop, 'pointerup', event => {
-        if (!drag || drag.id !== event.pointerId) return;
+        if (!drag || (drag.touches ? !drag.touches.delete(event.pointerId) : drag.id !== event.pointerId)) return;
         const previous = drag;
+        if (previous.touches?.size) return;
         drag = undefined;
-        if (previous.touchpad) {
-            if (!previous.moved) {
-                const button = right ? 2 : mappedButton(0);
-                right = false;
-                rightButton.setAttribute('aria-pressed', 'false');
-                pointerAction(2, cursor, button, true);
-                pointerAction(2, cursor, button, false);
-                touchClick(event, cursor, button);
+        clearTimeout(previous.timer);
+        if (!active || previous.handled) return;
+        if (previous.paired) {
+            if (!previous.cancelled && !previous.pinching && performance.now() - previous.startedAt <= twoFingerTapMs) {
+                touchRightClick(previous);
             }
             return;
         }
-        const position = coordinates(event, true) ?? previous.position;
-        pointerAction(2, position, previous.button, false);
-        if (!previous.moved) touchClick(event, position, previous.button);
+        const position = previous.touchpad ? cursor : coordinates(event, true) ?? previous.position;
+        if (previous.touches && !previous.moved) {
+            const button = previous.button ?? takeButton(0);
+            clickAt(position, button);
+            touchClick(event, position, button);
+        } else if (!previous.touchpad) {
+            pointerAction(2, position, previous.button, false);
+        }
     });
-    on(desktop, 'pointercancel', event => {
-        if (drag?.id === event.pointerId) release();
-    });
-    on(desktop, 'lostpointercapture', event => {
-        if (drag?.id === event.pointerId) release();
+    function cancelPointer(event) {
+        if (drag && (drag.touches ? drag.touches.has(event.pointerId) : drag.id === event.pointerId)) release();
+    }
+    on(desktop, 'pointercancel', cancelPointer);
+    on(desktop, 'lostpointercapture', cancelPointer);
+    on(window, 'resize', () => {
+        if (zoom.scale === 1) return;
+        if (drag) release();
+        const anchor = zoomAnchor();
+        if (anchor) setZoom(zoom.scale, anchor.point, anchor);
     });
     on(desktop, 'wheel', event => {
         if (!active || !event.deltaY) return;
@@ -404,6 +518,10 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
                 setKeyboard(true);
                 return true;
             }
+            if (tool === 'keyboard-close') {
+                setKeyboard(false);
+                return false;
+            }
             if (tool === 'virtual-mouse') {
                 virtualEnabled = !virtualEnabled;
                 updateVirtualMouse();
@@ -449,6 +567,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
             else {
                 serverReady = false;
                 suspend();
+                setZoom(1);
             }
         },
         transport(ready) {

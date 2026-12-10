@@ -48,6 +48,7 @@
 | P1 | 4K 30 FPS 画面 | IMPLEMENTED | Windows NVENC 输出 3840×2160，Pion 双端收到 29.9 FPS，Android API 35 模拟器直连解码 3840×2160。实体 4K 桌面和 Android 真机解码待验收 |
 | P1 | 1440p60 与 4K60 | IMPLEMENTED | 两种尺寸的 NVENC 和双端 WebRTC 均接近 60 FPS。实际 2560×1600 桌面在 API 35 模拟器以 2304×1440 解码 59.9 FPS。4K60 安卓真机待验收 |
 | P1 | 虚拟键鼠及编辑框双击 | VERIFIED | API 35 模拟器在真实 Windows 测试窗口双击打开原生键盘、输入文字及验证交换映射后的虚拟右键。Node 和 WPF 自检验证旧回执及非编辑控件 |
+| P1 | Android 右键手势与画面缩放 | VERIFIED | Node 验证手势分流和输入保护。API 35 模拟器实测双指轻点、双指缩放后的 Windows 坐标、两种模式的长按及原生键盘直输 |
 | P1 | DXGI 暂时不可用后的捕获恢复 | IMPLEMENTED | Go 测试验证原显示器重开和拒绝变更后的输入坐标，真实锁屏和显示设备变更场景待验收 |
 | P1 | 1080p60 和画质自动调节 | VERIFIED | Windows 桌面环回实收 60.0 FPS，API 35 模拟器在 1728×1080 下解码 54.3 FPS，原会话切回 30 FPS 档通过 |
 | P1 | 静止桌面降帧 | VERIFIED | NVENC 验证静止、变化与手动档节拍，Go 用例验证额外的静止时间计入 RTP 时钟 |

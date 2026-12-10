@@ -16,6 +16,7 @@ Romate 面向 Android 手机和平板控制 Windows 10/11，目标是高清、�
 - Android 打开即进入设备列表。点击已保存的设备或输入 Windows 显示的设备 ID，使用正确的临时或固定密码连接。已用固定密码连过的设备可直接重连，Windows 更换固定密码后需重新输入。没有密码时可向 Windows 申请批准。ICE 自动选择直连或中继。 [使用方法](docs/BUILD_GUIDE.md#已保存设备密码连接)
 - 一次性邀请仍可通过两端设置使用。 [跨网部署](docs/DEPLOYMENT.md)
 - Android 收到桌面画面后自动全屏。点右上角可调节控制模式、画质、帧率及分辨率。键鼠模式可用虚拟按键、左右键映射和系统键盘。两端符合硬件条件时可使用 1440p60、4K60 或 1080p120。 [画质档位](docs/MEDIA_PIPELINE.md#局域网实时路径)
+- Android 双指轻点和单指长按都是右键，双指捏合可缩放画面。双击 Windows 编辑框后用 Android 原生键盘直接输入。 [触控手势](docs/TEST_PLAN.md#触控手势)
 - 获授权的会话默认进入控制模式，并同步新复制的纯文本。Windows 设置可关闭键鼠或剪贴板授权，Android 侧栏的「控制模式」和「剪贴板」可独立关闭相应功能。 [权限与剪贴板](docs/TEST_PLAN.md#文本剪贴板)
 - Android 会话侧栏的「连接诊断」显示网络和视频指标。Windows 的「设置 → 连接诊断」显示本机授权与会话事件。断开后，两端可查看、复制或清除最近一份报告。 [验收](docs/TEST_PLAN.md#连接诊断)
 - Windows 有多块可采集的 NVIDIA 显示器时，可在 Android 会话侧栏点「显示器」切换。获准控制时，Android 显示新画面后才恢复键鼠。 [显示器切换](docs/MEDIA_PIPELINE.md#显示器切换)

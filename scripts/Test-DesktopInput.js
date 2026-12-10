@@ -22,7 +22,11 @@ const elements = new Map(['video', '#virtual-mouse', '#control-tools', '#keyboar
 const video = elements.get('video');
 video.videoWidth = 1920;
 video.videoHeight = 1080;
-video.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1920, height: 1080 });
+video.getBoundingClientRect = () => {
+    const transform = video.style.transform?.match(/^translate\(([-\d.]+)px, ([-\d.]+)px\) scale\(([-\d.]+)\)$/);
+    const [left, top, scale] = transform ? transform.slice(1).map(Number) : [0, 0, 1];
+    return { left, top, width: 1920 * scale, height: 1080 * scale };
+};
 const document = new Target();
 document.querySelector = name => elements.get(name);
 const sent = [];
@@ -32,8 +36,16 @@ channel.bufferedAmount = 0;
 channel.send = packet => sent.push(packet);
 const peer = { createDataChannel: () => channel };
 let now = 0, keyboard = 0;
+let timerId = 0;
+const timers = new Map();
 const environment = vm.createContext({ document, window: new Target(), TextEncoder, AbortController,
-    performance: { now: () => now }, cancelAnimationFrame() {}, peer, keyboardRequested: () => keyboard++ });
+    performance: { now: () => now }, requestAnimationFrame: () => 1, cancelAnimationFrame() {},
+    setTimeout(handler, delay) {
+        const id = ++timerId;
+        timers.set(id, { handler, at: now + delay });
+        return id;
+    },
+    clearTimeout: id => timers.delete(id), peer, keyboardRequested: () => keyboard++ });
 vm.runInContext(fs.readFileSync('apps/android-controller/src/main/assets/desktop-input.js', 'utf8'), environment);
 const input = vm.runInContext('openDesktopInput(peer, () => {}, () => {}, () => {}, keyboardRequested)', environment);
 const message = data => channel.dispatch('message', { data });
@@ -42,6 +54,24 @@ function tap(x, at) {
     const pointer = { button: 0, pointerType: 'touch', pointerId: 1, clientX: x, clientY: 400 };
     video.dispatch('pointerdown', pointer);
     video.dispatch('pointerup', pointer);
+}
+
+function advance(at) {
+    now = at;
+    for (const [id, { handler, at: due }] of timers) {
+        if (due > at) continue;
+        timers.delete(id);
+        handler();
+    }
+}
+
+function pointer(event, id, x, pointerType = 'touch', button = 0) {
+    video.dispatch(event, { button, pointerType, pointerId: id, clientX: x, clientY: 400 });
+}
+
+function clicks(since) {
+    return sent.slice(since).filter(packet => typeof packet !== 'string' && new Uint8Array(packet)[0] === 2)
+        .map(packet => [...new Uint8Array(packet).slice(9, 11)]);
 }
 
 message('enabled');
@@ -81,4 +111,97 @@ input.useLocalControl(true);
 assert.equal(panel.hidden, false, 'authorized control can be enabled again locally');
 input.transport(false);
 assert.equal(panel.hidden, true);
-console.log('Verified double-tap focus negotiation, stale-response rejection and virtual mouse mapping.');
+input.transport(true);
+message('enabled');
+
+const rightClick = [[2, 1], [2, 0]];
+for (const mouseMode of [false, true]) {
+    input.useMouse(mouseMode);
+    let start = sent.length;
+    pointer('pointerdown', 1, 360);
+    assert.deepEqual(clicks(start), [], 'touch input must not send left down while classifying a gesture');
+    advance(now + 500);
+    pointer('pointerup', 1, 360);
+    assert.deepEqual(clicks(start), rightClick, 'long press sends exactly one semantic right click');
+
+    start = sent.length;
+    pointer('pointerdown', 1, 360);
+    advance(now + 50);
+    pointer('pointerdown', 2, 390);
+    pointer('pointerup', 1, 360);
+    video.dispatch('lostpointercapture', { pointerId: 1 });
+    pointer('pointerup', 2, 390);
+    assert.deepEqual(clicks(start), rightClick, 'both releases complete one right click in either mode');
+
+    start = sent.length;
+    pointer('pointerdown', 1, 360);
+    pointer('pointerdown', 2, 390);
+    pointer('pointermove', 2, 410);
+    pointer('pointerup', 1, 360);
+    pointer('pointerup', 2, 410);
+    advance(now + 510);
+    assert.deepEqual(clicks(start), [], 'moving two fingers does not fire a click');
+}
+
+input.useMouse(false);
+input.mapButtons(false);
+let start = sent.length;
+pointer('pointerdown', 1, 370);
+pointer('pointermove', 1, 390);
+advance(now + 500);
+assert.deepEqual(clicks(start), [[0, 1]], 'direct touch movement starts a left drag and cancels long press');
+pointer('pointerup', 1, 390);
+assert.deepEqual(clicks(start), [[0, 1], [0, 0]]);
+
+start = sent.length;
+pointer('pointerdown', 1, 370);
+pointer('pointercancel', 1, 370);
+advance(now + 500);
+assert.deepEqual(clicks(start), [], 'cancelled long press cannot send a click');
+
+start = sent.length;
+pointer('pointerdown', 1, 370);
+input.transport(false);
+advance(now + 500);
+pointer('pointerup', 1, 370);
+assert.deepEqual(clicks(start), [], 'disconnect discards a pending gesture');
+
+input.transport(true);
+message('enabled');
+start = sent.length;
+pointer('pointerdown', 1, 370, 'mouse');
+advance(now + 500);
+assert.deepEqual(clicks(start), [[0, 1]], 'physical left mouse retains immediate, held left press');
+pointer('pointerup', 1, 370, 'mouse');
+pointer('pointerdown', 1, 370, 'mouse', 2);
+pointer('pointerup', 1, 370, 'mouse', 2);
+assert.deepEqual(clicks(start), [[0, 1], [0, 0], ...rightClick]);
+
+input.display(false);
+input.display(true);
+message('enabled');
+start = sent.length;
+pointer('pointerdown', 1, 700);
+pointer('pointerdown', 2, 1100);
+pointer('pointermove', 1, 500);
+pointer('pointermove', 2, 1300);
+pointer('pointerup', 1, 500);
+pointer('pointerup', 2, 1300);
+assert.equal(video.style.transform, 'translate(-900px, -400px) scale(2)', 'pinch preserves the image under the midpoint');
+assert.deepEqual(clicks(start), [], 'zooming sends no remote clicks');
+tap(900, now + 700);
+const click = new DataView(sent.at(-1));
+assert.equal(click.getUint16(5, true), Math.round(900 / 1920 * 65535), 'zoomed touch maps to the intended Windows x');
+assert.equal(click.getUint16(7, true), Math.round(400 / 1080 * 65535), 'zoomed touch maps to the intended Windows y');
+
+input.useLocalControl(false);
+start = sent.length;
+pointer('pointerdown', 1, 500);
+pointer('pointerdown', 2, 1300);
+pointer('pointermove', 1, 700);
+pointer('pointermove', 2, 1100);
+pointer('pointerup', 1, 700);
+pointer('pointerup', 2, 1100);
+assert.equal(video.style.transform, '', 'pinch inward restores the fitted image in viewing mode');
+assert.equal(sent.length, start, 'viewing mode zoom produces no remote input');
+console.log('Verified keyboard focus, mouse mapping, right-click gestures, pinch mapping, dragging and cancellation.');

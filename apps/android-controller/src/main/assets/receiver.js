@@ -66,10 +66,6 @@ window.receiverInputTool = function (id, tool) {
     return session?.id === id && session.input.useTool(tool);
 };
 
-window.setReceiverFullscreen = function (id, enabled) {
-    if (session?.id === id && typeof enabled === 'boolean') document.body.classList.toggle('fullscreen', enabled);
-};
-
 window.setReceiverQuality = function (id, mode) {
     const receiver = session;
     if (receiver?.id !== id || !receiver.qualityMode || mode.length !== 1 ||

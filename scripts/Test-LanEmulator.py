@@ -28,6 +28,15 @@ def open_session_drawer(find_node, tap):
         tap(entry)
 
 
+def wait_for_ime(adb, visible):
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        if ("mInputShown=true" in adb("shell", "dumpsys", "input_method")) == visible:
+            return
+        time.sleep(0.25)
+    raise RuntimeError(f"The Android native keyboard did not become {'visible' if visible else 'hidden'}")
+
+
 def verify_diagnostics(find_node, tap, path, current, recovered=False):
     if current:
         open_session_drawer(find_node, tap)
@@ -267,6 +276,16 @@ def verify_control(adb, find_node, tap, host, dimensions, virtual_input=False):
         session_button("鼠标映射")
         tap(find_node(lambda item: item.get("text") == label))
 
+    def set_control_mode(label):
+        open_session_drawer(find_node, tap)
+        control = find_node(lambda item: item.get("content-desc", "").startswith("控制模式 · ")
+                            and item.get("enabled") == "true")
+        if control.get("text") != label:
+            tap(control)
+            tap(find_node(lambda item: item.get("text") == label and item.get("checkable") == "true"))
+            find_node(lambda item: item.get("content-desc") == "控制模式 · " + label)
+        tap(find_node(lambda item: item.get("text") == "关闭设置"))
+
     def video_box():
         return find_node(lambda item: item.get("class") == "android.webkit.WebView")
 
@@ -315,9 +334,7 @@ def verify_control(adb, find_node, tap, host, dimensions, virtual_input=False):
             try:
                 if virtual_input:
                     # Restore the isolated emulator's input settings before coordinate testing.
-                    open_session_drawer(find_node, tap)
-                    tap(find_node(lambda item: item.get("content-desc", "").startswith("控制模式 · ")))
-                    tap(find_node(lambda item: item.get("text") == "触屏" and item.get("checkable") == "true"))
+                    set_control_mode("触屏")
                     set_mouse_mapping("标准左右键")
                     tap(find_node(lambda item: item.get("text") == "关闭设置"))
                 window = await_event(lambda entries: next((x for x in entries if x.startswith("window ")), None))
@@ -363,19 +380,15 @@ def verify_control(adb, find_node, tap, host, dimensions, virtual_input=False):
                     adb("shell", f"input tap {center[0]} {center[1]}; input tap {center[0]} {center[1]}")
                 else:
                     tap(keyboard_node())
-                find_node(lambda item: item.get("class") == "android.widget.EditText" and
-                          (item.get("content-desc") == "远程文字输入" or item.get("focused") == "true"))
+                wait_for_ime(adb, True)
                 if virtual_input:
-                    if "mInputShown=true" not in adb("shell", "dumpsys", "input_method"):
-                        raise RuntimeError("The editable-focus response did not bring up the Android system keyboard")
                     print("Android opened the native keyboard after tapping the Windows editor twice.", flush=True)
                 if win.GetForegroundWindow() != handle:
                     raise RuntimeError("the Windows test window lost focus")
                 adb("shell", "input", "text", "romate-smoke")
                 await_event(lambda entries: "expected-text" in entries)
-                # 先收起软键盘，再关闭文字输入框，重新读取视频居中坐标。
                 adb("shell", "input", "keyevent", "KEYCODE_BACK")
-                tap(keyboard_node())
+                wait_for_ime(adb, False)
                 if virtual_input:
                     set_mouse_mapping("交换左右键")
                     tap(find_node(lambda item: item.get("text") == "关闭设置"))
@@ -383,13 +396,28 @@ def verify_control(adb, find_node, tap, host, dimensions, virtual_input=False):
                     await_event(lambda entries: "right-down" in entries or "right-up" in entries)
                     tap(find_node(lambda item: item.get("text") == "Esc"))
                     set_mouse_mapping("标准左右键")
+                    tap(find_node(lambda item: item.get("text") == "关闭设置"))
                     print("Android opened its keyboard on an editable Windows field and mapped a virtual right click.", flush=True)
+                    for mode in ("触屏", "键鼠"):
+                        set_control_mode(mode)
+                        center = video_point(desktop_point)
+                        before = read_events()
+                        if win.GetAncestor(win.WindowFromPoint(desktop_point), 2) != handle:
+                            raise RuntimeError("the Windows test target is obscured")
+                        adb("shell", "input", "swipe", *center, *center, "750")
+                        after = await_event(lambda entries: entries if
+                                            entries.count("right-down") > before.count("right-down") else None)
+                        if after.count("left-down") != before.count("left-down"):
+                            raise RuntimeError("Android long press sent a left click before its right click")
+                        tap(find_node(lambda item: item.get("text") == "Esc"))
+                    set_control_mode("触屏")
+                    print("Long presses sent only right clicks in direct touch and touchpad modes.", flush=True)
                     return
                 center = video_point(desktop_point)
                 down, up = [read_events().count(event) for event in ("left-down", "left-up")]
                 if win.GetAncestor(win.WindowFromPoint(desktop_point), 2) != handle:
                     raise RuntimeError("the Windows test target is obscured")
-                drag = threading.Thread(target=lambda: adb("shell", "input", "swipe",
+                drag = threading.Thread(target=lambda: adb("shell", "input", "mouse", "swipe",
                     *center, *center, "9000"), daemon=True)
                 drag.start()
                 await_event(lambda entries: entries.count("left-down") > down, 5)
@@ -656,12 +684,9 @@ def verify_session_ui(adb, find_node, tap, virtual_ui=False):
     tap(button("键鼠"))
     tap(button("触屏"))
     tap(button("键盘"))
-    find_node(lambda node: node.get("content-desc") == "远程文字输入" or
-              (node.get("class") == "android.widget.EditText" and node.get("focused") == "true"), 12)
-    if "mInputShown=true" in adb("shell", "dumpsys", "input_method"):
-        adb("shell", "input", "keyevent", "KEYCODE_BACK")
-    open_session_drawer(find_node, tap)
-    tap(button("键盘"))
+    wait_for_ime(adb, True)
+    adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    wait_for_ime(adb, False)
     open_session_drawer(find_node, tap)
     tap(button("隐藏状态信息"))
     tap(button("关闭设置"))
