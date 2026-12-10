@@ -167,7 +167,10 @@ func directoryRound(parent context.Context, client rendezvous.Client, token stri
 	var preapproved *sessionApproval
 	if len(password) != 0 {
 		usedTemporary := temporary.consume(password, time.Now())
-		ok := usedTemporary || device.password != nil && device.password.matches(password)
+		ok, grant := usedTemporary, ""
+		if !ok && device.password != nil {
+			ok, grant = device.password.authenticate(password, guest, known)
+		}
 		clear(password)
 		if !ok {
 			return client.DirectoryDecide(parent, token, lease, request.ID, false)
@@ -175,7 +178,8 @@ func directoryRound(parent context.Context, client rendezvous.Client, token stri
 		if usedTemporary {
 			report.send(hostEvent{Type: "temporary-used"})
 		}
-		preapproved = &sessionApproval{audio: sources.audio != nil, clipboard: sources.clipboard != nil, files: sources.files != nil}
+		preapproved = &sessionApproval{audio: sources.audio != nil, clipboard: sources.clipboard != nil,
+			files: sources.files != nil, rememberedAccess: grant}
 		if enableControl {
 			preapproved.input = openDesktopInput
 		}

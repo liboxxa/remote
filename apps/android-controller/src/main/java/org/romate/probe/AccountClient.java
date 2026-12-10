@@ -153,8 +153,8 @@ final class AccountClient {
                     var reply = http.send(origin.resolve(operation), "GET", requestSession, null, null, 6000, 256);
                     if (reply.status == 200) {
                         if (!new JSONObject(reply.utf8()).getBoolean("ready")) {
-                            throw new IOException(password == null ? "Windows 未接受此控制设备，请核对本机绑定"
-                                    : "Windows 拒绝了密码连接，请核对设备密码或主机授权后再试");
+                            if (password != null) throw new PasswordRejected();
+                            throw new IOException("Windows 未接受此控制设备，请核对本机绑定");
                         }
                         return invite.invitation(origin.toString(), pin);
                     }
@@ -169,6 +169,12 @@ final class AccountClient {
                     // 请求有服务端租约，断网时由服务清理。
                 }
             }
+        }
+    }
+
+    static final class PasswordRejected extends IOException {
+        PasswordRejected() {
+            super("Windows 拒绝了密码连接，请核对设备密码或主机授权后再试");
         }
     }
 

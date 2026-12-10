@@ -22,9 +22,11 @@ final class AccountVault {
     private static final String KEY = "romate-account-session-v1";
     private static final String TRANSFORM = "AES/GCM/NoPadding";
     private final SharedPreferences preferences;
+    private final SharedPreferences windowsAccess;
 
     AccountVault(Context context) {
         preferences = context.getSharedPreferences("account-vault-v1", Context.MODE_PRIVATE);
+        windowsAccess = context.getSharedPreferences("windows-access-v1", Context.MODE_PRIVATE);
     }
 
     AccountClient load() {
@@ -68,6 +70,53 @@ final class AccountVault {
 
     void clear() {
         preferences.edit().remove(ENTRY).apply();
+    }
+
+    byte[] rememberedAccess(String host) {
+        String sealed = windowsAccess.getString(host, "");
+        if (sealed.isEmpty()) return null;
+        try {
+            if (sealed.length() > 128) throw new IllegalArgumentException("oversized Windows access record");
+            byte[] box = Base64.getDecoder().decode(sealed);
+            var cipher = Cipher.getInstance(TRANSFORM);
+            cipher.init(Cipher.DECRYPT_MODE, key(false), new GCMParameterSpec(128, box, 0, 12));
+            cipher.updateAAD(accessIdentity(host));
+            byte[] grant = cipher.doFinal(box, 12, box.length - 12);
+            if (grant.length == 47) return grant;
+            Arrays.fill(grant, (byte) 0);
+        } catch (Exception unavailable) {
+            // A missing or changed Keystore key invalidates this saved grant.
+        }
+        forgetRememberedAccess(host);
+        return null;
+    }
+
+    void saveRememberedAccess(String host, String grant) throws Exception {
+        var cipher = Cipher.getInstance(TRANSFORM);
+        cipher.init(Cipher.ENCRYPT_MODE, key(true));
+        cipher.updateAAD(accessIdentity(host));
+        byte[] raw = grant.getBytes(StandardCharsets.US_ASCII);
+        try {
+            byte[] nonce = cipher.getIV();
+            if (nonce.length != 12) throw new IllegalStateException("unsupported IV size");
+            byte[] encrypted = cipher.doFinal(raw);
+            byte[] box = Arrays.copyOf(nonce, nonce.length + encrypted.length);
+            System.arraycopy(encrypted, 0, box, nonce.length, encrypted.length);
+            if (!windowsAccess.edit().putString(host, Base64.getEncoder().encodeToString(box)).commit()) {
+                throw new java.io.IOException("Windows access could not be saved");
+            }
+        } finally {
+            Arrays.fill(raw, (byte) 0);
+        }
+    }
+
+    void forgetRememberedAccess(String host) {
+        windowsAccess.edit().remove(host).apply();
+    }
+
+    private static byte[] accessIdentity(String host) {
+        if (!host.matches("[0-9a-f]{64}")) throw new IllegalArgumentException("invalid Windows identity");
+        return ("romate-windows-access/1\n" + host).getBytes(StandardCharsets.US_ASCII);
     }
 
     private static synchronized SecretKey key(boolean create) throws Exception {

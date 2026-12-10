@@ -208,7 +208,9 @@ func testPairedPeers(t *testing.T, control, recoverControl bool) {
 		t.Fatal(err)
 	}
 	var dropPongs atomic.Bool
+	var fallback atomic.Bool
 	established := make(chan struct{}, 1)
+	fallbackReceived := make(chan struct{}, 1)
 	if recoverControl {
 		ordered, retries := false, uint16(0)
 		pulse, err := controller.CreateDataChannel(healthChannel, &webrtc.DataChannelInit{
@@ -218,6 +220,15 @@ func testPairedPeers(t *testing.T, control, recoverControl bool) {
 			t.Fatal(err)
 		}
 		channel.OnOpen(func() { _ = channel.SendText(recoveryHello) })
+		channel.OnMessage(func(message webrtc.DataChannelMessage) {
+			value := string(message.Data)
+			if message.IsString && strings.HasPrefix(value, "probe/") && fallback.Load() && channel.SendText(value) == nil {
+				select {
+				case fallbackReceived <- struct{}{}:
+				default:
+				}
+			}
+		})
 		pulse.OnMessage(func(message webrtc.DataChannelMessage) {
 			value := string(message.Data)
 			if message.IsString && strings.HasPrefix(value, "probe/") && !dropPongs.Load() {
@@ -343,7 +354,18 @@ func testPairedPeers(t *testing.T, control, recoverControl bool) {
 			case <-ctx.Done():
 				t.Fatal("recovery heartbeat was not negotiated")
 			}
+			fallback.Store(true)
 			dropPongs.Store(true)
+			for range 2 {
+				select {
+				case <-fallbackReceived:
+				case unexpected := <-grant:
+					t.Fatalf("lost unreliable probes paused a live reliable channel: %q", unexpected)
+				case <-ctx.Done():
+					t.Fatal("recovery probes were not retried on the reliable channel")
+				}
+			}
+			fallback.Store(false)
 			if mode := nextControlMessage(); mode != "paused" {
 				t.Fatalf("lost heartbeat did not pause input: %q", mode)
 			}

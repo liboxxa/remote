@@ -23,6 +23,7 @@ type videoModes uint32
 const (
 	videoFullHD videoModes = 1 << iota
 	videoHighRefresh
+	videoIndependent
 )
 
 func (m videoModes) supports(tier uint32) bool {
@@ -41,6 +42,8 @@ type videoQuality struct {
 	available    bool
 	modes        videoModes
 	mode         string
+	rateChoice   byte
+	fpsChoice    byte
 	target       int
 	revision     uint64
 	lastFeedback time.Time
@@ -50,7 +53,7 @@ type videoQuality struct {
 }
 
 func newVideoQuality() *videoQuality {
-	return &videoQuality{mode: qualityAuto, target: qualityHigh}
+	return &videoQuality{mode: qualityAuto, rateChoice: 'a', fpsChoice: 'a', target: qualityHigh}
 }
 
 func (q *videoQuality) command(command string, now time.Time) {
@@ -59,7 +62,20 @@ func (q *videoQuality) command(command string, now time.Time) {
 	if !q.available {
 		return
 	}
+	if choices, ok := strings.CutPrefix(command, "settings/"); ok {
+		if q.modes&videoIndependent == 0 || len(choices) != 3 || choices[1] != '/' ||
+			!q.modes.validChoice(choices[0]) || !q.modes.validChoice(choices[2]) {
+			return
+		}
+		q.rateChoice, q.fpsChoice = choices[0], choices[2]
+		q.poor, q.good = 0, 0
+		q.revision++
+		return
+	}
 	if mode, ok := strings.CutPrefix(command, "set/"); ok {
+		if q.modes&videoIndependent != 0 {
+			return
+		}
 		switch mode {
 		case qualityAuto:
 			if q.target == quality120 {
@@ -80,7 +96,7 @@ func (q *videoQuality) command(command string, now time.Time) {
 		q.revision++
 		return
 	}
-	if q.mode != qualityAuto || now.Sub(q.lastFeedback) < qualityCadence {
+	if q.mode != qualityAuto || (q.rateChoice != 'a' && q.fpsChoice != 'a') || now.Sub(q.lastFeedback) < qualityCadence {
 		return
 	}
 	fields, ok := strings.CutPrefix(command, "net/")
@@ -159,6 +175,41 @@ func (q *videoQuality) frame(applied int, modes videoModes) (string, int, uint64
 		status += "/34"
 	}
 	return status, q.target, q.revision, q.mode == qualityAuto
+}
+
+func (m videoModes) validChoice(choice byte) bool {
+	return choice == 'a' || (choice >= '0' && choice <= '4' && m.supports(uint32(choice-'0')))
+}
+
+func (q *videoQuality) settingsFrame(applied, appliedRate int, modes videoModes) (string, int, int, uint64, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.available, q.modes = true, modes
+	if !q.modes.validChoice(q.rateChoice) {
+		q.rateChoice = 'a'
+	}
+	if !q.modes.validChoice(q.fpsChoice) {
+		q.fpsChoice = 'a'
+	}
+	if !modes.supports(uint32(q.target)) {
+		q.target, q.poor, q.good = qualityHigh, 0, 0
+	}
+	rate, fps := q.target, q.target
+	if q.rateChoice != 'a' {
+		rate = int(q.rateChoice - '0')
+	}
+	if q.fpsChoice != 'a' {
+		fps = int(q.fpsChoice - '0')
+	}
+	status := "quality/settings/" + string(q.rateChoice) + "/" + string(q.fpsChoice) + "/" +
+		strconv.Itoa(appliedRate) + "/" + strconv.Itoa(applied) + "/"
+	if modes&videoHighRefresh != 0 {
+		status += "3"
+	}
+	if modes&videoFullHD != 0 {
+		status += "4"
+	}
+	return status, rate, fps, q.revision, q.fpsChoice == 'a'
 }
 
 func (q *videoQuality) requestKeyframe(now time.Time) {

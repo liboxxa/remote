@@ -272,13 +272,15 @@ func announce(pattern bool) {
 }
 
 type sessionApproval struct {
-	input     inputFactory
-	audio     bool
-	clipboard bool
-	files     bool
+	input            inputFactory
+	audio            bool
+	clipboard        bool
+	files            bool
+	rememberedAccess string
 }
 
 func (approval sessionApproval) sources(sources sessionSources) sessionSources {
+	sources.rememberedAccess = approval.rememberedAccess
 	if !approval.audio {
 		sources.audio = nil
 	}

@@ -65,7 +65,7 @@ func TestRMA2CarriesAppliedFramePacing(t *testing.T) {
 		stream.Write([]byte{0, 0, 1, byte(tier)})
 	}
 	var tiers []int
-	err := readVideoFrames(bytes.NewReader(stream.Bytes()), 0, func(sample media.Sample, tier int, _ videoModes) error {
+	err := readVideoFrames(bytes.NewReader(stream.Bytes()), 0, func(sample media.Sample, tier, _ int, _ videoModes) error {
 		tiers = append(tiers, tier)
 		if sample.Duration != time.Second/time.Duration(qualityFPS[tier]) || sample.Data[3] != byte(tier) {
 			t.Fatalf("invalid frame at tier %d: %+v", tier, sample)
@@ -76,7 +76,7 @@ func TestRMA2CarriesAppliedFramePacing(t *testing.T) {
 		t.Fatalf("tiers %v, %v", tiers, err)
 	}
 	appendWords(4, 3)
-	err = readVideoFrames(&stream, 0, func(media.Sample, int, videoModes) error { return nil })
+	err = readVideoFrames(&stream, 0, func(media.Sample, int, int, videoModes) error { return nil })
 	if err == nil || err.Error() != "invalid encoder quality tier" {
 		t.Fatalf("invalid tier was not rejected: %v", err)
 	}
@@ -148,7 +148,7 @@ func TestRMA4EnforcesNegotiatedCapabilities(t *testing.T) {
 		t.Fatal(err)
 	}
 	stream.Write([]byte{0, 0, 1, 0x65})
-	handler := func(frame media.Sample, tier int, modes videoModes) error {
+	handler := func(frame media.Sample, tier, _ int, modes videoModes) error {
 		if modes != videoFullHD || tier != quality60 || frame.Duration != time.Second/60 {
 			t.Fatalf("unexpected 60 FPS frame: %+v %d %d", frame, tier, modes)
 		}
@@ -159,5 +159,28 @@ func TestRMA4EnforcesNegotiatedCapabilities(t *testing.T) {
 	}
 	if err := readVideoFrames(bytes.NewReader(stream.Bytes()), videoFullHD, handler); !errors.Is(err, io.EOF) {
 		t.Fatal(err)
+	}
+}
+
+func TestVideoSettingsKeepQualityAndFPSIndependent(t *testing.T) {
+	quality := newVideoQuality()
+	modes := videoIndependent | videoFullHD | videoHighRefresh
+	now := time.Unix(100, 0)
+	quality.settingsFrame(qualityHigh, qualityHigh, modes)
+	quality.command("settings/0/3", now)
+	status, rate, fps, _, idle := quality.settingsFrame(quality120, qualityLow, modes)
+	if status != "quality/settings/0/3/0/3/34" || rate != qualityLow || fps != quality120 || idle {
+		t.Fatalf("unexpected independent quality and FPS: %q %d %d %v", status, rate, fps, idle)
+	}
+	quality.command("settings/a/3", now)
+	quality.command("net/50/100/90/2", now.Add(time.Second))
+	quality.command("net/50/100/90/2", now.Add(2*time.Second))
+	_, rate, fps, _, _ = quality.settingsFrame(quality120, qualityHigh, modes)
+	if rate != 1 || fps != quality120 {
+		t.Fatalf("adaptive quality changed a pinned rate: %d, %d FPS tier", rate, fps)
+	}
+	status, _, fps, _, idle = quality.settingsFrame(1, 1, videoIndependent)
+	if status != "quality/settings/a/a/1/1/" || fps != 1 || !idle {
+		t.Fatalf("display capability fallback did not reset only unavailable choices: %q %d %v", status, fps, idle)
 	}
 }

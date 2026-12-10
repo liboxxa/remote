@@ -26,6 +26,7 @@ func receiverVideoModes(offer string) videoModes {
 		return 0
 	}
 	version, _ := description.Attribute("x-romate-quality")
+	tuning, _ := description.Attribute("x-romate-video-settings")
 	var modes videoModes
 	for _, track := range description.MediaDescriptions {
 		if track.MediaName.Media != "video" || track.MediaName.Port.Value == 0 {
@@ -55,6 +56,9 @@ func receiverVideoModes(offer string) videoModes {
 				}
 				if version == "4" && (highRefresh || slices.Contains(parameters, "max-recv-level=e02a")) {
 					modes |= videoFullHD
+				}
+				if tuning == "1" {
+					modes |= videoIndependent
 				}
 			}
 		}

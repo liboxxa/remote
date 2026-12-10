@@ -30,7 +30,7 @@ func TestDesktopIdleGapAdvancesRTPClock(t *testing.T) {
 		t.Fatal(err)
 	}
 	var timestamps []uint32
-	err = readVideoFrames(&stream, 0, func(sample media.Sample, tier int, modes videoModes) error {
+	err = readVideoFrames(&stream, 0, func(sample media.Sample, tier, _ int, modes videoModes) error {
 		if tier != qualityHigh || modes != 0 {
 			t.Fatalf("unexpected video configuration: tier=%d, modes=%d", tier, modes)
 		}

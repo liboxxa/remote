@@ -51,55 +51,62 @@ def verify(encoder):
             child.terminate()
 
 
-def verify_full_resolution(encoder, high_refresh):
+def verify_full_resolution(encoder, high_refresh, independent=False):
     fps = 120 if high_refresh else 60
     selected = 3 if high_refresh else 4
     level = 0x33 if high_refresh else 0x2a
-    magic = b"RMA3" if high_refresh else b"RMA4"
+    magic = b"RMA6" if independent else b"RMA3" if high_refresh else b"RMA4"
     environment = {**os.environ, "ROMATE_VIDEO_HFR": str(int(high_refresh)),
-                   "ROMATE_VIDEO_FHD": str(int(not high_refresh))}
+                   "ROMATE_VIDEO_FHD": str(int(not high_refresh)),
+                   "ROMATE_VIDEO_SETTINGS": str(int(independent))}
     with subprocess.Popen([str(encoder), "--stream-test-pattern"], env=environment,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         watchdog = threading.Timer(15, child.terminate)
         watchdog.start()
         try:
             def frame():
-                header = child.stdout.read(8)
-                if len(header) != 8:
+                header_size = 16 if independent else 8
+                header = child.stdout.read(header_size)
+                if len(header) != header_size:
                     raise RuntimeError("NVENC stream ended while reading a frame header")
-                length, tier = struct.unpack("<II", header)
+                length, tier = struct.unpack_from("<II", header)
+                rate = struct.unpack_from("<I", header, 12)[0] if independent else tier
                 if not 0 < length <= 1024 * 1024:
                     raise RuntimeError("Invalid full-resolution access unit length")
-                return tier, child.stdout.read(length)
+                return tier, rate, child.stdout.read(length)
 
             header = struct.pack("<4sII", magic, 1920, 1080)
-            if not high_refresh:
-                header += struct.pack("<I", 1)
+            if independent or not high_refresh:
+                header += struct.pack("<I", 2 if high_refresh else 1)
             if child.stdout.read(len(header)) != header:
                 raise RuntimeError(f"The hardware did not provide a 1920x1080 stream with {fps} FPS support")
-            tier, data = frame()
+            tier, _, data = frame()
             sps = re.search(rb"\x00\x00(?:\x00)?\x01\x67\x42(.)(.)", data, re.S)
             if tier != 2 or sps is None or sps[2][0] != level:
                 raise RuntimeError("The full-resolution stream did not start at the expected H.264 Baseline level")
-            child.stdin.write(str(selected).encode("ascii"))
+            child.stdin.write(bytes((ord('A'), ord('F') + selected)) if independent else str(selected).encode("ascii"))
             child.stdin.flush()
             for _ in range(8):
-                if frame()[0] == selected:
+                applied, rate, _ = frame()
+                if applied == selected and (not independent or rate == 0):
                     break
             else:
                 raise RuntimeError(f"The encoder did not apply {fps} FPS")
             started = time.monotonic()
             for _ in range(fps * 3):
-                if frame()[0] != selected:
+                applied, rate, _ = frame()
+                if applied != selected or (independent and rate != 0):
                     raise RuntimeError(f"The encoder dropped the {fps} FPS setting")
             measured = fps * 3 / (time.monotonic() - started)
-            print(f"1920x1080 NVENC test pattern paced at {measured:.1f} FPS (requested {fps}).")
+            settings = ", 1 Mbps selected independently" if independent else ""
+            print(f"1920x1080 NVENC test pattern paced at {measured:.1f} FPS (requested {fps}{settings}).")
             if not fps * 0.92 <= measured <= fps * 1.04:
                 raise RuntimeError(f"Full-resolution output fell outside the expected range: {measured:.1f} FPS")
-            child.stdin.write(b"2")
+            child.stdin.write(b"H" if independent else b"2")
             child.stdin.flush()
             for _ in range(8):
-                if frame()[0] == 2:
+                applied, rate, _ = frame()
+                if applied == 2 and (not independent or rate == 0):
                     return
             raise RuntimeError("The encoder did not return to 30 FPS in the same stream")
         finally:
@@ -192,6 +199,7 @@ if __name__ == "__main__":
     parser.add_argument("--high-refresh", action="store_true", help="also verify live 1920x1080 switching to 120 FPS")
     parser.add_argument("--full-hd60", action="store_true", help="also verify live 1920x1080 switching to 60 FPS")
     parser.add_argument("--idle", action="store_true", help="verify static, moving and manual pacing with timestamps")
+    parser.add_argument("--independent", action="store_true", help="verify 120 FPS with an independent fixed bitrate")
     args = parser.parse_args()
     encoder = args.encoder.resolve(strict=True)
     verify(encoder)
@@ -201,3 +209,5 @@ if __name__ == "__main__":
         verify_full_resolution(encoder, high_refresh=True)
     if args.idle:
         verify_idle(encoder)
+    if args.independent:
+        verify_full_resolution(encoder, high_refresh=True, independent=True)

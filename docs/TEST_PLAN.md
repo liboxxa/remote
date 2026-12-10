@@ -87,6 +87,8 @@ python scripts/Test-SavedDeviceEmulator.py --signal https://192.168.1.30:4852 --
 
 改用 `--automatic` 可跳过账号登记，验证 Windows 首次自动上线、Android 通过设备 ID 和正确密码直接连接、临时密码轮换、无密码申请需本地核对批准、控制权限限制，以及主机重启后 ID 和已保存设备保留。APK 须预置相同信令地址和证书，信令须启用自动登记。仍可追加 `--relay-udp-port 3478` 验证自动使用 TURN。
 
+追加 `--remembered` 验证正确固定密码产生本机授权，两端重启后点击设备即可连接。再用新固定密码启动同一 Windows 身份，核对旧授权失效、提示输入新密码、再次验证后可以直接连接。
+
 ## 会话内画质
 
 用同一版本的 Windows 主机、同目录的 NVENC 编码程序和 Android APK。在隔离模拟器运行 `Test-LanEmulator.py --adb <adb> --listen <Windows私有地址:端口> --desktop --desktop-events --expect-path direct --quality`。脚本等待 Windows 批准后播放真实桌面，在 Android 画质菜单切换三种手动档，核对编码器报告的实际档位，用解码帧计数比较流畅档和清晰档，再恢复自动模式并断开。Go 用例检查帧头、升降档阈值、节流和手动优先。
@@ -96,6 +98,8 @@ python scripts/Test-SavedDeviceEmulator.py --signal https://192.168.1.30:4852 --
 双端 Pion 测试从接收端发送真实 RTCP PLI，核对视频源收到请求。具备 NVIDIA 编码硬件时运行 `python scripts/Test-NvencStream.py`，验证周期关键帧到期前可主动请求同时带 SPS 和 PPS 的 IDR。请求频率上限由 Go 用例覆盖。
 
 运行 `python scripts/Test-NvencStream.py --idle`，在同一 NVENC 流中生成变化、静止、手动固定 30 FPS 和恢复自动变化的样本，记录输出帧率、H.264 码率和静止期间的关键帧响应。Go 的 `TestDesktopIdleGapAdvancesRTPClock` 验证静止期间省略的帧不会让视频 RTP 时间戳落后，并拒绝非法间隔。用 `Test-LanEmulator.py --desktop --full-hd60` 复跑实际桌面会话和手动 60/30 FPS 切换。
+
+用同一版本的两端运行 `Test-LanEmulator.py --desktop --full-hd60 --session-ui`，在 60 FPS 下调节画质，核对刷帧设置不变，再切至 30 FPS 并核对原画质保留。通过本机授权后切换输入模式和全屏，横竖屏切换后检查同一连接继续解码。
 
 追加 `Test-NvencStream.py --full-hd60` 检查 1080p60 的码流和帧节拍。运行 Go 用例 `TestNVENCFullHDWebRTC` 检查 WebRTC 环回，再用 `Test-LanEmulator.py --full-hd60` 观察真实桌面的 Android 解码帧率和切回清晰档后的变化。
 

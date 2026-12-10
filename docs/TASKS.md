@@ -43,6 +43,9 @@
 | P1 | 最高 1080p、120 FPS | IMPLEMENTED | NVIDIA 1080p 编码及 Windows 桌面 WebRTC 环回达标，60 Hz 模拟器通过常规档回归，120 Hz 安卓真机待验收 |
 | P1 | 1080p60 和画质自动调节 | VERIFIED | Windows 桌面环回实收 60.0 FPS，API 35 模拟器在 1728×1080 下解码 54.3 FPS，原会话切回 30 FPS 档通过 |
 | P1 | 静止桌面降帧 | VERIFIED | NVENC 验证静止、变化与手动档节拍，Go 用例验证额外的静止时间计入 RTP 时钟 |
+| P1 | 健康链路避免因地址刷新误判 | VERIFIED | WebView 脚本复现误判并通过回归，双端 Pion 检查可靠补发，API 35 模拟器验证真断网后恢复 |
+| P1 | 独立调节画质与帧率 | VERIFIED | API 35 模拟器在同一 1728×1080 会话切换两个帧率，画质档独立保留 |
+| P1 | 固定密码续用和换密码撤销 | VERIFIED | 公网信令及 API 35 模拟器完成双端重启免输、换密码后重新输入和再次免输，Go 验证设备身份隔离 |
 | P1 | 首次启动自动登记和按 ID 连接 | VERIFIED | 公网 Windows 图形版和 API 35 模拟器验证稳定 ID、临时密码、无密码申请、直连和 TURN UDP |
 | P1 | 关窗后托盘驻留 | VERIFIED | WPF 自检核对关闭隐藏、在线状态保持、还原窗口和主动退出 |
 | P1 | 弱网、产品功能与发布 | TODO | 见 [路线](ROADMAP.md) |

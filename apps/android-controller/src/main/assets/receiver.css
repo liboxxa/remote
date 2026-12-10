@@ -14,6 +14,17 @@ video {
     object-fit: contain;
     touch-action: none;
 }
+#touchpad-cursor {
+    position: fixed;
+    width: 10px;
+    height: 10px;
+    border: 2px solid white;
+    border-radius: 50%;
+    background: #2357be;
+    transform: translate(-50%, -50%);
+    box-shadow: 0 0 0 1px #182233;
+    pointer-events: none;
+}
 #control-tools {
     display: flex;
     gap: 8px;
@@ -45,4 +56,15 @@ video {
 #remote-text {
     resize: none;
     margin: 0 8px 6px;
+}
+.fullscreen #control-tools,
+.fullscreen #remote-text {
+    position: fixed;
+    bottom: 0;
+    left: 50%;
+    transform: translateX(-50%);
+}
+.fullscreen #remote-text {
+    bottom: 64px;
+    width: min(75%, 420px);
 }

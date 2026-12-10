@@ -22,6 +22,7 @@ import android.view.Display;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceRequest;
@@ -31,6 +32,7 @@ import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -64,22 +66,37 @@ public class ControllerActivity extends Activity {
     private EditText invitation;
     private TextView status;
     private TextView mode;
+    private View header;
+    private View sessionToolbar;
+    private View sessionLayout;
+    private LinearLayout.LayoutParams stageLayout;
     private View landing;
     private View footer;
     private Button connect;
     private Button disconnect;
     private Button audioButton;
     private Button qualityButton;
+    private Button fpsButton;
     private Button displayButton;
+    private Button controlModeButton;
+    private Button exitFullscreen;
+    private int stageMargin;
+    private boolean fullscreen;
+    private boolean mouseMode;
     private String[] displayNames = {};
     private String[] displayLabels = {};
     private int activeDisplay;
     private boolean displayWaiting;
     private static final String QUALITY_MODES = "a01234";
     private static final String[] QUALITY_LABELS = {"自动", "流畅", "均衡", "清晰", "高帧率（120 FPS）", "60 FPS"};
+    private static final String[] RATE_LABELS = {"自动", "流畅", "均衡", "清晰", "超清", "高清"};
+    private static final String[] FPS_LABELS = {"自动", "15 FPS", "24 FPS", "30 FPS", "120 FPS", "60 FPS"};
     private char qualityMode = 'a';
+    private char fpsMode = 'a';
+    private boolean independentSettings;
     private String qualityOptions = "a012";
     private int appliedQuality = -1;
+    private int appliedFps = -1;
     private float highRefreshRate;
     private Button clipboardButton;
     private FileTransfer files;
@@ -113,16 +130,22 @@ public class ControllerActivity extends Activity {
         var root = new FrameLayout(this);
         root.addView(appearance.backdrop(), new FrameLayout.LayoutParams(-1, -1));
         var layout = new LinearLayout(this);
+        sessionLayout = layout;
         layout.setOrientation(LinearLayout.VERTICAL);
         layout.setOnApplyWindowInsetsListener((view, insets) -> {
             var bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
-            view.setPadding(bars.left + appearance.dp(18), bars.top + appearance.dp(10),
-                    bars.right + appearance.dp(18), bars.bottom + appearance.dp(10));
+            if (fullscreen) {
+                view.setPadding(0, 0, 0, insets.getInsets(WindowInsets.Type.ime()).bottom);
+            } else {
+                view.setPadding(bars.left + appearance.dp(18), bars.top + appearance.dp(10),
+                        bars.right + appearance.dp(18), bars.bottom + appearance.dp(10));
+            }
             return insets;
         });
         root.addView(layout, new FrameLayout.LayoutParams(-1, -1));
 
         var header = new LinearLayout(this);
+        this.header = header;
         header.setGravity(Gravity.CENTER_VERTICAL);
         var name = appearance.label("Romate", 25, SessionAppearance.INK, true);
         name.setAccessibilityHeading(true);
@@ -132,19 +155,39 @@ public class ControllerActivity extends Activity {
         mode.setPadding(appearance.dp(12), appearance.dp(5), appearance.dp(12), appearance.dp(5));
         mode.setBackground(appearance.shape(SessionAppearance.ACCENT_SURFACE, 0, 8));
         header.addView(mode);
+        layout.addView(header, new LinearLayout.LayoutParams(-1, -2));
+        var toolbarScroll = new HorizontalScrollView(this);
+        toolbarScroll.setHorizontalScrollBarEnabled(false);
+        var toolbar = new LinearLayout(this);
+        toolbarScroll.addView(toolbar);
+        sessionToolbar = toolbarScroll;
+        sessionToolbar.setVisibility(View.GONE);
+        layout.addView(sessionToolbar, new LinearLayout.LayoutParams(-1, -2));
         qualityButton = appearance.button("画质", false, false);
         qualityButton.setOnClickListener(view -> showQuality());
         qualityButton.setVisibility(View.GONE);
-        addSessionAction(header, qualityButton, appearance);
+        addSessionAction(toolbar, qualityButton, appearance);
+        fpsButton = appearance.button("帧率", false, false);
+        fpsButton.setOnClickListener(view -> showFps());
+        fpsButton.setVisibility(View.GONE);
+        addSessionAction(toolbar, fpsButton, appearance);
+        controlModeButton = appearance.button("触屏", false, false);
+        controlModeButton.setContentDescription("控制模式 · 触屏");
+        controlModeButton.setOnClickListener(view -> showControlMode());
+        controlModeButton.setVisibility(View.GONE);
+        addSessionAction(toolbar, controlModeButton, appearance);
+        var fullscreenButton = appearance.button("全屏", false, false);
+        fullscreenButton.setOnClickListener(view -> setFullscreen(true));
+        addSessionAction(toolbar, fullscreenButton, appearance);
         displayButton = appearance.button("显示器", false, false);
         displayButton.setVisibility(View.GONE);
         displayButton.setOnClickListener(view -> showDisplays());
-        addSessionAction(header, displayButton, appearance);
-        layout.addView(header, new LinearLayout.LayoutParams(-1, -2));
+        addSessionAction(toolbar, displayButton, appearance);
 
         var stage = new FrameLayout(this);
-        var stageLayout = new LinearLayout.LayoutParams(-1, 0, 1);
-        stageLayout.topMargin = appearance.dp(12);
+        stageLayout = new LinearLayout.LayoutParams(-1, 0, 1);
+        stageMargin = appearance.dp(12);
+        stageLayout.topMargin = stageMargin;
         layout.addView(stage, stageLayout);
 
         var card = new LinearLayout(this);
@@ -211,6 +254,12 @@ public class ControllerActivity extends Activity {
         files = new FileTransfer(this, receiver, appearance, () -> stop("选择文件超时，会话已结束。"));
         receiver.addJavascriptInterface(files, "RomateFiles");
         stage.addView(receiver, new FrameLayout.LayoutParams(-1, -1));
+        exitFullscreen = appearance.button("退出全屏", false, false);
+        exitFullscreen.setVisibility(View.GONE);
+        exitFullscreen.setOnClickListener(view -> setFullscreen(false));
+        var exitLayout = new FrameLayout.LayoutParams(-2, appearance.dp(48), Gravity.TOP | Gravity.END);
+        exitLayout.setMargins(0, appearance.dp(8), appearance.dp(8), 0);
+        stage.addView(exitFullscreen, exitLayout);
 
         var statusBar = new LinearLayout(this);
         footer = statusBar;
@@ -268,7 +317,52 @@ public class ControllerActivity extends Activity {
     private void showDesktop() {
         landing.setVisibility(View.GONE);
         receiver.setVisibility(View.VISIBLE);
+        sessionToolbar.setVisibility(fullscreen ? View.GONE : View.VISIBLE);
+        controlModeButton.setVisibility(controlGranted ? View.VISIBLE : View.GONE);
         mode.setText(controlGranted ? "键鼠控制" : "仅观看");
+    }
+
+    private void setFullscreen(boolean enabled) {
+        if (fullscreen == enabled || (enabled && receiver.getVisibility() != View.VISIBLE)) return;
+        fullscreen = enabled;
+        header.setVisibility(enabled ? View.GONE : View.VISIBLE);
+        sessionToolbar.setVisibility(enabled ? View.GONE : View.VISIBLE);
+        footer.setVisibility(enabled ? View.GONE : View.VISIBLE);
+        exitFullscreen.setVisibility(enabled ? View.VISIBLE : View.GONE);
+        receiver.setClipToOutline(!enabled);
+        receiver.evaluateJavascript("window.setReceiverFullscreen(" + generation + "," + enabled + ")", null);
+        stageLayout.topMargin = enabled ? 0 : stageMargin;
+        sessionLayout.requestLayout();
+        var insets = getWindow().getInsetsController();
+        if (insets != null) {
+            if (enabled) {
+                insets.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                insets.hide(WindowInsets.Type.systemBars());
+            } else {
+                insets.show(WindowInsets.Type.systemBars());
+            }
+        }
+        sessionLayout.requestApplyInsets();
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (fullscreen) setFullscreen(false);
+        else super.onBackPressed();
+    }
+
+    private void showControlMode() {
+        if (!controlGranted || recovering) return;
+        new AlertDialog.Builder(this).setTitle("控制模式")
+                .setSingleChoiceItems(new String[]{"触屏", "键鼠"}, mouseMode ? 1 : 0, (dialog, option) -> {
+                    dialog.dismiss();
+                    if (!controlGranted || recovering) return;
+                    mouseMode = option == 1;
+                    String label = mouseMode ? "键鼠" : "触屏";
+                    controlModeButton.setText(label);
+                    controlModeButton.setContentDescription("控制模式 · " + label);
+                    receiver.evaluateJavascript("window.setReceiverMouseMode(" + generation + "," + mouseMode + ")", null);
+                }).setNegativeButton("关闭", null).show();
     }
 
     protected String takeStartupInvitation() {
@@ -344,11 +438,20 @@ public class ControllerActivity extends Activity {
                 .setTitle("解除设备绑定")
                 .setMessage(ids[index])
                 .setNegativeButton("取消", null)
-                .setPositiveButton("解除绑定", (confirmation, action) -> bindings.edit().remove(ids[index]).apply())
+                .setPositiveButton("解除绑定", (confirmation, action) -> {
+                    bindings.edit().remove(ids[index]).apply();
+                    new AccountVault(this).forgetRememberedAccess(ids[index]);
+                })
                 .show()).show();
     }
 
     private void stop(String reason) {
+        setFullscreen(false);
+        sessionToolbar.setVisibility(View.GONE);
+        controlModeButton.setVisibility(View.GONE);
+        mouseMode = false;
+        controlModeButton.setText("触屏");
+        controlModeButton.setContentDescription("控制模式 · 触屏");
         ++generation;
         files.stop();
         setClipboardEpoch("");
@@ -356,10 +459,14 @@ public class ControllerActivity extends Activity {
         recovering = false;
         playAudio = false;
         qualityMode = 'a';
+        fpsMode = 'a';
+        independentSettings = false;
         qualityOptions = "a012";
         appliedQuality = -1;
+        appliedFps = -1;
         setPreferredRefreshRate(0);
         qualityButton.setVisibility(View.GONE);
+        fpsButton.setVisibility(View.GONE);
         displayButton.setVisibility(View.GONE);
         displayNames = new String[0];
         displayLabels = new String[0];
@@ -385,6 +492,10 @@ public class ControllerActivity extends Activity {
 
     private void showQuality() {
         if (appliedQuality < 0 || recovering) return;
+        if (independentSettings) {
+            showVideoSetting("画质", "rate", RATE_LABELS, qualityMode, appliedQuality);
+            return;
+        }
         String options = qualityOptions;
         String[] labels = options.chars().mapToObj(mode -> QUALITY_LABELS[QUALITY_MODES.indexOf(mode)])
                 .toArray(String[]::new);
@@ -395,6 +506,25 @@ public class ControllerActivity extends Activity {
                             + options.charAt(option) + "')", null);
                 })
                 .setNegativeButton("关闭", null).show();
+    }
+
+    private void showFps() {
+        if (!independentSettings || appliedFps < 0 || recovering) return;
+        showVideoSetting("帧率", "fps", FPS_LABELS, fpsMode, appliedFps);
+    }
+
+    private void showVideoSetting(String title, String setting, String[] names, char selected, int applied) {
+        String options = qualityOptions;
+        int id = generation;
+        String[] labels = options.chars().mapToObj(value -> names[QUALITY_MODES.indexOf(value)]).toArray(String[]::new);
+        new AlertDialog.Builder(this).setTitle("当前" + title + " · " + names[applied + 1])
+                .setSingleChoiceItems(labels, options.indexOf(selected), (dialog, option) -> {
+                    dialog.dismiss();
+                    if (id == generation && current != null) {
+                        receiver.evaluateJavascript("window.setReceiverVideoSetting(" + id + ",'" + setting + "','"
+                                + options.charAt(option) + "')", null);
+                    }
+                }).setNegativeButton("关闭", null).show();
     }
 
     private void showDisplays() {
@@ -666,6 +796,22 @@ public class ControllerActivity extends Activity {
 
     private final class ReceiverBridge {
         @JavascriptInterface
+        public void rememberWindows(int id, String grant) {
+            if (grant == null || !grant.matches("rg1-[A-Za-z0-9_-]{43}")) return;
+            runOnUiThread(() -> {
+                if (id != generation || !(ControllerActivity.this instanceof DirectorySessionActivity)
+                        || !(current instanceof WanOffer wan) || wan.hostIdentity() == null) return;
+                String host = wan.hostIdentity();
+                offerWorker.execute(() -> {
+                    try {
+                        new AccountVault(ControllerActivity.this).saveRememberedAccess(host, grant);
+                    } catch (Exception unavailable) {
+                        Log.w("Romate", "Could not retain Windows access in Android Keystore");
+                    }
+                });
+            });
+        }
+        @JavascriptInterface
         public void clipboardState(int id, String epoch) {
             if (epoch == null || !(epoch.isEmpty() || epoch.matches("[a-f0-9]{16}"))) return;
             runOnUiThread(() -> {
@@ -807,6 +953,29 @@ public class ControllerActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void updateVideoSettings(int id, String rate, String fps, int appliedRate, int appliedFps, String tiers) {
+            if (rate == null || fps == null || rate.length() != 1 || fps.length() != 1 || tiers == null
+                    || !tiers.matches("3?4?") || appliedRate < 0 || appliedRate > 4 || appliedFps < 0 || appliedFps > 4) return;
+            String options = "a012" + (tiers.contains("4") ? "4" : "") + (tiers.contains("3") ? "3" : "");
+            if (!options.contains(rate) || !options.contains(fps) || options.indexOf('0' + appliedRate) < 0
+                    || options.indexOf('0' + appliedFps) < 0) return;
+            runOnUiThread(() -> {
+                if (id != generation || current == null) return;
+                independentSettings = true;
+                qualityMode = rate.charAt(0);
+                fpsMode = fps.charAt(0);
+                qualityOptions = options;
+                appliedQuality = appliedRate;
+                ControllerActivity.this.appliedFps = appliedFps;
+                setPreferredRefreshRate(appliedFps == 3 && !recovering ? highRefreshRate : 0);
+                qualityButton.setEnabled(!recovering);
+                fpsButton.setEnabled(!recovering);
+                qualityButton.setVisibility(View.VISIBLE);
+                fpsButton.setVisibility(View.VISIBLE);
+            });
+        }
+
+        @JavascriptInterface
         public void updateDisplays(int id, String active, String catalog) {
             if (active == null || catalog == null || catalog.length() > 600) return;
             String[] rows = catalog.split("/");
@@ -871,22 +1040,26 @@ public class ControllerActivity extends Activity {
                         Log.i("RomateRecovery", "Video resumed");
                     }
                     qualityButton.setEnabled(true);
+                    fpsButton.setEnabled(true);
                     displayButton.setEnabled(!displayWaiting);
-                    if (appliedQuality == 3) setPreferredRefreshRate(highRefreshRate);
+                    if ((independentSettings ? appliedFps : appliedQuality) == 3) setPreferredRefreshRate(highRefreshRate);
                     showDesktop();
                     status.setText("已连接 · 观看 Windows 桌面");
                 } else if ("recovering".equals(message)) {
                     recovering = true;
                     qualityButton.setEnabled(false);
+                    fpsButton.setEnabled(false);
                     displayButton.setEnabled(false);
                     setPreferredRefreshRate(0);
                     setClipboardEpoch("");
                     controlGranted = false;
+                    controlModeButton.setVisibility(View.GONE);
                     mode.setText("正在恢复");
                     status.setText("网络暂时中断，正在等待恢复…");
                 } else if ("control-paused".equals(message)) {
                     controlGranted = false;
-                    mode.setText("仅观看");
+                    controlModeButton.setVisibility(View.GONE);
+                    if (!recovering) mode.setText("仅观看");
                 } else if ("restart-pending".equals(message)) {
                     Log.i("RomateRecovery", "ICE restart started");
                     status.setText("正在重新协商网络路径…");

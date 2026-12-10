@@ -130,6 +130,9 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 			return session.ReadyState() == webrtc.DataChannelStateOpen && session.BufferedAmount() < 1024 &&
 				session.SendText(message) == nil
 		}
+		if sources.rememberedAccess != "" {
+			status("remember/" + sources.rememberedAccess)
+		}
 		if sources.encoder != nil {
 			video = sources.encoder(videoModes, recovery.quality, status)
 		}

@@ -33,19 +33,20 @@ type sessionRecovery struct {
 	restart   chan<- restartRequest
 	report    hostEvents
 
-	mu          sync.Mutex
-	connected   bool
-	supported   bool
-	pulse       *webrtc.DataChannel
-	controls    *webrtc.DataChannel
-	lastReply   time.Time
-	suspended   time.Time
-	probes      [3]heartbeatProbe
-	sequence    uint64
-	inputEpoch  uint32
-	pendingSync string
-	restarting  bool
-	pickerUntil time.Time
+	mu            sync.Mutex
+	connected     bool
+	supported     bool
+	pulse         *webrtc.DataChannel
+	healthControl *webrtc.DataChannel
+	controls      *webrtc.DataChannel
+	lastReply     time.Time
+	suspended     time.Time
+	probes        [3]heartbeatProbe
+	sequence      uint64
+	inputEpoch    uint32
+	pendingSync   string
+	restarting    bool
+	pickerUntil   time.Time
 }
 
 type heartbeatProbe struct {
@@ -106,6 +107,10 @@ func (s *sessionRecovery) state(state webrtc.PeerConnectionState) {
 }
 
 func (s *sessionRecovery) message(channel *webrtc.DataChannel, message string, now time.Time) {
+	if strings.HasPrefix(message, "probe/") {
+		s.pulseReply(message, now)
+		return
+	}
 	if command, display := strings.CutPrefix(message, "display/"); display {
 		s.displayMessage(channel, command, now)
 		return
@@ -130,6 +135,7 @@ func (s *sessionRecovery) message(channel *webrtc.DataChannel, message string, n
 	case message == recoveryHello:
 		if !s.supported {
 			s.supported, s.lastReply = true, now
+			s.healthControl = channel
 			s.send(channel, recoveryHello)
 		}
 	case message == "restart/1" && s.restart != nil:
@@ -187,14 +193,22 @@ func (s *sessionRecovery) tick(now time.Time) {
 		s.stop()
 		return
 	}
-	if !s.restarting && s.pulse != nil && s.pulse.ReadyState() == webrtc.DataChannelStateOpen &&
-		s.pulse.BufferedAmount() < 256 {
+	if !s.restarting {
 		s.sequence++
 		probe := heartbeatProbe{value: "probe/" + strconv.FormatUint(s.sequence, 16), sent: now}
-		if s.pulse.SendText(probe.value) == nil {
+		sent := sendHeartbeat(s.pulse, probe.value)
+		if !sent || now.Sub(s.lastReply) >= heartbeatMiss-heartbeatEvery {
+			sent = sendHeartbeat(s.healthControl, probe.value) || sent
+		}
+		if sent {
 			s.probes[s.sequence%uint64(len(s.probes))] = probe
 		}
 	}
+}
+
+func sendHeartbeat(channel *webrtc.DataChannel, probe string) bool {
+	return channel != nil && channel.ReadyState() == webrtc.DataChannelStateOpen &&
+		channel.BufferedAmount() < 256 && channel.SendText(probe) == nil
 }
 
 // pause and resume run under s.mu. The input receiver uses an independent lock.

@@ -313,12 +313,16 @@ def verify_quality(adb, find_node, tap, loss_host=None):
     def open_quality():
         tap(button("画质"))
 
-    def change_quality(label, applied):
-        open_quality()
+    def change_setting(menu, label):
+        tap(button(menu))
         tap(button(label))
         time.sleep(1)
-        open_quality()
-        button("当前画质 · " + applied)
+        tap(button(menu))
+        if label == "自动":
+            if button("自动").get("checked") != "true":
+                raise RuntimeError(f"Windows did not acknowledge automatic {menu}")
+        else:
+            button("当前" + menu + " · " + label)
         tap(button("关闭"))
 
     def decoded_frames():
@@ -331,20 +335,18 @@ def verify_quality(adb, find_node, tap, loss_host=None):
         after, end = decoded_frames()
         return (after - before) / (end - start)
 
-    change_quality("流畅", "流畅")
+    change_setting("画质", "流畅")
+    change_setting("帧率", "15 FPS")
     low = fps()
-    change_quality("均衡", "均衡")
-    change_quality("清晰", "清晰")
+    change_setting("画质", "均衡")
+    change_setting("帧率", "24 FPS")
+    change_setting("画质", "清晰")
+    change_setting("帧率", "30 FPS")
     high = fps()
     if not 9 <= low <= 20 or not 20 <= high <= 38 or high <= 1.3 * low:
         raise RuntimeError(f"Unexpected Android decode pacing: low={low:.1f}, high={high:.1f} FPS")
-    open_quality()
-    tap(button("自动"))
-    time.sleep(1)
-    open_quality()
-    if button("自动").get("checked") != "true":
-        raise RuntimeError("Windows did not acknowledge automatic quality mode")
-    tap(button("关闭"))
+    change_setting("画质", "自动")
+    change_setting("帧率", "自动")
     print(f"Android switched all quality modes without reconnecting; low={low:.1f}, high={high:.1f} decoded FPS.",
           flush=True)
     if loss_host is None:
@@ -370,7 +372,7 @@ def verify_quality(adb, find_node, tap, loss_host=None):
         adb("shell", "su", "0", "iptables", "-D", *rule)
     time.sleep(22)
     open_quality()
-    button("当前画质 · 清晰")
+    find_node(lambda node: node.get("text") in ("当前画质 · 清晰", "当前画质 · 高清"), 12)
     tap(button("关闭"))
     print("Android returned to full quality in the same session after loss ended.", flush=True)
 
@@ -408,12 +410,12 @@ def verify_full_hd60(find_node, tap):
     def button(label):
         return find_node(lambda node: node.get("text") == label and node.get("enabled") == "true")
 
-    def choose(label):
-        tap(button("画质"))
+    def choose(menu, label):
+        tap(button(menu))
         tap(button(label))
-        time.sleep(1)
-        tap(button("画质"))
-        button("当前画质 · " + label)
+        time.sleep(1.25)
+        tap(button(menu))
+        button("当前" + menu + " · " + label)
         tap(button("关闭"))
 
     def frame_count():
@@ -423,7 +425,12 @@ def verify_full_hd60(find_node, tap):
             raise RuntimeError(f"Expected an aspect-preserving full HD stream, received {width}x{height}")
         return frames, time.monotonic(), (width, height)
 
-    choose("60 FPS")
+    choose("帧率", "60 FPS")
+    choose("画质", "流畅")
+    tap(button("帧率"))
+    button("当前帧率 · 60 FPS")
+    tap(button("关闭"))
+    time.sleep(1)
     before, start, size = frame_count()
     time.sleep(5)
     after, end, _ = frame_count()
@@ -431,7 +438,11 @@ def verify_full_hd60(find_node, tap):
     print(f"Android decoded {size[0]}x{size[1]} at {fps:.1f} FPS with the 60 FPS tier.", flush=True)
     if not 50 <= fps <= 66:
         raise RuntimeError("Android did not sustain the negotiated 60 FPS tier")
-    choose("清晰")
+    choose("帧率", "30 FPS")
+    tap(button("画质"))
+    button("当前画质 · 流畅")
+    tap(button("关闭"))
+    time.sleep(2)
     before, start, _ = frame_count()
     time.sleep(5)
     after, end, _ = frame_count()
@@ -439,6 +450,52 @@ def verify_full_hd60(find_node, tap):
     if not 23 <= restored <= 34:
         raise RuntimeError(f"Android did not return to the 30 FPS tier: {restored:.1f} FPS")
     print(f"Android returned to {restored:.1f} decoded FPS without reconnecting.", flush=True)
+
+
+def verify_session_ui(adb, find_node, tap):
+    def button(label):
+        try:
+            return find_node(lambda node: node.get("text") == label and node.get("enabled") == "true")
+        except RuntimeError as missing:
+            raise RuntimeError(f"The Android session did not expose {label!r}") from missing
+
+    def active_rotation():
+        displays = adb("shell", "dumpsys", "window", "displays")
+        return re.search(r"(?m)^\s*mRotation=([0-3])\b", displays)[1]
+
+    def count():
+        node = find_node(lambda item: VIDEO_STATS.search(item.get("text", "")))
+        return int(VIDEO_STATS.search(node["text"])[3])
+
+    tap(button("触屏"))
+    tap(button("键鼠"))
+    tap(button("键鼠"))
+    tap(button("触屏"))
+    before = count()
+    rotation = adb("shell", "settings", "get", "system", "user_rotation").strip()
+    automatic = adb("shell", "settings", "get", "system", "accelerometer_rotation").strip()
+    tap(button("全屏"))
+    first_fullscreen = find_node(lambda node: node.get("text") in ("退出全屏", "Got it", "知道了", "我知道了"))
+    if first_fullscreen.get("text") != "退出全屏":
+        tap(first_fullscreen)
+    button("退出全屏")
+    target = "0" if active_rotation() == "1" else "1"
+    try:
+        adb("shell", "settings", "put", "system", "accelerometer_rotation", "0")
+        adb("shell", "settings", "put", "system", "user_rotation", target)
+        time.sleep(2)
+        if active_rotation() != target:
+            raise RuntimeError("The isolated Android display did not rotate")
+        tap(button("退出全屏"))
+        if count() <= before:
+            raise RuntimeError("Android stopped decoding when rotating the full-screen session")
+    finally:
+        for setting, value in (("user_rotation", rotation), ("accelerometer_rotation", automatic)):
+            if value == "null":
+                adb("shell", "settings", "delete", "system", setting)
+            else:
+                adb("shell", "settings", "put", "system", setting, value)
+    print("Android switched input modes and survived rotation in the same full-screen session.", flush=True)
 
 
 def main():
@@ -471,6 +528,7 @@ def main():
     parser.add_argument("--expect-path", choices=("direct", "relay"))
     parser.add_argument("--quality", action="store_true", help="verify live NVENC quality changes and Android decode pacing")
     parser.add_argument("--full-hd60", action="store_true", help="verify a full HD desktop stream at 60 then 30 FPS")
+    parser.add_argument("--session-ui", action="store_true", help="verify input modes and rotation while full-screen")
     parser.add_argument("--displays", action="store_true", help="verify selecting and rendering two displays within one session")
     parser.add_argument("--quality-loss", action="store_true", help="also verify automatic quality under emulator UDP loss")
     recovery = parser.add_mutually_exclusive_group()
@@ -485,6 +543,8 @@ def main():
         parser.error("--control requires --desktop")
     if args.full_hd60 and not args.desktop:
         parser.error("--full-hd60 requires a display at least 1920x1080 in one dimension")
+    if args.session_ui and not args.desktop:
+        parser.error("--session-ui requires a desktop that can grant remote input")
     if args.displays and not args.desktop:
         parser.error("--displays requires a desktop or synthetic display encoder")
     if args.desktop_events and not args.desktop:
@@ -567,11 +627,12 @@ def main():
         adb("shell", "input", "keyevent", "KEYCODE_BACK")
         tap(find_node(lambda n: n.get("text") == "连接" and n.get("enabled") == "true", 12))
 
+    allow_control = args.control or args.session_ui
     if args.desktop_events:
         command = [args.host, "-desktop-ui"]
         settings = dict(address=args.listen or "", signal=args.signal or "", certificate=args.signal_ca or "",
                         deviceDir=args.device_dir or "", pairDevice=args.pair_device,
-                        control=args.control, audio=bool(args.audio_capture),
+                        control=allow_control, audio=bool(args.audio_capture),
                         clipboard=args.clipboard or args.withhold_clipboard, files=args.files or args.withhold_files)
     else:
         command = [args.host, "-encoder", args.encoder]
@@ -661,7 +722,7 @@ def main():
             if args.desktop_events:
                 event = host_event("request")
                 request, code = event["text"], event["code"]
-                if (event.get("control", False) != args.control or event.get("audio", False) != bool(args.audio_capture)
+                if (event.get("control", False) != allow_control or event.get("audio", False) != bool(args.audio_capture)
                         or event.get("clipboard", False) != (args.clipboard or args.withhold_clipboard)
                         or event.get("files", False) != (args.files or args.withhold_files)):
                     raise RuntimeError("desktop request advertised incorrect permission choices")
@@ -685,7 +746,7 @@ def main():
                     raise RuntimeError("Windows did not exit cleanly after refusing the session")
                 print("The desktop interface refused the request and closed the session.", flush=True)
                 return
-            approval = "control" if args.control else "allow"
+            approval = "control" if allow_control else "allow"
             audio_approved = bool(args.audio_capture) and not args.withhold_audio
             if audio_approved:
                 approval += "-audio"
@@ -697,7 +758,7 @@ def main():
             if args.desktop_events:
                 host_event("connecting")
                 session = host_event("sharing")
-                if (session.get("control", False) != args.control or session.get("audio", False) != audio_approved
+                if (session.get("control", False) != allow_control or session.get("audio", False) != audio_approved
                         or session.get("clipboard", False) != args.clipboard or session.get("files", False) != args.files):
                     raise RuntimeError("Windows reported unexpected approved sharing permissions")
             else:
@@ -715,6 +776,8 @@ def main():
                 verify_quality(adb, find_node, tap, udp_host if args.quality_loss else None)
             if args.full_hd60:
                 verify_full_hd60(find_node, tap)
+            if args.session_ui:
+                verify_session_ui(adb, find_node, tap)
             if args.displays:
                 verify_display_switch(find_node, tap)
             clipboard_epoch = None

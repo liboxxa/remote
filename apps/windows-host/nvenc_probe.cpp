@@ -87,26 +87,38 @@ constexpr unsigned highRefreshMode = 2;
 constexpr FrameSize fullHDSize{1920, 1080};
 using Clock = std::chrono::steady_clock;
 
+struct StreamQuality {
+    unsigned rate = defaultQuality;
+    unsigned fps = defaultQuality;
+    bool operator==(const StreamQuality&) const = default;
+};
+
 // The host opens a private stdin pipe. Standalone callers keep the RMA1 format.
 HANDLE qualityPipe() {
     const auto input = GetStdHandle(STD_INPUT_HANDLE);
     return input != INVALID_HANDLE_VALUE && GetFileType(input) == FILE_TYPE_PIPE ? input : nullptr;
 }
 
-void readCommands(HANDLE input, unsigned modes, unsigned& requested, bool& forceIdr, bool& automatic) {
+void readCommands(HANDLE input, unsigned modes, bool independent, StreamQuality& requested, bool& forceIdr, bool& automatic) {
     DWORD available = 0;
     if (!input || !PeekNamedPipe(input, nullptr, 0, nullptr, &available, nullptr) || !available) {
         return;
     }
     std::array<char, 32> buffer{};
     DWORD received = 0;
+    const auto supported = [modes](unsigned index) {
+        return index <= defaultQuality || (index == highRefreshQuality && (modes & highRefreshMode)) ||
+            (index == fullHDQuality && (modes & fullHDMode));
+    };
     if (ReadFile(input, buffer.data(), std::min(available, static_cast<DWORD>(buffer.size())), &received, nullptr)) {
         for (DWORD index = 0; index < received; ++index) {
             const char command = buffer[index];
-            if ((command >= '0' && command <= '2') ||
-                (command == '3' && (modes & highRefreshMode)) ||
-                (command == '4' && (modes & fullHDMode))) {
-                requested = static_cast<unsigned>(command - '0');
+            if (command >= '0' && command <= '4' && supported(command - '0')) {
+                requested = StreamQuality{static_cast<unsigned>(command - '0'), static_cast<unsigned>(command - '0')};
+            } else if (independent && command >= 'A' && command <= 'E' && supported(command - 'A')) {
+                requested.rate = static_cast<unsigned>(command - 'A');
+            } else if (independent && command >= 'F' && command <= 'J' && supported(command - 'F')) {
+                requested.fps = static_cast<unsigned>(command - 'F');
             } else if (command == 'i') {
                 forceIdr = true;
             } else if (command == 's' || command == 'v') {
@@ -135,17 +147,18 @@ void writeWord(std::uint32_t value) {
     std::cout.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
 }
 
-void beginStream(FrameSize size, bool adaptive, unsigned modes, bool idlePacing) {
+void beginStream(FrameSize size, bool adaptive, unsigned modes, bool idlePacing, bool independent) {
     const int output = _fileno(stdout);
     if (_isatty(output) || _setmode(output, _O_BINARY) < 0) {
         throw std::runtime_error("Binary video requires a pipe or redirected output");
     }
-    if (idlePacing) std::cout.write("RMA5", 4);
+    if (independent) std::cout.write("RMA6", 4);
+    else if (idlePacing) std::cout.write("RMA5", 4);
     else if (modes & fullHDMode) std::cout.write("RMA4", 4);
     else std::cout.write(modes & highRefreshMode ? "RMA3" : adaptive ? "RMA2" : "RMA1", 4);
     writeWord(size.width);
     writeWord(size.height);
-    if (idlePacing || (modes & fullHDMode)) writeWord(modes);
+    if (independent || idlePacing || (modes & fullHDMode)) writeWord(modes);
     std::cout.flush();
     if (!std::cout) {
         throw std::runtime_error("Could not write media stream header");
@@ -153,7 +166,7 @@ void beginStream(FrameSize size, bool adaptive, unsigned modes, bool idlePacing)
 }
 
 void writeAccessUnit(const NV_ENC_LOCK_BITSTREAM& packet, std::optional<unsigned> quality,
-                     std::optional<std::uint32_t> idleGapMicros) {
+                     std::optional<std::uint32_t> idleGapMicros, std::optional<unsigned> appliedRate) {
     if (packet.bitstreamSizeInBytes > 1024 * 1024) {
         throw std::runtime_error("Encoded frame exceeds stream limit");
     }
@@ -163,6 +176,9 @@ void writeAccessUnit(const NV_ENC_LOCK_BITSTREAM& packet, std::optional<unsigned
     }
     if (idleGapMicros) {
         writeWord(*idleGapMicros);
+    }
+    if (appliedRate) {
+        writeWord(*appliedRate);
     }
     std::cout.write(static_cast<const char*>(packet.bitstreamBufferPtr), packet.bitstreamSizeInBytes);
     std::cout.flush();
@@ -464,7 +480,8 @@ struct PacketResult {
 };
 
 PacketResult encode(NvSession& session, unsigned frame, FrameSize size, bool streaming,
-                    std::optional<unsigned> quality, bool forceIdr, std::optional<std::uint32_t> idleGapMicros) {
+                    std::optional<unsigned> quality, bool forceIdr, std::optional<std::uint32_t> idleGapMicros,
+                    std::optional<unsigned> appliedRate) {
     NV_ENC_MAP_INPUT_RESOURCE mapped{};
     mapped.version = NV_ENC_MAP_INPUT_RESOURCE_VER;
     mapped.registeredResource = session.resource;
@@ -495,7 +512,7 @@ PacketResult encode(NvSession& session, unsigned frame, FrameSize size, bool str
         throw std::runtime_error("NVENC returned an empty packet or unexpected timestamp");
     }
     if (streaming) {
-        writeAccessUnit(bitstream, quality, idleGapMicros);
+        writeAccessUnit(bitstream, quality, idleGapMicros, appliedRate);
     }
     return {bitstream.bitstreamSizeInBytes, bitstream.pictureType == NV_ENC_PIC_TYPE_IDR};
 }
@@ -527,6 +544,7 @@ void runProbe(Mode mode, std::string_view displayName) {
     const bool highRefreshRequested = requestedMode(L"ROMATE_VIDEO_HFR");
     const bool fullHDRequested = requestedMode(L"ROMATE_VIDEO_FHD");
     const bool idlePacing = (desktop || idlePattern) && requestedMode(L"ROMATE_VIDEO_IDLE");
+    const bool independent = requestedMode(L"ROMATE_VIDEO_SETTINGS");
     NvSession session;
     openSession(session, library.get(), device.Get());
     FrameSize desktopSize = highRefreshRequested || fullHDRequested ? fullHDSize : FrameSize{320, 180};
@@ -590,7 +608,7 @@ void runProbe(Mode mode, std::string_view displayName) {
     const auto start = Clock::now();
     const auto deadline = start + std::chrono::seconds(5);
     if (streaming) {
-        beginStream(size, commands != nullptr, modes, idlePacing);
+        beginStream(size, commands != nullptr, modes, idlePacing, independent);
     }
     const auto timer = std::unique_ptr<std::remove_pointer_t<HANDLE>, decltype(&CloseHandle)>(
         modes ? CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
@@ -603,23 +621,23 @@ void runProbe(Mode mode, std::string_view displayName) {
     auto lastChange = start;
     auto lastEncoded = start;
     std::chrono::nanoseconds lastInterval{};
-    auto requested = defaultQuality;
+    StreamQuality requested;
     auto attempted = requested;
     auto applied = requested;
     bool forceIdr = streaming;
     while (streaming || (frames < frameCount && (!desktop || Clock::now() < deadline))) {
         if (streaming) {
             waitUntil(nextFrame, timer.get());
-            readCommands(commands, modes, requested, forceIdr, automatic);
+            readCommands(commands, modes, independent, requested, forceIdr, automatic);
             if (requested != attempted) {
                 attempted = requested;
-                if (requested != applied && reconfigure(session, qualities[requested])) {
+                if (requested != applied && reconfigure(session, {qualities[requested.rate].bitrate, qualities[requested.fps].fps})) {
                     applied = requested;
                     forceIdr = true;
                 }
             }
         }
-        const auto frameInterval = std::chrono::nanoseconds(1'000'000'000 / qualities[applied].fps);
+        const auto frameInterval = std::chrono::nanoseconds(1'000'000'000 / qualities[applied.fps].fps);
         if (streaming) {
             nextFrame = std::max(nextFrame + frameInterval, Clock::now());
         }
@@ -657,7 +675,7 @@ void runProbe(Mode mode, std::string_view displayName) {
             continue;
         }
         std::optional<std::uint32_t> idleGapMicros;
-        if (idlePacing) {
+        if (idlePacing || independent) {
             const auto extra = skipped ? std::chrono::duration_cast<std::chrono::microseconds>(
                 now - lastEncoded - lastInterval).count() : 0;
             idleGapMicros = static_cast<std::uint32_t>(std::clamp<std::int64_t>(extra, 0, 10'000'000));
@@ -667,7 +685,8 @@ void runProbe(Mode mode, std::string_view displayName) {
         lastInterval = frameInterval;
         context->Flush();
         const auto packet = encode(session, frames, size, streaming,
-                                   commands ? std::optional{applied} : std::nullopt, forceIdr, idleGapMicros);
+                                   commands ? std::optional{applied.fps} : std::nullopt, forceIdr, idleGapMicros,
+                                   independent ? std::optional{applied.rate} : std::nullopt);
         if (packet.idr) {
             nextIdr = Clock::now() + std::chrono::seconds(2);
         }

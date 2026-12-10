@@ -3,6 +3,7 @@ const tools = document.querySelector('#control-tools');
 const keyboardButton = document.querySelector('#keyboard');
 const rightButton = document.querySelector('#right-click');
 const textEntry = document.querySelector('#remote-text');
+const touchpadCursor = document.querySelector('#touchpad-cursor');
 const characters = new TextEncoder();
 
 const virtualKeys = new Map(Object.entries({
@@ -33,6 +34,8 @@ function openDesktopInput(peer, granted, paused, failed) {
     let drag;
     let right = false;
     let composing = false;
+    let mouseMode = false;
+    let cursor = [32768, 32768];
 
     function send(packet) {
         if (!active || reliable.readyState !== 'open') {
@@ -57,14 +60,21 @@ function openDesktopInput(peer, granted, paused, failed) {
         pending = undefined;
     }
 
-    function coordinates(event, clamp) {
+    function pictureBounds() {
         const bounds = desktop.getBoundingClientRect();
         const scale = Math.min(bounds.width / desktop.videoWidth, bounds.height / desktop.videoHeight);
         const width = desktop.videoWidth * scale;
         const height = desktop.videoHeight * scale;
         if (!width || !height) return null;
-        const x = (event.clientX - bounds.left - (bounds.width - width) / 2) / width;
-        const y = (event.clientY - bounds.top - (bounds.height - height) / 2) / height;
+        return { left: bounds.left + (bounds.width - width) / 2,
+            top: bounds.top + (bounds.height - height) / 2, width, height };
+    }
+
+    function coordinates(event, clamp) {
+        const picture = pictureBounds();
+        if (!picture) return null;
+        const x = (event.clientX - picture.left) / picture.width;
+        const y = (event.clientY - picture.top) / picture.height;
         if (!clamp && (x < 0 || x > 1 || y < 0 || y > 1)) return null;
         return [x, y].map(value => Math.round(Math.max(0, Math.min(1, value)) * 65535));
     }
@@ -85,6 +95,7 @@ function openDesktopInput(peer, granted, paused, failed) {
         clearMotion();
         drag = undefined;
         pressed.clear();
+        touchpadCursor.hidden = true;
     }
 
     function release() {
@@ -161,9 +172,18 @@ function openDesktopInput(peer, granted, paused, failed) {
     });
     on(desktop, 'pointerdown', event => {
         if (!active || drag || ![0, 1, 2].includes(event.button)) return;
+        if (mouseMode && event.pointerType === 'touch') {
+            event.preventDefault();
+            desktop.focus({ preventScroll: true });
+            desktop.setPointerCapture(event.pointerId);
+            drag = { id: event.pointerId, touchpad: true, moved: false, x: event.clientX, y: event.clientY,
+                startX: event.clientX, startY: event.clientY };
+            return;
+        }
         const position = coordinates(event, false);
         if (!position) return;
         event.preventDefault();
+        cursor = position;
         desktop.focus({ preventScroll: true });
         const button = right ? 2 : event.button;
         right = false;
@@ -172,11 +192,7 @@ function openDesktopInput(peer, granted, paused, failed) {
         drag = { id: event.pointerId, button, position };
         pointerAction(2, position, button, true);
     });
-    on(desktop, 'pointermove', event => {
-        if (!active || (drag && drag.id !== event.pointerId)) return;
-        const position = coordinates(event, !!drag);
-        if (!position) return;
-        if (drag) drag.position = position;
+    function sendMotion(position) {
         pending = position;
         if (frame) return;
         frame = requestAnimationFrame(() => {
@@ -194,11 +210,46 @@ function openDesktopInput(peer, granted, paused, failed) {
             }
             pending = undefined;
         });
+    }
+
+    on(desktop, 'pointermove', event => {
+        if (!active || (drag && drag.id !== event.pointerId)) return;
+        if (drag?.touchpad) {
+            const picture = pictureBounds();
+            if (!picture) return;
+            if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 5) return;
+            drag.moved = true;
+            const move = [(event.clientX - drag.x) / picture.width, (event.clientY - drag.y) / picture.height];
+            cursor = cursor.map((value, index) => Math.round(Math.max(0, Math.min(65535, value + move[index] * 65535))));
+            drag.x = event.clientX;
+            drag.y = event.clientY;
+            touchpadCursor.style.left = (picture.left + picture.width * cursor[0] / 65535) + 'px';
+            touchpadCursor.style.top = (picture.top + picture.height * cursor[1] / 65535) + 'px';
+            touchpadCursor.hidden = false;
+            sendMotion(cursor);
+            return;
+        }
+        const position = coordinates(event, !!drag);
+        if (!position) return;
+        touchpadCursor.hidden = true;
+        cursor = position;
+        if (drag) drag.position = position;
+        sendMotion(position);
     });
     on(desktop, 'pointerup', event => {
         if (!drag || drag.id !== event.pointerId) return;
         const previous = drag;
         drag = undefined;
+        if (previous.touchpad) {
+            if (!previous.moved) {
+                const button = right ? 2 : 0;
+                right = false;
+                rightButton.setAttribute('aria-pressed', 'false');
+                pointerAction(2, cursor, button, true);
+                pointerAction(2, cursor, button, false);
+            }
+            return;
+        }
         pointerAction(2, coordinates(event, true) ?? previous.position, previous.button, false);
     });
     on(desktop, 'pointercancel', event => {
@@ -280,6 +331,13 @@ function openDesktopInput(peer, granted, paused, failed) {
 
     return {
         close,
+        useMouse(enabled) {
+            if (mouseMode === enabled) return;
+            release();
+            right = false;
+            rightButton.setAttribute('aria-pressed', 'false');
+            mouseMode = enabled;
+        },
         display(ready) {
             displayReady = ready;
             if (ready) activate();

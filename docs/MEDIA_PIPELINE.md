@@ -13,6 +13,8 @@ Windows 使用 DXGI 获得选中显示器的纹理。D3D11 在 GPU 上按原始�
 
 Android 的画质菜单提供自动、流畅、均衡和清晰。三个手动档的编码目标分别为 1.0 Mbps / 15 FPS、2.2 Mbps / 24 FPS 和 4.0 Mbps / 30 FPS。切换时 NVENC 在同一编码会话重设目标，并生成 IDR。主机根据实际生效档更新 RTP 时间戳节拍并回报给 Android。 [NVENC 编程指南](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.0/nvenc-video-encoder-api-prog-guide/) · [画质协议](PROTOCOL.md#会话内画质)
 
+新版两端提供独立的「画质」与「帧率」。画质控制码率，帧率控制编码节拍。手动选择一项时，另一项仍可自动调整。手动帧率支持 15、24、30 FPS，符合条件时可选择 60 或 120 FPS。Android 连接状态显示实际解码速度，设置对话框显示当前生效档位。 [独立设置协议](PROTOCOL.md#会话内画质)
+
 自动画质在 DXGI 连续 200 毫秒没有新的桌面图像时，复用最近一次纹理，以约 4 FPS 编码和发送。采集和读取编码命令仍按当前档位检查，桌面变化、新档位或关键帧请求可以提前触发编码。主机将跳过的时间计入视频 RTP 时钟，避免静止期间与 Opus 时钟的累计偏移。手动档维持选定帧率。 [DXGI 帧信息](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_2/ns-dxgi1_2-dxgi_outdupl_frame_info) · [RTP 时间戳](https://www.rfc-editor.org/rfc/rfc3550.html#section-5.1)
 
 设备支持 60 FPS 时，画质菜单提供 60 FPS 档，目标码率 8 Mbps。自动模式可按网络和解码反馈升到 60 FPS，或降回 30、24、15 FPS。Windows 当前显示刷新率接近或超过 120 Hz，且 NVENC 和 Android 硬件解码、屏幕模式符合条件时，画质菜单加入 120 FPS 档，目标码率为 14 Mbps。Android 在编码器确认换档后向系统请求可用的高刷新率。切换显示器后，如新屏幕无法提供当前档位，自动恢复可用画质。 [Android 编解码能力](https://developer.android.com/reference/android/media/MediaCodecInfo.VideoCapabilities) · [Android 屏幕帧率](https://developer.android.com/media/optimize/performance/frame-rate)

@@ -59,7 +59,7 @@ func TestRMA3RequiresOptIn(t *testing.T) {
 	stream.Write([]byte{0, 0, 1, 0x65})
 	payload := stream.Bytes()
 	var frames int
-	handler := func(frame media.Sample, tier int, modes videoModes) error {
+	handler := func(frame media.Sample, tier, _ int, modes videoModes) error {
 		frames++
 		if modes != videoHighRefresh || tier != quality120 || frame.Duration != time.Second/120 {
 			t.Fatalf("unexpected high-refresh frame: %+v tier=%d modes=%v", frame, tier, modes)

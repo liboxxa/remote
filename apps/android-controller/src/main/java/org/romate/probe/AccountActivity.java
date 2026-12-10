@@ -363,16 +363,19 @@ public final class AccountActivity extends Activity {
         work(() -> {
             var device = current.onlineDevice(id);
             var proof = device.getString("proof");
-            return new ConnectionChoice(DirectoryInvite.offersPassword(
-                    device.getString("id"), device.getString("lease"), proof, preferences, current.direct()),
-                    DeviceProof.sender(proof));
+            String host = DeviceProof.sender(proof);
+            boolean password = DirectoryInvite.offersPassword(
+                    device.getString("id"), device.getString("lease"), proof, preferences, current.direct());
+            byte[] grant = password ? vault.rememberedAccess(host) : null;
+            return new ConnectionChoice(password, host, grant);
         }, choice -> {
-            if (choice.password()) showPasswordPrompt(current, id, name, choice.host());
+            if (choice.grant() != null) connectDevice(current, id, choice.grant(), choice.host(), name);
+            else if (choice.password()) showPasswordPrompt(current, id, name, choice.host(), false);
             else showApprovalPrompt(current, id, name, choice.host());
         }, !current.direct());
     }
 
-    private record ConnectionChoice(boolean password, String host) { }
+    private record ConnectionChoice(boolean password, String host, byte[] grant) { }
 
     private void showApprovalPrompt(AccountClient client, String id, String name, String host) {
         var prompt = new AlertDialog.Builder(this).setTitle(name)
@@ -386,7 +389,7 @@ public final class AccountActivity extends Activity {
         prompt.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(SessionAppearance.ACCENT);
     }
 
-    private void showPasswordPrompt(AccountClient client, String id, String name, String host) {
+    private void showPasswordPrompt(AccountClient client, String id, String name, String host, boolean expired) {
         var panel = new LinearLayout(this);
         panel.setPadding(appearance.dp(20), appearance.dp(6), appearance.dp(20), 0);
         var input = new EditText(this);
@@ -399,8 +402,10 @@ public final class AccountActivity extends Activity {
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(128)});
         appearance.field(input);
         panel.addView(input, new LinearLayout.LayoutParams(-1, appearance.dp(52)));
-        var prompt = new AlertDialog.Builder(this).setTitle(name).setView(panel)
-                .setNegativeButton("取消", null).setNeutralButton("申请连接", null).setPositiveButton("连接", null).create();
+        var builder = new AlertDialog.Builder(this).setTitle(name).setView(panel)
+                .setNegativeButton("取消", null).setNeutralButton("申请连接", null).setPositiveButton("连接", null);
+        if (expired) builder.setMessage("已保存的授权失效，请重新输入固定密码。");
+        var prompt = builder.create();
         passwordPrompt = prompt;
         prompt.setOnDismissListener(ignored -> {
             input.getText().clear();
@@ -460,18 +465,31 @@ public final class AccountActivity extends Activity {
     }
 
     private void connectDevice(AccountClient current, String id, byte[] password, String expectedHost) {
+        connectDevice(current, id, password, expectedHost, null);
+    }
+
+    private void connectDevice(AccountClient current, String id, byte[] password, String expectedHost, String savedDeviceName) {
         status.setText("正在请求 Windows…");
         var preferences = getSharedPreferences("bound-windows-v1", MODE_PRIVATE);
         work(() -> {
             try {
                 return current.connectDevice(id, preferences, password, expectedHost);
+            } catch (AccountClient.PasswordRejected rejected) {
+                if (savedDeviceName == null) throw rejected;
+                vault.forgetRememberedAccess(expectedHost);
+                return null;
             } finally {
                 if (password != null) Arrays.fill(password, (byte) 0);
             }
-        }, invitation ->
+        }, invitation -> {
+            if (invitation == null) {
+                showPasswordPrompt(current, id, savedDeviceName, expectedHost, true);
+            } else {
                 startActivity(new Intent(this, DirectorySessionActivity.class)
                         .putExtra(DirectorySessionActivity.INVITATION, invitation)
-                        .putExtra(DirectorySessionActivity.DEVICE_CODE, current.direct() ? id : "")), !current.direct());
+                        .putExtra(DirectorySessionActivity.DEVICE_CODE, current.direct() ? id : ""));
+            }
+        }, !current.direct());
     }
 
     private void confirmRemoval(String id, String name) {
@@ -480,6 +498,11 @@ public final class AccountActivity extends Activity {
                         : "移除后，此设备的注册凭证将失效。")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("移除设备", (dialog, which) -> work(() -> {
+                    if (account.direct()) {
+                        String host = getSharedPreferences(DirectorySessionActivity.RECENT_DEVICES, MODE_PRIVATE)
+                                .getString(id, "");
+                        if (!host.isEmpty()) vault.forgetRememberedAccess(host);
+                    }
                     account.remove(id);
                     return account.devices();
                 }, this::render, true)).show();

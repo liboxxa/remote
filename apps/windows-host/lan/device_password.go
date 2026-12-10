@@ -2,8 +2,11 @@ package main
 
 import (
 	"bytes"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"errors"
 	"io"
 	"os"
@@ -78,6 +81,24 @@ func (d *devicePassword) matches(password []byte) bool {
 	hash := d.derive(password)
 	defer clear(hash)
 	return subtle.ConstantTimeCompare(hash, d.hash[:]) == 1
+}
+
+func (d *devicePassword) rememberedAccess(guest string) string {
+	grant := hmac.New(sha256.New, d.hash[:])
+	_, _ = io.WriteString(grant, "romate-fixed-password-access/1\n"+guest)
+	_, _ = grant.Write(d.salt[:])
+	return "rg1-" + base64.RawURLEncoding.EncodeToString(grant.Sum(nil))
+}
+
+func (d *devicePassword) authenticate(password []byte, guest string, known bool) (bool, string) {
+	grant := d.rememberedAccess(guest)
+	if known && subtle.ConstantTimeCompare(password, []byte(grant)) == 1 {
+		return true, ""
+	}
+	if d.matches(password) {
+		return true, grant
+	}
+	return false, ""
 }
 
 func (d *devicePassword) save(path string) error {

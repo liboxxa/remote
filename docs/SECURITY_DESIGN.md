@@ -32,6 +32,8 @@ Windows 通过可信渠道把高熵邀请交给预期的访客，Android 同时�
 
 Windows 图形版上线时生成只保存在主机进程中的十二位数字临时密码，十分钟到期，成功验证一次后即轮换。固定密码由用户在本机设置，可关闭。密码随请求签名和同一租约在端到端加密信封内交给 Windows。信令为自动登记设备按目标和来源限制访问，按设备 ID 发出的短时令牌只赋予提交连接请求的权限。Android 验证 HTTPS 证书和主机签名，连接成功后保存公钥身份供重连核对。正确的密码允许自动登记设备完成首次连接，主机仍限制猜测速度。无密码请求由 Windows 本机核验和批准。错误密码会被拒绝。连接时显示权限及状态，可从本机断开。固定密码验证器以独立随机盐和 Argon2id 派生，保存时再由本机 Windows 当前用户的 DPAPI 保护。Windows 的设备注册凭证和连接配置同样用 DPAPI 保存。 [OWASP 密码存储](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html) · [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata)
 
+固定密码验证成功后，Windows 在原加密会话中发回由当前密码验证器和 Android 签名身份派生的设备授权。Android 以 Keystore 密钥加密保存该授权，重连请求仍需由原设备签名。Windows 换密码时重新生成验证器与盐，使旧授权失效。Windows 解除绑定后拒绝该设备原有的授权。临时密码和逐次批准均不签发长期授权。
+
 短时恢复仅作用于原来已批准的连接。发现网络中断后，Windows 释放远程按下的键和按钮，暂停注入。恢复时，同一有序输入通道上的新同步确认会先排空早于它的旧消息。鼠标移动使用新的轮次，旧移动包在恢复后继续丢弃。用户手动断开或恢复窗口用尽时结束当前会话。 [恢复协议](PROTOCOL.md#原会话恢复)
 
 跨网 ICE Restart 的加密种子由 Windows 独立生成，经已经批准的 DTLS 通道发给 Android。提议与应答按轮次及方向分别认证。两端校验原 DTLS 身份和媒体描述，换路沿用该次审批的权限。信令服务只处理密文，主机会在退出时结束短期租约。 [信令 API](API.md)
