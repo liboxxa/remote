@@ -56,14 +56,12 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     let focusRequest;
     let focusSerial = 0;
     let cursor;
-    let cursorPosition;
     let hostPosition;
-    let cursorHotspot = [0, 0];
+    let cursorHotspot;
     let cursorSequence;
     let cursorVersioned = false;
     let cursorAwaiting = false;
     let cursorMotion = 0;
-    let hiddenByHost = false;
     let zoom = { scale: 1, x: 0, y: 0 };
 
     function send(packet) {
@@ -99,37 +97,33 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     }
 
     function paintRemoteCursor() {
-        const position = physicalMouse ? hostPosition : cursorPosition;
-        const picture = !hiddenByHost && position && displayReady && transportReady ? pictureBounds() : null;
+        const picture = hostPosition && cursorHotspot && displayReady && transportReady ? pictureBounds() : null;
         if (!picture) {
             remoteCursor.hidden = true;
             return;
         }
-        const x = picture.left + picture.width * position[0] / 65535;
-        const y = picture.top + picture.height * position[1] / 65535;
+        const x = picture.left + picture.width * hostPosition[0] / 65535;
+        const y = picture.top + picture.height * hostPosition[1] / 65535;
         remoteCursor.hidden = x < 0 || y < 0 || x > window.innerWidth || y > window.innerHeight;
         remoteCursor.style.left = x - cursorHotspot[0] + 'px';
         remoteCursor.style.top = y - cursorHotspot[1] + 'px';
     }
 
     function clearCursorShape() {
-        cursorHotspot = [0, 0];
+        cursorHotspot = undefined;
         cursorColor.hidden = cursorInvert.hidden = true;
-        remoteCursor.removeAttribute('data-native');
-        remoteCursor.style.width = remoteCursor.style.height = '';
+        remoteCursor.hidden = true;
     }
 
     function moveCursor(position) {
-        cursor = cursorPosition = position;
+        cursor = position;
         cursorAwaiting = true;
-        paintRemoteCursor();
     }
 
     function setPhysicalMouse(enabled) {
         if (physicalMouse === enabled) return;
         if (enabled && drag?.touches) release();
         physicalMouse = enabled;
-        paintRemoteCursor();
     }
 
     function zoomAnchor(center) {
@@ -245,7 +239,6 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     function close() {
         release();
         cursor = undefined;
-        cursorPosition = undefined;
         hostPosition = undefined;
         clearCursorShape();
         setZoom(1);
@@ -329,7 +322,6 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         const bytes = new Uint8Array(event.data);
         if (bytes.length === 1 && bytes[0] === 0) {
             clearCursorShape();
-            paintRemoteCursor();
             return;
         }
         const [width, height, hotX, hotY] = bytes;
@@ -354,13 +346,13 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         if (hasInvert) invert.putImageData(mask, 0, 0);
         cursorColor.hidden = false;
         cursorInvert.hidden = !hasInvert;
-        remoteCursor.setAttribute('data-native', '');
         const scale = Math.min(1, 32 / Math.max(width, height));
         remoteCursor.style.width = width * scale + 'px';
         remoteCursor.style.height = height * scale + 'px';
         cursorHotspot = [hotX * scale, hotY * scale];
         paintRemoteCursor();
     });
+    on(hostShape, 'close', clearCursorShape);
     on(hostCursor, 'message', event => {
         if (!displayReady || !transportReady || !(event.data instanceof ArrayBuffer) || ![7, 15].includes(event.data.byteLength)) return;
         const packet = new DataView(event.data);
@@ -370,29 +362,24 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         if (cursorSequence !== undefined && (!delta || delta > 32767)) return;
         cursorSequence = sequence;
         cursorVersioned = packet.byteLength === 15;
-        const position = packet.getUint8(2) === 1 ? [packet.getUint16(3, true), packet.getUint16(5, true)] : undefined;
+        hostPosition = packet.getUint8(2) === 1 ? [packet.getUint16(3, true), packet.getUint16(5, true)] : undefined;
+        paintRemoteCursor();
+
+        // Only the input anchor waits for an acknowledgment. The cursor drawn above is Windows' latest sample.
         if (active) {
-            if (drag?.touches || (packet.byteLength === 15 &&
-                (packet.getUint32(7, true) !== epoch || packet.getUint32(11, true) < cursorMotion))) return;
-            if (cursorAwaiting && position) {
-                // A Windows pixel rounds differently from the normalized touch coordinate.
-                if (position.every((value, i) => Math.abs(value - cursor[i]) <= 128)) {
-                    cursorAwaiting = false;
-                    hostPosition = position;
-                    paintRemoteCursor();
-                }
-                return;
+            if (pending || (drag?.touches && (drag.moved || drag.paired))) return;
+            if (cursorVersioned) {
+                if (packet.getUint32(7, true) !== epoch || packet.getUint32(11, true) < cursorMotion) return;
+            } else if (cursorAwaiting && hostPosition) {
+                // Legacy samples offer coordinates alone as evidence that Windows applied the input.
+                if (hostPosition.some((value, i) => Math.abs(value - cursor[i]) > 128)) return;
             }
         }
-        hostPosition = position;
-        hiddenByHost = !position;
-        if (!position) cursorAwaiting = false;
-        cursorPosition = position;
-        if (position) cursor = position;
-        paintRemoteCursor();
+        cursorAwaiting = false;
+        if (hostPosition) cursor = hostPosition;
     });
     on(hostCursor, 'close', () => {
-        hostPosition = cursorPosition = undefined;
+        hostPosition = undefined;
         paintRemoteCursor();
     });
     on(desktop, 'resize', paintRemoteCursor);
@@ -770,8 +757,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
             displayReady = ready;
             if (ready) activate();
             else {
-                hostPosition = cursorPosition = undefined;
-                hiddenByHost = false;
+                hostPosition = undefined;
                 cursor = undefined;
                 cursorAwaiting = false;
                 serverReady = false;
@@ -784,8 +770,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
             transportReady = ready;
             if (ready) activate();
             else {
-                hostPosition = cursorPosition = undefined;
-                hiddenByHost = false;
+                hostPosition = undefined;
                 cursorAwaiting = false;
                 serverReady = false;
                 suspend();

@@ -392,14 +392,15 @@ void applyRate(NV_ENC_CONFIG& config, Quality quality) {
     auto& rate = config.rcParams;
     rate.averageBitRate = quality.bitrate;
     rate.maxBitRate = quality.bitrate;
-    rate.vbvBufferSize = quality.bitrate * 3 / quality.fps;
+    // Keep the burst budget below the host's one-MiB access-unit limit even at 15 FPS.
+    rate.vbvBufferSize = std::min(quality.bitrate * 3 / quality.fps, 7'500'000u);
     rate.vbvInitialDelay = rate.vbvBufferSize;
 }
 
 Quality streamQuality(unsigned modes, unsigned rate, unsigned fps) {
-    constexpr std::array ultraHDBitrate{4'000'000u, 9'000'000u, 28'000'000u, 0u, 42'000'000u};
-    constexpr std::array quadHDBitrate{3'000'000u, 6'000'000u, 18'000'000u, 0u, 26'000'000u};
-    constexpr std::array fullHDBitrate{1'000'000u, 2'200'000u, 8'000'000u, 20'000'000u, 12'000'000u};
+    constexpr std::array ultraHDBitrate{4'000'000u, 9'000'000u, 28'000'000u, 0u, 50'000'000u};
+    constexpr std::array quadHDBitrate{3'000'000u, 6'000'000u, 18'000'000u, 0u, 32'000'000u};
+    constexpr std::array fullHDBitrate{1'000'000u, 2'200'000u, 8'000'000u, 26'000'000u, 16'000'000u};
     if (modes & ultraHDMode) return {ultraHDBitrate[rate], qualities[fps].fps};
     if (modes & quadHDMode) return {quadHDBitrate[rate], qualities[fps].fps};
     if (modes) return {fullHDBitrate[rate], qualities[fps].fps};

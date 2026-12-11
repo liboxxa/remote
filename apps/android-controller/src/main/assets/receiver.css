@@ -19,22 +19,7 @@ video {
 }
 #remote-cursor {
     position: absolute;
-    width: 12px;
-    height: 17px;
     pointer-events: none;
-}
-#remote-cursor::before {
-    content: '';
-    display: block;
-    height: 100%;
-    background: #fff;
-    clip-path: polygon(0 0, 93% 63%, 55% 65%, 75% 91%, 56% 100%, 37% 71%, 0 95%);
-}
-#remote-cursor:not([data-native]) {
-    filter: drop-shadow(0 0 0.7px #101827) drop-shadow(0 1px 0.7px #101827);
-}
-#remote-cursor[data-native]::before {
-    display: none;
 }
 #remote-cursor canvas {
     position: absolute;
