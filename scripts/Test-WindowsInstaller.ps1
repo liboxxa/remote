@@ -19,7 +19,8 @@ $uninstall = @(
     'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
     'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
 )
-$files = @('Romate.exe', 'romate-lan-host.exe', 'romate-nvenc-probe.exe', 'romate-audio-capture.exe', 'libopus-COPYING.txt')
+$files = @('Romate.exe', 'romate-lan-host.exe', 'romate-nvenc-probe.exe', 'romate-audio-capture.exe', 'libopus-COPYING.txt',
+    'Microsoft.Web.WebView2.Core.dll', 'Microsoft.Web.WebView2.Wpf.dll', 'WebView2Loader.dll', 'WebView2-LICENSE.txt')
 foreach ($file in $files) {
     Copy-Item -LiteralPath (Join-Path $BinaryDirectory $file) -Destination $payload
 }

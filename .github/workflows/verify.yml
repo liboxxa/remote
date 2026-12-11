@@ -21,7 +21,7 @@ jobs:
       - name: Encode and decode test fixture
         run: |
           ./scripts/Test-WindowsProbe.ps1
-          python scripts/Test-NvencStream.py --software
+          python scripts/Test-NvencStream.py --software --shared-cpu
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Check WebRTC probe syntax
         run: |
@@ -72,6 +72,10 @@ jobs:
           name: romate-windows-lan
           path: |
             out/windows/Release/Romate.exe
+            out/windows/Release/Microsoft.Web.WebView2.Core.dll
+            out/windows/Release/Microsoft.Web.WebView2.Wpf.dll
+            out/windows/Release/WebView2Loader.dll
+            out/windows/Release/WebView2-LICENSE.txt
             out/windows/Release/romate-lan-host.exe
             out/windows/Release/romate-nvenc-probe.exe
             out/windows/Release/romate-audio-capture.exe

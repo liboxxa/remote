@@ -6,6 +6,7 @@
 
 | 优先级 | 任务 | 状态 | 验收或依赖 |
 | --- | --- | --- | --- |
+| P1 | Windows CI 安装依赖与共享 CPU 编码回归 | VERIFIED | 本机完成隔离 MSI 测试和两种软件编码检查，复测命令见[测试计划](TEST_PLAN.md#windows-ci-回归) |
 | P0 | 极低带宽直连起播 | VERIFIED | 每秒仅放行 65 个主机 UDP 包时取得首帧，解码从第 12 帧增加到第 126 帧 |
 | P0 | 4K120、弱网起播与首帧停滞恢复 | IMPLEMENTED | Windows 双端与软件编码对照、Android 注入丢包和限速已验证。Intel/AMD 实体硬件和跨运营商链路待测 |
 | P0 | 非 NVIDIA 主机的 Full HD 60 FPS、无鼠标主机光标 | IMPLEMENTED | 软件编码、模拟缺失鼠标设备和 Windows 控制窗口验证，Intel/AMD 实体无鼠标主机仍待实测 |

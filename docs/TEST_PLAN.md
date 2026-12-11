@@ -1,5 +1,10 @@
 # 测试计划
 
+## Windows CI 回归
+
+- 共享跑机运行 `python scripts/Test-NvencStream.py --software --shared-cpu`。核对 1080p 码流尺寸、60 FPS 档和连续 180 帧，再在同一会话切到 960×540，测量 180 帧的实际帧率（55.2–62.4 FPS），最后切回 30 FPS。固定性能机器运行 `--software`，在 1080p 下执行同样的帧率门槛。
+- `Test-WindowsInstaller.ps1` 用发布文件生成隔离的 MSI，验证安装、升级、修复和卸载。更新 WebView2 等随包依赖时，同步检查 MSI 测试输入和 `romate-windows-lan` 工作流产物清单。
+
 | 类别 | 执行场景 |
 | --- | --- |
 | 构建与静态检查 | Windows Release、Android APK、Go 服务及容器构建，格式、漏洞扫描及产物签名校验 |
