@@ -114,6 +114,9 @@ func TestLargeFormat60FrameRequiresMatchingCapabilities(t *testing.T) {
 		allowed        bool
 	}{
 		{videoQuadHD, videoQuadHD, 2560, 1440, true},
+		{videoQuadHD, videoQuadHD, 2560, 1600, false},
+		{videoQuadHD, videoQuadHD | videoQHD1600, 2560, 1600, true},
+		{videoQuadHD, videoQuadHD | videoQHD1600, 2560, 1602, false},
 		{uhd60, uhd60, 3840, 2160, true},
 		{uhd60, videoUltraHD | videoFullHD, 3840, 2160, false},
 		{videoUltraHD, uhd60, 3840, 2160, false},

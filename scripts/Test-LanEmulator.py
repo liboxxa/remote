@@ -709,6 +709,10 @@ def verify_60_fps(find_node, tap, resolution):
         node = find_node(lambda item: VIDEO_STATS.search(item.get("text", "")))
         width, height, frames = map(int, VIDEO_STATS.search(node["text"]).groups())
         limit_width, limit_height = resolution
+        if resolution == (2560, 1440) and 1440 < height <= 1600:
+            limit_height = 1600
+        if resolution == (2560, 1600) and (width, height) != resolution:
+            raise RuntimeError(f"Expected native 2560x1600, received {width}x{height}")
         if width > limit_width or height > limit_height or (width != limit_width and height != limit_height):
             raise RuntimeError(f"Expected the {limit_width}x{limit_height} capture tier, received {width}x{height}")
         return frames, time.monotonic(), (width, height)
@@ -862,6 +866,7 @@ def main():
     high_resolution = parser.add_mutually_exclusive_group()
     high_resolution.add_argument("--full-hd60", action="store_true", help="verify a full HD desktop stream at 60 then 30 FPS")
     high_resolution.add_argument("--qhd60", action="store_true", help="verify a 1440p desktop stream at 60 then 30 FPS")
+    high_resolution.add_argument("--qhd1600", action="store_true", help="verify native 2560x1600 desktop capture and 60 FPS")
     high_resolution.add_argument("--uhd60", action="store_true", help="verify a 3840x2160 stream at 60 then 30 FPS")
     parser.add_argument("--uhd", action="store_true", help="verify a 3840x2160 test pattern at the receiver")
     parser.add_argument("--resolution", action="store_true", help="verify the receiver renders all live resolution tiers")
@@ -890,7 +895,7 @@ def main():
         parser.error("--clipboard-sync requires --clipboard")
     if args.full_hd60 and not args.desktop:
         parser.error("--full-hd60 requires a display at least 1920x1080 in one dimension")
-    if args.qhd60 and not args.desktop:
+    if (args.qhd60 or args.qhd1600) and not args.desktop:
         parser.error("--qhd60 requires a desktop with a 1440p-capable display")
     if args.session_ui and not args.desktop:
         parser.error("--session-ui requires a desktop that can grant remote input")
@@ -1148,7 +1153,7 @@ def main():
                 print(f"Android confirmed the {args.expect_path} WebRTC path.", flush=True)
             if args.mouse_hover:
                 verify_mouse_hover([args.adb, "-s", args.serial], allow_control)
-            drawer_required = (args.resolution or args.quality or args.full_hd60 or args.qhd60 or args.uhd60
+            drawer_required = (args.resolution or args.quality or args.full_hd60 or args.qhd60 or args.qhd1600 or args.uhd60
                                or args.displays or args.clipboard
                                or args.files or args.audio_capture)
             if drawer_required:
@@ -1157,8 +1162,8 @@ def main():
                 verify_quality(adb, find_node, tap, udp_host if args.quality_loss else None)
             if args.full_hd60:
                 verify_60_fps(find_node, tap, (1920, 1080))
-            if args.qhd60:
-                verify_60_fps(find_node, tap, (2560, 1440))
+            if args.qhd60 or args.qhd1600:
+                verify_60_fps(find_node, tap, (2560, 1600 if args.qhd1600 else 1440))
             if args.uhd60:
                 verify_60_fps(find_node, tap, (3840, 2160))
             if args.resolution:

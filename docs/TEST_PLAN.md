@@ -135,6 +135,8 @@ Windows WPF 自检用临时配置验证显示名称、目录刷新、重启还�
 
 ### 1440p60 与 4K60
 
+0.1.37 在 2560×1600 主屏运行 `Test-NativeDesktopQuality.py <0.1.36编码器> <新版编码器> --ffmpeg <FFmpeg>`，需要 Python 的 Tk 及 Pillow。用 `Test-NvencStream.py --qhd60` 测试原有 1440p 和 1600p 的 SPS、换档和编码节拍。隔离 Android 模拟器运行 `Test-LanEmulator.py --listen <Windows局域网地址:端口> --desktop --qhd1600`，要求实际原生尺寸及 60、30 FPS 解码切换。
+
 运行 `python scripts/Test-NvencStream.py --qhd60 --uhd60 --independent`，解析真实 SPS 尺寸及 Level，验证独立 30/60 FPS 调节与原有 1080p120 档。设置 `ROMATE_TEST_NVENC` 后运行 `TestNVENCQuadHD60WebRTC` 和 `TestNVENCUltraHD60WebRTC`，检查双端的协商级别、到达帧率与 RTP 时间戳。`TestLarge60RequiresResolutionSpecificNegotiation` 和 `TestLargeFormat60FrameRequiresMatchingCapabilities` 验证不完整声明、超限尺寸与高刷能力冲突的拒绝。
 
 用支持相应 H.264 解码的 Android 设备或隔离模拟器运行 `Test-LanEmulator.py --desktop --qhd60` 或 `--desktop --uhd60`，要求 60 FPS 档下持续解码，再在原会话切回 30 FPS。省略 `--desktop` 的 `--uhd60` 可用 4K 合成 Windows 测试纹理检查接收端。实体测试记录屏幕原始尺寸、可用刷新率、实际解码速度和设备类型。

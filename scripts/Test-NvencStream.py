@@ -353,10 +353,11 @@ def verify_resolution_switch(encoder):
             child.terminate()
 
 
-def verify_large_60(encoder, uhd):
-    width, height = (3840, 2160) if uhd else (2560, 1440)
+def verify_large_60(encoder, uhd, tall=False):
+    width, height = (3840, 2160) if uhd else (2560, 1600 if tall else 1440)
     flag, level = (8 | 64, 52) if uhd else (32, 51)
     environment = {**os.environ, "ROMATE_VIDEO_SETTINGS": "1", "ROMATE_VIDEO_RESOLUTION": "0",
+                   "ROMATE_VIDEO_QHD1600": str(int(tall)),
                    "ROMATE_VIDEO_QHD": str(int(not uhd)), "ROMATE_VIDEO_UHD": str(int(uhd)),
                    "ROMATE_VIDEO_UHD60": str(int(uhd))}
     with subprocess.Popen([str(encoder), "--stream-test-pattern"], env=environment,
@@ -431,5 +432,6 @@ if __name__ == "__main__":
         verify_resolution_switch(encoder)
     if args.qhd60:
         verify_large_60(encoder, uhd=False)
+        verify_large_60(encoder, uhd=False, tall=True)
     if args.uhd60:
         verify_large_60(encoder, uhd=True)

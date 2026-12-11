@@ -662,7 +662,9 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
     std::array<EncodeSurface, 3> surfaces;
     NvSession session;
     if (!software) openSession(session, library.get(), device.Get());
-    FrameSize desktopSize = ultraHDRequested ? ultraHDSize : quadHDRequested ? quadHDSize :
+    FrameSize quadLimit = quadHDRequested && requestedMode(L"ROMATE_VIDEO_QHD1600")
+        ? FrameSize{2560, 1600} : quadHDSize;
+    FrameSize desktopSize = ultraHDRequested ? ultraHDSize : quadHDRequested ? quadLimit :
         highRefreshRequested || fullHDRequested ? fullHDSize :
         resizeRequested ? FrameSize{1280, 720} : FrameSize{320, 180};
     auto captureSize = desktopSize;
@@ -682,6 +684,11 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
     const bool supports60Hz = !desktop || desktopRefresh >= 59;
     const bool supports120 = !software && highRefreshRequested && (!desktop || desktopRefresh >= 119) &&
         supportsFormat(session, fullHDSize, qualities[highRefreshQuality].fps, NV_ENC_LEVEL_H264_51);
+    if (!software && quadLimit != quadHDSize &&
+        !supportsFormat(session, fitStream(desktopSize, quadLimit), 60, NV_ENC_LEVEL_H264_51)) {
+        quadLimit = quadHDSize;
+    }
+    const FrameSize quadPicture = fitStream(desktopSize, quadLimit);
     if (!software && ultraHDRequested && desktopSize.width >= ultraHDSize.width && desktopSize.height >= ultraHDSize.height &&
         supportsFormat(session, ultraHDSize, 30, NV_ENC_LEVEL_H264_51)) {
         modes = ultraHDMode;
@@ -690,8 +697,8 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
         if (ultraHD60Requested && supports60Hz && encoderCap(session, NV_ENC_CAPS_LEVEL_MAX) >= NV_ENC_LEVEL_H264_52) {
             modes |= ultraHD60Mode;
         }
-    } else if (!software && !supports120 && quadHDRequested && supports60Hz && desktopSize.width >= quadHDSize.width &&
-        desktopSize.height >= quadHDSize.height && supportsFormat(session, quadHDSize, 60, NV_ENC_LEVEL_H264_51)) {
+    } else if (!software && !supports120 && quadHDRequested && supports60Hz &&
+        quadPicture != fitStream(desktopSize, fullHDSize) && supportsFormat(session, quadPicture, 60, NV_ENC_LEVEL_H264_51)) {
         modes = quadHDMode;
     } else {
         if (supports120) {
@@ -702,7 +709,7 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
             modes |= fullHDMode;
         }
     }
-    const FrameSize limit = modes & ultraHDMode ? ultraHDSize : modes & quadHDMode ? quadHDSize :
+    const FrameSize limit = modes & ultraHDMode ? ultraHDSize : modes & quadHDMode ? quadLimit :
         modes ? fullHDSize : FrameSize{1280, 720};
     const FrameSize size = streaming ? fitStream(desktopSize, limit) : desktopSize;
     const auto smallest = scaledStream(size, 0);

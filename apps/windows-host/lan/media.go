@@ -167,6 +167,11 @@ func processMedia(executable string, diagnostics io.Writer, commands bool, modes
 				ultraHD60 = "1"
 			}
 			process.Env = append(process.Env, "ROMATE_VIDEO_QHD="+quadHD, "ROMATE_VIDEO_UHD60="+ultraHD60)
+			qhd1600 := "0"
+			if modes&videoQHD1600 != 0 {
+				qhd1600 = "1"
+			}
+			process.Env = append(process.Env, "ROMATE_VIDEO_QHD1600="+qhd1600)
 			if modes&videoResize != 0 {
 				process.Env = append(process.Env, "ROMATE_VIDEO_RESOLUTION=1")
 			} else {
@@ -250,6 +255,9 @@ func readVideoFrames(input io.Reader, offered videoModes, write func(media.Sampl
 	}
 	if modes&videoQuadHD != 0 {
 		maxWidth, maxHeight = 2560, 1440
+		if offered&videoQHD1600 != 0 {
+			maxHeight = 1600
+		}
 	}
 	if modes&videoUltraHD != 0 {
 		maxWidth, maxHeight = 3840, 2160

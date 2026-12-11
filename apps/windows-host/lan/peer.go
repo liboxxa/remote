@@ -30,6 +30,7 @@ func receiverVideoModes(offer string) videoModes {
 	ultraHD, _ := description.Attribute("x-romate-uhd")
 	ultraHD60, _ := description.Attribute("x-romate-uhd60")
 	quadHD, _ := description.Attribute("x-romate-qhd")
+	qhd1600, _ := description.Attribute("x-romate-qhd1600")
 	fastDisplay, _ := description.Attribute("x-romate-high-refresh")
 	resolution, _ := description.Attribute("x-romate-resolution")
 	embeddedCursor, _ := description.Attribute("x-romate-video-cursor")
@@ -79,6 +80,9 @@ func receiverVideoModes(offer string) videoModes {
 					}
 					if quadHD == "1" && level51 {
 						modes |= videoQuadHD
+						if qhd1600 == "1" {
+							modes |= videoQHD1600
+						}
 					}
 					if resolution == "1" {
 						modes |= videoResize

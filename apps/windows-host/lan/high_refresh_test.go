@@ -97,6 +97,18 @@ func TestLarge60RequiresResolutionSpecificNegotiation(t *testing.T) {
 		"m=video 9 UDP/TLS/RTP/SAVPF 102\r\na=recvonly\r\na=rtpmap:102 H264/90000\r\n" +
 		"a=fmtp:102 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f;max-recv-level=e034\r\n"
 	const adaptiveModes = videoIndependent | videoQuadHD | videoUltraHD
+	tall := strings.Replace(offer, "m=video", "a=x-romate-qhd1600:1\r\nm=video", 1)
+	if got := receiverVideoModes(tall); got != adaptiveModes|videoUltraHD60|videoQHD1600 {
+		t.Fatalf("missing 1600p capability in %v", got)
+	}
+	for _, incompatible := range []string{
+		strings.Replace(tall, "a=x-romate-qhd:1\r\n", "", 1),
+		strings.Replace(tall, "e034", "e02a", 1),
+	} {
+		if receiverVideoModes(incompatible)&videoQHD1600 != 0 {
+			t.Fatal("1600p requires QHD and Level 5.1 or higher")
+		}
+	}
 	if got := receiverVideoModes(offer); got != adaptiveModes|videoUltraHD60 {
 		t.Fatalf("explicit 4K60 and QHD60 were not negotiated independently of 120 Hz: %v", got)
 	}

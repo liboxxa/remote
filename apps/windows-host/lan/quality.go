@@ -29,6 +29,7 @@ const (
 	videoQuadHD
 	videoUltraHD60
 	videoEmbeddedCursor
+	videoQHD1600
 )
 
 func (m videoModes) supports(tier uint32) bool {

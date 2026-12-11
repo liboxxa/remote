@@ -1,5 +1,7 @@
 # 交接
 
+0.1.37 的双端试用包及签名清单位于 `out/release/0.1.37`，已在现有公网渠道发布。双端通过独立 SDP 属性协商 1600p60。Android 首页画质偏好保存在 `session-view-v1`，在下次连接生成 offer 时生效。对照测试和帧率数据见 [性能基线](PERFORMANCE.md)。
+
 0.1.36 已在公网更新渠道上线。后续每次提升产品版本，在同次交付中完成签发、发布和公网回读校验，步骤见 [已有渠道发布下一版](BUILD_GUIDE.md#已有渠道发布下一版)。本次签名清单、MSI、APK 和校验文件位于 `out/release/0.1.36`。双端更新后重连。Windows 的位置采样与输入坐标换算均在线程级每显示器 DPI 上下文中完成；可用 `TestPhysicalCursorUsesMonitorPixels` 在 150% 缩放的桌面复测鼠标切回触屏的坐标。在交互式 Windows 桌面运行 `scripts/Test-EncodedCursor.py --encoder <编码器> --ffmpeg <FFmpeg>`，可对照新旧编码器的实际像素。在隔离 API 35 模拟器运行 `Test-LanEmulator.py --listen <局域网地址:端口> --desktop --mouse-hover`，追加 `--control` 验证授权控制。
 
 当前版本能通过经 Windows 逐次确认的局域网会话，在 Android 观看真实桌面，并在单独授权后输入键鼠。API 35 的 `RomateLanApi35` 模拟器已覆盖关键路径。

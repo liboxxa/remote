@@ -490,7 +490,7 @@ function describeReceiver(sdp, { highRefresh, fullHD, ultraHD, quadHD, ultraHD60
 
 window.connectReceiver = async function (id, iceServers = [], signalRestart = false, highRefresh = false,
                                          fullHD = false, ultraHD = false, quadHD = false, ultraHD60 = false,
-                                         localControl = true) {
+                                         localControl = true, qhd1600 = false) {
     window.stopReceiver();
     try {
         const peer = new RTCPeerConnection({ iceServers });
@@ -640,6 +640,7 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
                     (ultraHD ? 'a=x-romate-uhd:1\r\n' : '') +
                     (ultraHD60 ? 'a=x-romate-uhd60:1\r\n' : '') +
                     (quadHD ? 'a=x-romate-qhd:1\r\n' : '') +
+                    (quadHD && qhd1600 ? 'a=x-romate-qhd1600:1\r\n' : '') +
                     (highRefresh ? 'a=x-romate-high-refresh:1\r\n' : '') +
                     (fullHD ? 'a=x-romate-quality:4\r\n' : '') + 'm=');
             RomateLink.sendOffer(id, description);

@@ -478,6 +478,13 @@ public final class AccountActivity extends Activity {
             return true;
         });
         menu.getMenu().add("流量记录").setOnMenuItemClickListener(item -> { SessionTraffic.show(this); return true; });
+        var videoPreferences = getSharedPreferences("session-view-v1", MODE_PRIVATE);
+        menu.getMenu().add("连接时优先分辨率（最高 60 FPS）")
+                .setCheckable(true).setChecked(videoPreferences.getBoolean("prefer-resolution", false))
+                .setOnMenuItemClickListener(item -> {
+                    videoPreferences.edit().putBoolean("prefer-resolution", !item.isChecked()).apply();
+                    return true;
+                });
         menu.getMenu().add(updates.menuTitle()).setOnMenuItemClickListener(item -> {
             updates.open();
             return true;

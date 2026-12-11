@@ -669,12 +669,13 @@ public class ControllerActivity extends Activity {
         int id = ++generation;
         files.start(id);
         highRefreshRate = findHighRefreshRate();
-        boolean canDisplayHighRefresh = highRefreshRate > 0;
+        boolean offer120 = highRefreshRate > 0 &&
+                !getSharedPreferences("session-view-v1", MODE_PRIVATE).getBoolean("prefer-resolution", false);
         SessionOffer offered = current;
         offerWorker.execute(() -> {
             try {
                 String ice = offered.iceServers().toString();
-                boolean canReceiveHighRefresh = canDisplayHighRefresh && supportsAvcDecoder(
+                boolean canReceiveHighRefresh = offer120 && supportsAvcDecoder(
                         1920, 1080, 120, 14_000_000, MediaCodecInfo.CodecProfileLevel.AVCLevel51, true);
                 boolean canReceiveFullHD = supportsAvcDecoder(
                         1920, 1080, 60, 8_000_000, MediaCodecInfo.CodecProfileLevel.AVCLevel42, false);
@@ -682,6 +683,8 @@ public class ControllerActivity extends Activity {
                         3840, 2160, 30, 18_000_000, MediaCodecInfo.CodecProfileLevel.AVCLevel51, false);
                 boolean canReceiveQuadHD = supportsAvcDecoder(
                         2560, 1440, 60, 18_000_000, MediaCodecInfo.CodecProfileLevel.AVCLevel51, false);
+                boolean canReceiveQHD1600 = canReceiveQuadHD && supportsAvcDecoder(
+                        2560, 1600, 60, 32_000_000, MediaCodecInfo.CodecProfileLevel.AVCLevel51, false);
                 boolean canReceiveUltraHD60 = canReceiveUltraHD && supportsAvcDecoder(
                         3840, 2160, 60, 32_000_000, MediaCodecInfo.CodecProfileLevel.AVCLevel52, true);
                 runOnUiThread(() -> {
@@ -689,7 +692,8 @@ public class ControllerActivity extends Activity {
                         receiver.evaluateJavascript("window.connectReceiver(" + id + "," + ice + ","
                                 + (offered instanceof WanOffer) + "," + canReceiveHighRefresh
                                 + "," + canReceiveFullHD + "," + canReceiveUltraHD + "," + canReceiveQuadHD
-                                + "," + canReceiveUltraHD60 + "," + (sessionResumed && !localViewOnly) + ")", null);
+                                + "," + canReceiveUltraHD60 + "," + (sessionResumed && !localViewOnly)
+                                + "," + canReceiveQHD1600 + ")", null);
                     }
                 });
             } catch (Exception failure) {
