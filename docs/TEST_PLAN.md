@@ -207,6 +207,8 @@ python scripts/Test-LanEmulator.py --listen 192.168.1.30:8443 --desktop --deskto
 
 ## 外接鼠标与远端光标
 
+在交互测试桌面用 `scripts/Test-LanEmulator.py --listen <Windows局域网地址:端口> --desktop --control --primary-clicks` 检查蓝牙鼠标左键和触屏轻点。脚本在临时全屏测试窗口记录按下、抬起，再由独立输入源留下左键按下状态，分别要求同一会话的两种点击均产生完整的一对事件，并在释放后恢复未按下。去掉 `--control` 后，测试窗口应收不到两种点击。
+
 0.1.36 在主显示器上运行 `Test-EncodedCursor.py --encoder <编码器> --ffmpeg <FFmpeg>`。该用例移动真实 Windows 系统箭头，检查静止测试窗口的 H.264 解码像素，两次采样应分别仅在当前位置出现光标。附加 `--software` 可验证 Media Foundation 路径，`--text-cursor` 可检查浅色背景上的文本指针。Windows 在 150% 缩放的桌面执行 `go test ./apps/windows-host/lan -run TestPhysicalCursorUsesMonitorPixels -count=1 -v`，应读到物理像素坐标。API 35 隔离模拟器的 `Test-LanEmulator.py --desktop --mouse-hover` 用蓝牙总线虚拟鼠标的相对移动报告验证仅观看，追加 `--control` 验证无按键悬停控制及原有输入释放流程。
 
 `go test ./apps/windows-host/lan -run TestWindowsCursorShape` 检查 Windows 系统箭头和文本指针的不同位图及热点。Node 用例检查实际形状数据、反色掩码、畸形数据边界、实体鼠标下的远端位置与 Windows 隐藏光标。模拟器用蓝牙总线输入设备和临时配对式弹窗覆盖打开的桌面，回到应用后确认原会话继续解码且键鼠可用。真机验收需覆盖实际蓝牙配对界面和各厂商指针渲染。

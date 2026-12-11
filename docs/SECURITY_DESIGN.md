@@ -20,7 +20,7 @@ Android 仍可见但被临时系统窗口覆盖时保留会话，先释放已按
 
 启动主机时通过 `-enable-control` 开放审批选项，仍需操作者在本机输入 `control <核对码>`。原有 `allow <核对码>` 只允许观看。Windows 在接受输入前确认非管理员交互进程、WinSta0 的 Default 桌面，并显示可关闭的状态窗口。每个输入批次确认桌面仍在正常状态。Win32 SendInput 保留系统 UIPI 权限检查。关闭状态窗口、停止会话或离开正常输入桌面会触发清理。
 
-可靠通道只接受受限键码、按键状态、三种鼠标按键、滚轮、有限长度 Unicode 文字和清理命令。移动通道按独立序号丢弃陈旧数据，不能驱动按键。输入速率有上限，僵持释放在权限可用时短暂重试并记录失败。主机只跟踪本会话成功注入的按下状态。实体键鼠同时介入时共享 Windows 输入状态。 [Microsoft SendInput](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-sendinput)
+可靠通道只接受受限键码、按键状态、三种鼠标按键、滚轮、有限长度 Unicode 文字和清理命令。移动通道按独立序号丢弃陈旧数据，不能驱动按键。输入速率有上限，僵持释放在权限可用时短暂重试并记录失败。主机只跟踪本会话成功注入的按下状态。实体键鼠同时介入时共享 Windows 输入状态。远端主动按下左键时，可能结束当前来自其他输入源的左键拖动。进入会话、悬停及仅观看均不会主动重置左键。 [Microsoft SendInput](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-sendinput)
 
 焦点查询限于已获键鼠权限的正常交互桌面。Windows UI Automation 只核对当前焦点是否可编辑，限时返回布尔结果。协议不传递控件名称、文字或所属应用，过期的输入轮次不能唤起 Android 键盘。
 

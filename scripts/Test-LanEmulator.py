@@ -275,9 +275,10 @@ def verify_audio(adb, find_node, tap, host, executable, resumed=False, legacy=Fa
                     player.terminate()
 
 
-def verify_mouse_hover(adb_command, allow_control):
-    from ctypes import byref, windll, wintypes
+def verify_bluetooth_mouse(adb_command, allow_control, check_hover, click_bounds):
+    from ctypes import byref, c_void_p, windll, wintypes
     win = windll.user32
+    win.SetProcessDpiAwarenessContext(c_void_p(-4))
 
     def position():
         point = wintypes.POINT()
@@ -302,19 +303,84 @@ def verify_mouse_hover(adb_command, allow_control):
                 time.sleep(.5)
                 return position()
 
-            move(2)  # Wake the new Android pointer device before measuring.
-            left = move(-5)
-            right = move(10)
-            returned = move(-10)
-            if allow_control:
-                if not (left[0] < right[0] and returned[0] < right[0] and left[1] == right[1] == returned[1]):
-                    raise RuntimeError(f"button-free mouse hover did not move the Windows cursor: {left}, {right}, {returned}")
-            elif any(point != original for point in (left, right, returned)):
-                raise RuntimeError("mouse hover moved the Windows cursor during view-only approval")
-            print(f"Bluetooth mouse hover, control={allow_control}: {left}, {right}, {returned}", flush=True)
+            baseline = move(2)  # Wake the new Android pointer device before measuring.
+            if check_hover:
+                left = move(-5)
+                right = move(10)
+                returned = move(-10)
+                if allow_control:
+                    if not (left[0] < right[0] and returned[0] < right[0] and left[1] == right[1] == returned[1]):
+                        raise RuntimeError(f"button-free mouse hover did not move the Windows cursor: {left}, {right}, {returned}")
+                elif any(point != baseline for point in (left, right, returned)):
+                    raise RuntimeError(f"Windows cursor moved during view-only hover: {baseline}, {left}, {right}, {returned}")
+                print(f"Bluetooth mouse hover, control={allow_control}: {left}, {right}, {returned}", flush=True)
+            if click_bounds:
+                verify_primary_clicks(adb_command, allow_control, click_bounds, send, position)
         finally:
             mouse.stdin.close()
             win.SetPhysicalCursorPos(*original)
+
+
+def verify_primary_clicks(adb_command, allow_control, video_bounds, send, position):
+    from ctypes import windll
+    import tkinter as tk
+
+    win = windll.user32
+    target = tk.Tk()
+    seeded = False
+    try:
+        target.attributes("-fullscreen", True)
+        target.attributes("-topmost", True)
+        received = []
+        target.bind("<ButtonPress-1>", lambda event: received.append("down"))
+        target.bind("<ButtonRelease-1>", lambda event: received.append("up"))
+        target.update()
+
+        def bluetooth_click():
+            for held in (1, 0):
+                send({"id": 1, "command": "inject", "events": [1, 272, held, 0, 0, 0]})
+                time.sleep(.15)
+                target.update()
+
+        def touch_click():
+            x1, y1, x2, y2 = map(int, re.findall(r"\d+", video_bounds))
+            subprocess.run([*adb_command, "shell", "input", "tap", str((x1 + x2) // 2),
+                            str((y1 + y2) // 2)], check=True)
+
+        def check_click(click, stale):
+            nonlocal seeded
+            if stale:
+                if win.GetAsyncKeyState(1) & 0x8000 or target.winfo_containing(*position()) is None:
+                    raise RuntimeError("The isolated Windows test surface cannot safely seed a left press")
+                # Model a previous injector that exited between down and up.
+                win.mouse_event(2, 0, 0, 0, 0)
+                seeded = True
+                time.sleep(.15)
+                target.update()
+                if not win.GetAsyncKeyState(1) & 0x8000:
+                    raise RuntimeError("The test's stale left state was not established")
+            received.clear()
+            click()
+            time.sleep(.35)
+            target.update()
+            expected = ["down", "up"] if allow_control else []
+            if stale:
+                expected.insert(0, "up")
+            if received != expected:
+                raise RuntimeError(f"{click.__name__}, stale={stale}: Windows received {received}, expected {expected}")
+            if stale and win.GetAsyncKeyState(1) & 0x8000:
+                raise RuntimeError("The remote click left the primary button held")
+            seeded = False
+
+        for click in (bluetooth_click, touch_click):
+            check_click(click, False)
+            if allow_control:
+                check_click(click, True)
+        print(f"Windows verified Bluetooth and touch primary clicks, control={allow_control}.", flush=True)
+    finally:
+        if seeded:
+            win.mouse_event(4, 0, 0, 0, 0)
+        target.destroy()
 
 
 def verify_control(adb, find_node, tap, host, dimensions, virtual_input=False):
@@ -873,6 +939,7 @@ def main():
     parser.add_argument("--deny-session", action="store_true", help="verify the local window's refusal path")
     parser.add_argument("--stop-on-host", action="store_true", help="verify the local window's stop action")
     parser.add_argument("--control", action="store_true", help="test control with a dedicated Windows window")
+    parser.add_argument("--primary-clicks", action="store_true", help="verify Bluetooth and touch primary clicks in an isolated Windows test window")
     parser.add_argument("--mouse-hover", action="store_true", help="check button-free Bluetooth mouse movement on the isolated emulator")
     parser.add_argument("--virtual-input", action="store_true", help="test keyboard on double-tap and mapped virtual mouse")
     parser.add_argument("--expect-path", choices=("direct", "relay"))
@@ -901,8 +968,8 @@ def main():
         parser.error("--control requires --desktop")
     if args.diagnostics and (args.control or args.deny_session or args.expect_revoked or (args.loss_seconds or 0) >= 25):
         parser.error("--diagnostics requires a regular connected session and clean disconnect")
-    if args.mouse_hover and not args.desktop:
-        parser.error("--mouse-hover requires --desktop")
+    if (args.mouse_hover or args.primary_clicks) and not args.desktop:
+        parser.error("mouse input testing requires --desktop")
     if args.virtual_input and not args.control:
         parser.error("--virtual-input requires --control")
     if args.clipboard_sync and not args.clipboard:
@@ -1173,8 +1240,11 @@ def main():
                 raise RuntimeError("Android did not negotiate a 4K decode path")
             if args.expect_path:
                 print(f"Android confirmed the {args.expect_path} WebRTC path.", flush=True)
-            if args.mouse_hover:
-                verify_mouse_hover([args.adb, "-s", args.serial], allow_control)
+            if args.mouse_hover or args.primary_clicks:
+                bounds = None
+                if args.primary_clicks:
+                    bounds = find_node(lambda item: item.get("class") == "android.webkit.WebView")["bounds"]
+                verify_bluetooth_mouse([args.adb, "-s", args.serial], allow_control, args.mouse_hover, bounds)
             drawer_required = (args.resolution or args.quality or args.full_hd60 or args.qhd60 or args.qhd1600 or args.uhd60
                                or args.displays or args.clipboard
                                or args.files or args.audio_capture)

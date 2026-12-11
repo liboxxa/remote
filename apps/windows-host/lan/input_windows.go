@@ -229,7 +229,14 @@ func (w *windowsInput) button(button byte, down bool) (bool, error) {
 	// 左、中、右下行标志在 Win32 分别为 0x0002、0x0020、0x0008。
 	flag := [...]uint32{0x0002, 0x0020, 0x0008}[button]
 	if down && isDown([...]byte{1, 4, 2}[button]) {
-		return false, nil
+		if button != 0 {
+			return false, nil
+		}
+		// The session does not own a down here: updateHeld already filters repeats.
+		// Windows ignores a second left-down until the previous press has ended.
+		events := []nativeInput{{value: nativeMouse{flags: flag << 1}}, {value: nativeMouse{flags: flag}}}
+		count, err := sendDesktop(events)
+		return count == len(events), err
 	}
 	if !down {
 		flag <<= 1
