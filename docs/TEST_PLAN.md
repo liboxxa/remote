@@ -1,5 +1,10 @@
 # 测试计划
 
+## 公网切画质与解码恢复
+
+- `node scripts/Test-ReceiverRecovery.js` 回放心跳已恢复但解码帧号不动、手动锁档后正在等待新尺寸确认的状态。Go 测试 `TestPinnedQualityRecoversAfterDecoderStall` 验证保持手动分辨率、临时降低发送负载和逐档恢复；`TestStableLongRTTCanRestoreDesktopDetail` 回放 320 ms 稳定 RTT。
+- 对具有固定协商上限的测试设备，运行 `Test-LanEmulator.py --resolution --resolution-loss --expected-max-size 2560x1600` 并提供当前主机和编码器。起播帧可能只有最高分辨率的一半。记录切换前后的解码帧号、丢包规则命中数，以及撤销限流后的恢复情况。
+
 ## Windows CI 回归
 
 - 共享跑机运行 `python scripts/Test-NvencStream.py --software --shared-cpu`。核对 1080p 码流尺寸、60 FPS 档和连续 180 帧，再在同一分辨率切到 30 FPS 并测量 90 帧。两个档位都检查帧率上限，60 档实际吞吐量必须超过 30 档上限（31.2 FPS），切回后必须实际减速。固定性能机器运行 `--software`，1080p60 的验收区间仍为 55.2–62.4 FPS。

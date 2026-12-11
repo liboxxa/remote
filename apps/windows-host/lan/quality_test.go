@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -294,5 +295,59 @@ func TestResolutionWithRecoveredPacketLoss(t *testing.T) {
 	_, rate, fps, _, _ := q.settingsFrame(2, 2, videoIndependent|videoResize)
 	if rate != 2 || fps != 2 {
 		t.Fatal("network adaptation overrode manual settings")
+	}
+}
+
+func TestPinnedQualityRecoversAfterDecoderStall(t *testing.T) {
+	q := newVideoQuality()
+	const modes = videoIndependent | videoResize | videoFullHD
+	now := time.Unix(100, 0)
+	q.settingsFrame(2, 2, modes)
+	q.command("settings/4/4", now)
+	q.command("resolution/2", now)
+	q.command("stalled/1", now)
+	check := func(want int) {
+		t.Helper()
+		status, rate, fps, _, _ := q.settingsFrame(2, 2, modes)
+		_, size := q.resolutionFrame(videoFrameInfo{})
+		if rate != want || fps != want || size != 2 || !strings.HasPrefix(status, "quality/settings/4/4/") {
+			t.Fatalf("selected=%s effective=%d/%d size=%d wanted=%d", status, rate, fps, size, want)
+		}
+	}
+	check(0)
+	for i := 1; i <= 4; i++ {
+		q.command("net/80/200/240/30/0", now.Add(time.Duration(i)*time.Second))
+	}
+	check(0)
+	for i := 5; i <= 16; i++ {
+		q.command("net/0/80/35/0/0", now.Add(time.Duration(i)*time.Second))
+		if i == 8 {
+			check(1)
+		}
+		if i == 12 {
+			check(2)
+		}
+	}
+	check(4)
+}
+
+func TestStableLongRTTCanRestoreDesktopDetail(t *testing.T) {
+	const modes = videoIndependent | videoResize | videoFullHD
+	q := newVideoQuality()
+	q.startConservatively()
+	q.settingsFrame(0, 0, modes)
+	for i := range 30 {
+		q.command("net/0/320/38/0/0", time.Unix(100+int64(i), 0))
+		if i == 1 {
+			_, rate, _, _, _ := q.settingsFrame(0, 0, modes)
+			if rate != qualityLow {
+				t.Fatal("long path used the fast LAN ramp")
+			}
+		}
+	}
+	_, size := q.resolutionFrame(videoFrameInfo{})
+	_, rate, _, _, _ := q.settingsFrame(0, 0, modes)
+	if size != qualityHigh || rate == qualityLow {
+		t.Fatalf("stable decoding on a long path stayed at size %d rate %d", size, rate)
 	}
 }

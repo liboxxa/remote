@@ -173,10 +173,41 @@ vm.runInContext("session.control = { readyState: 'open', bufferedAmount: 0, send
 for (const [now, framesDecoded] of [[0, 1], [1400, 1], [2800, 1], [4100, 1], [5900, 1], [6000, 2], [8000, 3]]) {
     vm.runInContext("watchDecodedFrames(session, {id: 'v', framesDecoded:" + framesDecoded + "}," + now + ")", context);
 }
-assert.deepEqual(context.freezeMessages, ['quality/keyframe', 'quality/stalled'],
+assert.deepEqual(context.freezeMessages, ['quality/keyframe', 'quality/stalled/1', 'quality/stalled'],
     'a live heartbeat with only the first picture requests an IDR, then a smaller automatic stream');
 
 verifyEarlyCandidates().catch(error => {
     console.error(error);
     process.exitCode = 1;
 });
+
+context.freezeMessages.length = 0;
+vm.runInContext(`
+    session.recovering = 10000;
+    session.restartRound = 0;
+    session.decodeWatch = null;
+    for (const now of [11000, 13800, 17000]) {
+        session.lastProbe = now - 100;
+        watchDecodedFrames(session, {id: 'v', framesDecoded: 7}, now);
+    }
+`, context);
+assert.ok(context.freezeMessages.includes('quality/stalled/1'),
+    'after heartbeat recovery, a frozen picture must request a decodable stream before input can resume');
+
+context.freezeMessages.length = 0;
+vm.runInContext(`
+    session.videoSettings = {rate: '4', fps: '4'};
+    session.resolutionMode = '2';
+    session.qualityTiers = '4';
+    session.displayWaiting = true;
+    const sample = {id: 'v', timestamp: 1000, packetsReceived: 100, packetsLost: 0,
+        jitterBufferDelay: 1, jitterBufferEmittedCount: 30, nackCount: 0, framesDecoded: 30, framesDropped: 0};
+    reportQuality(session, sample, 'pair', 0.08);
+    sample.timestamp += 1350; sample.packetsReceived += 100;
+    reportQuality(session, sample, 'pair', 0.08);
+    sample.timestamp += 1350; sample.packetsReceived += 100; sample.framesDecoded += 15;
+    sample.jitterBufferDelay += 0.75; sample.jitterBufferEmittedCount += 15;
+    reportQuality(session, sample, 'pair', 0.08);
+`, context);
+assert.deepEqual(context.freezeMessages, ['quality/net/0/80/50/0/0'],
+    'manual settings and a pending resize must report actual decoding progress, even without an input acknowledgement');

@@ -971,6 +971,8 @@ def main():
     high_resolution.add_argument("--uhd60", action="store_true", help="verify a 3840x2160 stream at 60 then 30 FPS")
     parser.add_argument("--uhd", action="store_true", help="verify a 3840x2160 test pattern at the receiver")
     parser.add_argument("--resolution", action="store_true", help="verify the receiver renders all live resolution tiers")
+    parser.add_argument("--expected-max-size", type=lambda value: tuple(map(int, value.lower().split("x"))),
+                        metavar="WIDTHxHEIGHT", help="negotiated maximum for resolution tests that start at a lower tier")
     parser.add_argument("--watch-frames", action="store_true", help="check that decoding continues after the first picture")
     parser.add_argument("--resolution-loss", action="store_true", help="verify adaptive resolution under emulator UDP loss")
     parser.add_argument("--session-ui", action="store_true", help="verify input modes and rotation while full-screen")
@@ -1013,6 +1015,8 @@ def main():
         parser.error("--quality-loss requires --quality with a LAN host")
     if args.resolution_loss and (not args.resolution or not args.listen):
         parser.error("--resolution-loss requires --resolution with a LAN host")
+    if args.expected_max_size and (not args.resolution or len(args.expected_max_size) != 2 or min(args.expected_max_size) < 2):
+        parser.error("--expected-max-size requires --resolution and two positive dimensions")
     if (args.deny_session or args.stop_on_host) and not args.desktop_events:
         parser.error("the window scenarios require --desktop-events")
     if (args.clipboard or args.withhold_clipboard) and (not args.desktop_events or args.control or args.restart_ports
@@ -1301,7 +1305,7 @@ def main():
             if args.uhd60:
                 verify_60_fps(find_node, tap, (3840, 2160))
             if args.resolution:
-                verify_resolution(adb, find_node, tap, (int(stats[1]), int(stats[2])),
+                verify_resolution(adb, find_node, tap, args.expected_max_size or (int(stats[1]), int(stats[2])),
                                   udp_host if args.resolution_loss else None)
             if args.session_ui:
                 verify_session_ui(adb, find_node, tap, args.virtual_ui)

@@ -57,7 +57,10 @@ type videoQuality struct {
 	startupReduced  bool
 	startingLow     bool
 	lastStallRescue time.Time
+	stallCap        *autoVideoTier
 	lastFeedback    time.Time
+	rttAnchor       int
+	stableRTTCount  int
 	poor, good      int
 	fpsTarget       autoVideoTier
 	spatial         autoVideoTier
@@ -139,10 +142,14 @@ func (q *videoQuality) command(command string, now time.Time) {
 		}
 		return
 	}
-	stalled := command == "stalled" && now.Sub(q.lastStallRescue) >= 5*time.Second
+	stalled := (command == "stalled" || command == "stalled/1") && now.Sub(q.lastStallRescue) >= 5*time.Second
 	if q.modes&videoIndependent != 0 && ((command == "startup" && !q.startupReduced) || stalled) {
 		q.startupReduced = true
 		q.lastStallRescue = now
+		if command == "stalled/1" && (q.rateChoice != 'a' || q.fpsChoice != 'a') {
+			// This receiver supplies decode feedback even with manual selections.
+			q.stallCap = &autoVideoTier{tier: qualityLow}
+		}
 		if q.rateChoice == 'a' {
 			q.target = qualityLow
 		}
@@ -191,7 +198,7 @@ func (q *videoQuality) command(command string, now time.Time) {
 		return
 	}
 	automaticResolution := q.modes&videoResize != 0 && q.resolution == 'a'
-	if q.mode != qualityAuto || (q.rateChoice != 'a' && q.fpsChoice != 'a' && !automaticResolution) ||
+	if q.mode != qualityAuto || (q.stallCap == nil && q.rateChoice != 'a' && q.fpsChoice != 'a' && !automaticResolution) ||
 		now.Sub(q.lastFeedback) < qualityCadence {
 		return
 	}
@@ -220,9 +227,13 @@ func (q *videoQuality) command(command string, now time.Time) {
 		}
 	}
 	if now.Sub(q.lastFeedback) > 3*time.Second {
+		q.stableRTTCount = 0
 		q.poor, q.good = 0, 0
 		q.fpsTarget.poor, q.fpsTarget.good = 0, 0
 		q.spatial.poor, q.spatial.good = 0, 0
+		if q.stallCap != nil {
+			q.stallCap.poor, q.stallCap.good = 0, 0
+		}
 	}
 	q.lastFeedback = now
 	if q.modes&videoIndependent != 0 {
@@ -258,16 +269,36 @@ func (q *videoQuality) command(command string, now time.Time) {
 }
 
 func (q *videoQuality) adjustIndependent(loss, rtt, buffer, nacks, dropped int, automaticResolution bool) {
+	// Distance raises baseline RTT. Only accept a long RTT for upgrades after
+	// several decoded samples at similar delay without loss or buffer growth.
+	if rtt < 200 || dropped < 0 || dropped > 10 || loss > 8 || nacks < 0 || nacks > 1 || buffer < 0 || buffer > 100 {
+		q.stableRTTCount = 0
+	} else if q.stableRTTCount == 0 || rtt < q.rttAnchor-40 || rtt > q.rttAnchor+40 {
+		q.rttAnchor, q.stableRTTCount = rtt, 1
+	} else {
+		q.stableRTTCount = min(q.stableRTTCount+1, 4)
+	}
+	stableLongPath := q.stableRTTCount == 4
 	// Timely retransmissions can hide nearly all packet loss in the receiver's cumulative counter.
 	repairPressure := nacks >= 20 && buffer >= 30
-	network := repairPressure || loss >= 35 || (nacks >= 6 && loss >= 12) || buffer >= 180 || (rtt >= 350 && buffer >= 75)
-	healthy := loss <= 8 && nacks <= 1 && rtt >= 0 && rtt < 200 && buffer >= 0 && buffer <= 100
+	network := repairPressure || loss >= 35 || (nacks >= 6 && loss >= 12) || buffer >= 180 || (!stableLongPath && rtt >= 350 && buffer >= 75)
+	healthy := loss <= 8 && nacks <= 1 && rtt >= 0 && (rtt < 200 || stableLongPath) && buffer >= 0 && buffer <= 100
 	high := qualityHigh
 	if q.modes.supports(quality60) {
 		high = quality60
 	}
 	if q.modes&videoUltraHD120 != 0 {
 		high = quality120
+	}
+	if cap := q.stallCap; cap != nil {
+		ceiling := high
+		if q.modes.supports(quality120) {
+			ceiling = quality120
+		}
+		cap.observe(network || dropped >= 40, healthy && dropped <= 10, 2, 4, ceiling)
+		if cap.tier == ceiling || !q.modes.supports(uint32(cap.tier)) {
+			q.stallCap = nil
+		}
 	}
 	up, spatialUp := 8, 10
 	if q.startingLow {
@@ -276,7 +307,12 @@ func (q *videoQuality) adjustIndependent(loss, rtt, buffer, nacks, dropped int, 
 		} else if healthy && dropped <= 10 {
 			// These reports are only generated after decoding. Restore LAN quality promptly
 			// while a path that loses its first large picture stays on a decodable stream.
-			up, spatialUp = 2, 2
+			if rtt <= 30 && buffer <= 50 {
+				up, spatialUp = 2, 2
+			} else {
+				// Probe spatial detail before increasing rate and frame cadence on a WAN.
+				up, spatialUp = 6, 4
+			}
 		}
 	}
 	rate := autoVideoTier{tier: q.target, poor: q.poor, good: q.good}
@@ -286,7 +322,7 @@ func (q *videoQuality) adjustIndependent(loss, rtt, buffer, nacks, dropped int, 
 	if automaticResolution {
 		severe := repairPressure || loss >= 55 || buffer >= 220 || (loss >= 25 && nacks >= 12)
 		decoderLimited := dropped >= 65 && (q.fpsChoice != 'a' || q.fpsTarget.tier == qualityLow)
-		recovered := loss <= 8 && nacks < 12 && rtt >= 0 && rtt < 250 && buffer >= 0 && buffer < 190 && dropped < 40
+		recovered := loss <= 8 && nacks < 12 && rtt >= 0 && (rtt < 250 || stableLongPath) && buffer >= 0 && buffer < 190 && dropped < 40
 		q.adjustResolution(severe || decoderLimited, recovered, spatialUp)
 	}
 }
@@ -359,6 +395,14 @@ func (q *videoQuality) settingsFrame(applied, appliedRate int, modes videoModes)
 	}
 	if q.fpsChoice != 'a' {
 		fps = int(q.fpsChoice - '0')
+	}
+	if cap := q.stallCap; cap != nil {
+		if qualityFPS[rate] > qualityFPS[cap.tier] {
+			rate = cap.tier
+		}
+		if qualityFPS[fps] > qualityFPS[cap.tier] {
+			fps = cap.tier
+		}
 	}
 	status := "quality/settings/" + string(q.rateChoice) + "/" + string(q.fpsChoice) + "/" +
 		strconv.Itoa(appliedRate) + "/" + strconv.Itoa(applied) + "/"

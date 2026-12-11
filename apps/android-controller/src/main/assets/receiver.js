@@ -370,7 +370,8 @@ function localOffer(peer, deadlineMs) {
 }
 
 function watchDecodedFrames(receiver, inbound, now) {
-    if (receiver.peer.connectionState !== 'connected' || receiver.recovering) {
+    if (receiver.peer.connectionState !== 'connected' || (receiver.recovering &&
+        (receiver.restartRound || receiver.lastProbe < receiver.recovering || now - receiver.lastProbe > heartbeatDeadline))) {
         receiver.decodeWatch = null;
         return;
     }
@@ -385,7 +386,13 @@ function watchDecodedFrames(receiver, inbound, now) {
     }
     if (now < previous.retry) return;
     previous.retry = now + 3000;
-    sendSession(receiver.control, now - previous.since >= 5500 ? 'quality/stalled' : 'quality/keyframe');
+    if (now - previous.since < 5500) {
+        sendSession(receiver.control, 'quality/keyframe');
+    } else {
+        // Older hosts only understand the second request. New hosts coalesce both.
+        sendSession(receiver.control, 'quality/stalled/1');
+        sendSession(receiver.control, 'quality/stalled');
+    }
 }
 
 async function reportStats(receiver) {
@@ -460,10 +467,7 @@ async function reportStats(receiver) {
 }
 
 function reportQuality(receiver, inbound, pair, rtt) {
-    const automatic = receiver.videoSettings
-        ? receiver.videoSettings.rate === 'a' || receiver.videoSettings.fps === 'a' || receiver.resolutionMode === 'a'
-        : receiver.qualityMode === 'a';
-    if (!automatic || receiver.pendingQuality || receiver.pendingResolution || receiver.displayWaiting) {
+    if (!receiver.videoSettings && receiver.qualityMode !== 'a') {
         receiver.qualitySample = null;
         return;
     }
@@ -484,6 +488,7 @@ function reportQuality(receiver, inbound, pair, rtt) {
     const milliseconds = value => Number.isFinite(value) && value >= 0
         ? Math.min(5000, Math.round(value * 1000)) : -1;
     const decoded = inbound.framesDecoded - previous.decoded;
+    if (!(decoded > 0)) return;
     const dropped = inbound.framesDropped - previous.dropped;
     const droppedFrames = Number.isFinite(decoded + dropped) && decoded >= 0 && dropped >= 0 && decoded + dropped > 0
         ? Math.round(1000 * dropped / (decoded + dropped)) : -1;
