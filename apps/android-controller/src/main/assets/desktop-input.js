@@ -42,7 +42,8 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     let serverReady = false;
     let epoch = 0;
     let sequence = 0;
-    let frame = 0;
+    let motionTimer;
+    let lastMotionAt = -Infinity;
     let pending;
     let drag;
     let right = false;
@@ -82,8 +83,9 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     }
 
     function clearMotion() {
-        cancelAnimationFrame(frame);
-        frame = 0;
+        clearTimeout(motionTimer);
+        motionTimer = undefined;
+        lastMotionAt = -Infinity;
         pending = undefined;
     }
 
@@ -497,24 +499,36 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     });
     function sendMotion(position) {
         pending = position;
-        if (frame) return;
-        frame = requestAnimationFrame(() => {
-            frame = 0;
-            if (!pending || !active || motion.readyState !== 'open' || motion.bufferedAmount > 12) return;
-            const packet = new DataView(new ArrayBuffer(12));
-            packet.setUint32(0, epoch, true);
-            packet.setUint32(4, ++sequence, true);
-            packet.setUint16(8, pending[0], true);
-            packet.setUint16(10, pending[1], true);
-            try {
-                motion.send(packet.buffer);
-                cursorMotion = sequence;
-            } catch {
-                // 指针移动可在通道关闭时丢弃。
-            }
-            pending = undefined;
-        });
+        flushMotion();
     }
+
+    function flushMotion() {
+        if (!pending || motionTimer !== undefined || !active || motion.readyState !== 'open' || motion.bufferedAmount) return;
+        const now = performance.now();
+        const delay = lastMotionAt + 1000 / 120 - now;
+        if (delay > 0) {
+            motionTimer = setTimeout(() => {
+                motionTimer = undefined;
+                flushMotion();
+            }, Math.ceil(delay));
+            return;
+        }
+        const packet = new DataView(new ArrayBuffer(12));
+        packet.setUint32(0, epoch, true);
+        packet.setUint32(4, ++sequence, true);
+        packet.setUint16(8, pending[0], true);
+        packet.setUint16(10, pending[1], true);
+        pending = undefined;
+        try {
+            motion.send(packet.buffer);
+            cursorMotion = sequence;
+            lastMotionAt = now;
+        } catch {
+            // 指针移动可在通道关闭时丢弃。
+        }
+    }
+    on(motion, 'bufferedamountlow', flushMotion);
+    on(motion, 'open', flushMotion);
 
     function updateTwoFingerGesture(gesture, allowAnchoredPinch = false) {
         if (gesture.touches.size !== 2 || !gesture.anchor || !gesture.startSpan) return;
@@ -731,6 +745,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
             }
             return false;
         },
+        get active() { return active; },
         physicalMouse: () => setPhysicalMouse(true),
         mouseHover(x, y) {
             if (!active || !Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x > 1 || y > 1) return;

@@ -26,6 +26,14 @@ session = { id: 7, canRestart: true, metrics: 1, recovering: 0, restartRound: 0,
 window.receiverPathChanged(7);
 assert.deepEqual(reports, [], 'address changes alone must preserve a healthy session');
 
+const receivers = [{ jitterBufferTarget: null }, { playoutDelayHint: null }, {}];
+context.playoutSession = { peer: { getReceivers: () => receivers }, input: { active: true } };
+vm.runInContext('updatePlayout(playoutSession)', context);
+assert.deepEqual(receivers, [{ jitterBufferTarget: 0 }, { playoutDelayHint: 0 }, {}]);
+context.playoutSession.input.active = false;
+vm.runInContext('updatePlayout(playoutSession)', context);
+assert.deepEqual(receivers, [{ jitterBufferTarget: null }, { playoutDelayHint: null }, {}]);
+
 vm.runInContext("session.peer.connectionState = 'disconnected'; session.lastProbe = 5000;", context);
 window.receiverPathChanged(7);
 assert.deepEqual(reports, [[7, 'recovering'], [7, 'restart-pending'], [7, 1]],

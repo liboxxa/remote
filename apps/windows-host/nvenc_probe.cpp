@@ -726,6 +726,8 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
     desc.Usage = D3D11_USAGE_DEFAULT;
     desc.BindFlags = D3D11_BIND_RENDER_TARGET;
     const bool videoCursor = desktop && streaming && enabled(L"ROMATE_VIDEO_CURSOR");
+    // Keep the normal video cadence across brief pauses between pointer movements.
+    const auto idleAfter = std::chrono::milliseconds(videoCursor ? 1000 : 200);
     DesktopPointer pointer;
     if (desktop && (videoCursor || rotation || size != desktopSize || resize)) {
         desc.Width = captureSize.width;
@@ -834,7 +836,7 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
         if (streaming && now >= nextIdr) {
             forceIdr = true;
         }
-        if (idlePacing && automatic && !forceIdr && now - lastChange >= std::chrono::milliseconds(200) &&
+        if (idlePacing && automatic && !forceIdr && now - lastChange >= idleAfter &&
             now - lastEncoded < std::chrono::milliseconds(250)) {
             skipped = true;
             continue;

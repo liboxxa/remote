@@ -52,11 +52,9 @@ const peer = { createDataChannel: name => channels[name] ?? channel };
 let now = 0, keyboard = 0;
 let timerId = 0;
 const timers = new Map();
-let animation;
 const environment = vm.createContext({ document, window: Object.assign(new Target(), { innerWidth: 1920, innerHeight: 1080 }),
     TextEncoder, AbortController, ArrayBuffer,
-    performance: { now: () => now }, requestAnimationFrame: callback => { animation = callback; return 1; },
-    cancelAnimationFrame: () => { animation = undefined; },
+    performance: { now: () => now },
     setTimeout(handler, delay) {
         const id = ++timerId;
         timers.set(id, { handler, at: now + delay });
@@ -98,12 +96,6 @@ function horizontalSwipe(first, second, delta) {
 function clicks(since) {
     return sent.slice(since).filter(packet => typeof packet !== 'string' && new Uint8Array(packet)[0] === 2)
         .map(packet => [...new Uint8Array(packet).slice(9, 11)]);
-}
-
-function flushMotion() {
-    const callback = animation;
-    animation = undefined;
-    callback?.();
 }
 
 function clickX() {
@@ -202,7 +194,7 @@ let start = sent.length;
 pointer('pointerdown', 1, 370);
 advance(now + 299);
 pointer('pointermove', 1, 390);
-flushMotion();
+advance(now + 9);
 const moved = new DataView(sent.at(-1)).getUint16(8, true);
 assert.equal(moved, 20000 + Math.round(20 / 1920 * 65535), 'touch motion is relative to the existing cursor');
 advance(now + 600);
@@ -240,15 +232,34 @@ message('enabled');
 start = sent.length;
 const remoteCursor = elements.get('#remote-cursor');
 input.mouseHover(0.25, 0.5);
-flushMotion();
+assert.equal(sent.length, start + 1, 'an idle mouse channel sends the first position before the next animation frame');
 const hover = new DataView(sent.at(-1));
 assert.equal(hover.byteLength, 12);
 assert.equal(hover.getUint16(8, true), 16384);
 assert.equal(hover.getUint16(10, true), 32768);
+const firstHoverCount = sent.length;
+for (const x of [0.3, 0.4, 0.5]) input.mouseHover(x, 0.5);
+assert.equal(sent.length, firstHoverCount, 'a burst does not queue intermediate coordinates on the wire');
+advance(now + 9);
+assert.equal(sent.length, firstHoverCount + 1);
+assert.equal(new DataView(sent.at(-1)).getUint16(8, true), 32768, 'the paced update carries the newest position');
+channel.bufferedAmount = 12;
+input.mouseHover(0.6, 0.5);
+input.mouseHover(0.75, 0.5);
+advance(now + 50);
+assert.equal(sent.length, firstHoverCount + 1);
+channel.bufferedAmount = 0;
+channel.dispatch('bufferedamountlow');
+assert.equal(new DataView(sent.at(-1)).getUint16(8, true), 49151, 'draining sends the final position even after motion stops');
+input.mouseHover(0.8, 0.5);
 cursorPacket(2, true, 21000, 16000);
 assert.equal(remoteCursor.hidden, true, 'a position without a Windows shape does not draw a placeholder');
 shapeChannel.dispatch('message', { data: new Uint8Array([1, 1, 0, 0, 6, 7, 8, 255]).buffer });
 pointer('pointerdown', 1, 370, 'mouse');
+const countAtPress = sent.length;
+advance(now + 10);
+channel.dispatch('bufferedamountlow');
+assert.equal(sent.length, countAtPress, 'a pending hover cannot follow a reliable button edge');
 assert.equal(remoteCursor.hidden, false, 'physical mouse input preserves the Windows cursor');
 const confirmedLeft = remoteCursor.style.left;
 cursorPacket(3, true, 22000, 17000);
@@ -328,7 +339,7 @@ input.useLocalControl(true);
 advance(now + 700);
 pointer('pointerdown', 1, 900);
 pointer('pointermove', 1, 920);
-flushMotion();
+advance(now + 9);
 pointer('pointerup', 1, 920);
 tap(900, now + 700);
 assert.equal(clickX(), 20000 + Math.round(20 / 3840 * 65535), 'zoomed touch scales relative motion to the visible picture');
@@ -368,7 +379,7 @@ input.useLocalControl(true);
 start = sent.length;
 const beforeStray = remoteCursor.style.left;
 pointer('pointermove', 2, 1200);
-flushMotion();
+advance(now + 9);
 assert.equal(sent.length, start, 'moving a touch that did not start a tracked gesture sends no motion');
 assert.equal(remoteCursor.style.left, beforeStray, 'an untracked touch cannot jump to an absolute screen position');
 
@@ -382,7 +393,7 @@ const duringMotion = remoteCursor.style.left;
 assert.equal(Math.round(parseFloat(duringMotion)), Math.round(34000 * 1920 / 65535),
     'Windows keeps driving the cursor during an active touch gesture');
 pointer('pointerup', 1, 440);
-flushMotion();
+advance(now + 9);
 const end = new DataView(sent.at(-1));
 assert.equal(end.getUint8(0), 6, 'the last position is sent reliably even when no animation frame ran');
 assert.equal(end.getUint16(5, true), 32768 + Math.round(40 / 1920 * 65535));
@@ -435,7 +446,7 @@ assert.equal(remoteCursor.style.width, '2px', 'a short shape packet cannot chang
 viewer.physicalMouse();
 const beforeHover = sent.length;
 viewer.mouseHover(0.25, 0.5);
-flushMotion();
+advance(now + 9);
 assert.equal(sent.length, beforeHover, 'hover during viewing cannot send input');
 cursorPacket(2, true, 33000, 32768);
 assert.equal(remoteCursor.hidden, false, 'the Windows cursor is visible with a physical mouse during viewing');

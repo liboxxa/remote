@@ -357,16 +357,17 @@ public class ControllerActivity extends Activity {
         receiver = new WebView(this) {
             private float hoverX, hoverY;
             private int hoverGeneration;
-            private boolean hoverQueued;
-            private final Runnable sendHover = () -> {
-                hoverQueued = false;
-                if (generation != hoverGeneration || !controlAvailable() || !desktopShown) return;
-                evaluateJavascript("window.receiverMouseHover(" + generation + "," + hoverX + "," + hoverY + ")", null);
-            };
+            private boolean hoverPending, hoverInFlight;
 
-            private void cancelHover() {
-                removeCallbacks(sendHover);
-                hoverQueued = false;
+            private void sendLatestHover() {
+                if (!hoverPending || hoverInFlight) return;
+                hoverPending = false;
+                if (generation != hoverGeneration || !controlAvailable() || !desktopShown) return;
+                hoverInFlight = true;
+                evaluateJavascript("window.receiverMouseHover(" + generation + "," + hoverX + "," + hoverY + ")", result -> {
+                    hoverInFlight = false;
+                    sendLatestHover();
+                });
             }
 
             @Override
@@ -378,19 +379,17 @@ public class ControllerActivity extends Activity {
                     hoverX = event.getX() / getWidth();
                     hoverY = event.getY() / getHeight();
                     hoverGeneration = generation;
-                    if (!hoverQueued) {
-                        hoverQueued = true;
-                        postOnAnimation(sendHover);
-                    }
+                    hoverPending = true;
+                    sendLatestHover();
                     return true;
                 }
-                cancelHover();
+                hoverPending = false;
                 return super.onHoverEvent(event);
             }
 
             @Override
             public boolean onTouchEvent(MotionEvent event) {
-                cancelHover();
+                hoverPending = false;
                 return super.onTouchEvent(event);
             }
 
@@ -493,6 +492,8 @@ public class ControllerActivity extends Activity {
     }
 
     private void updateInputTools() {
+        receiver.requestUnbufferedDispatch(desktopShown && controlAvailable()
+                ? InputDevice.SOURCE_CLASS_POINTER : InputDevice.SOURCE_CLASS_NONE);
         String label = controlGranted ? (localViewOnly ? "仅观看" : mouseMode ? "键鼠" : "触屏") : "控制模式";
         controlModeButton.setText(label);
         controlModeButton.setContentDescription(controlGranted ? "控制模式 · " + label : "控制模式");
@@ -739,6 +740,7 @@ public class ControllerActivity extends Activity {
         }
         setFullscreen(false);
         desktopShown = false;
+        receiver.requestUnbufferedDispatch(InputDevice.SOURCE_CLASS_NONE);
         openSessionSettings(false);
         sessionSettings.setVisibility(View.GONE);
         metrics.setVisibility(View.GONE);
@@ -1161,7 +1163,10 @@ public class ControllerActivity extends Activity {
     protected void onPause() {
         sessionResumed = false;
         setClipboardSync(false);
-        if (current != null) syncLocalControl();
+        if (current != null) {
+            syncLocalControl();
+            updateInputTools();
+        }
         super.onPause();
     }
 

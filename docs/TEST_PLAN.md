@@ -207,6 +207,8 @@ python scripts/Test-LanEmulator.py --listen 192.168.1.30:8443 --desktop --deskto
 
 ## 外接鼠标与远端光标
 
+在隔离 API 35 模拟器和交互式 Windows 测试桌面运行 `python scripts/Test-LanEmulator.py --listen <Windows局域网地址:端口> --desktop --mouse-latency`。脚本授权本次控制，以合成窗口的颜色标记区分 Windows 光标响应和 Android 视频反馈，输出中位数和 P95。测试期间保持鼠标空闲。用 `node scripts/Test-DesktopInput.js` 检查首个位置立即发送、连续移动合并、通道排空补发和点击后取消旧位置。
+
 在交互测试桌面用 `scripts/Test-LanEmulator.py --listen <Windows局域网地址:端口> --desktop --control --primary-clicks` 检查蓝牙鼠标左键和触屏轻点。脚本在临时全屏测试窗口记录按下、抬起，再由独立输入源留下左键按下状态，分别要求同一会话的两种点击均产生完整的一对事件，并在释放后恢复未按下。去掉 `--control` 后，测试窗口应收不到两种点击。
 
 0.1.36 在主显示器上运行 `Test-EncodedCursor.py --encoder <编码器> --ffmpeg <FFmpeg>`。该用例移动真实 Windows 系统箭头，检查静止测试窗口的 H.264 解码像素，两次采样应分别仅在当前位置出现光标。附加 `--software` 可验证 Media Foundation 路径，`--text-cursor` 可检查浅色背景上的文本指针。Windows 在 150% 缩放的桌面执行 `go test ./apps/windows-host/lan -run TestPhysicalCursorUsesMonitorPixels -count=1 -v`，应读到物理像素坐标。API 35 隔离模拟器的 `Test-LanEmulator.py --desktop --mouse-hover` 用蓝牙总线虚拟鼠标的相对移动报告验证仅观看，追加 `--control` 验证无按键悬停控制及原有输入释放流程。

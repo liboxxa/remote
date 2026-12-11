@@ -60,8 +60,19 @@ window.receiverMouseHover = function (id, x, y) {
 };
 
 window.setReceiverLocalControl = function (id, enabled) {
-    if (session?.id === id && typeof enabled === 'boolean') session.input.useLocalControl(enabled);
+    if (session?.id !== id || typeof enabled !== 'boolean') return;
+    session.input.useLocalControl(enabled);
+    updatePlayout(session);
 };
+
+function updatePlayout(receiver) {
+    const target = receiver.input.active ? 0 : null;
+    for (const track of receiver.peer.getReceivers()) {
+        // Older Chromium versions expose the same preference in seconds. Zero and null work in either unit.
+        const property = 'jitterBufferTarget' in track ? 'jitterBufferTarget' : 'playoutDelayHint';
+        if (property in track && track[property] !== target) track[property] = target;
+    }
+}
 
 window.setReceiverMouseMapping = function (id, swapped) {
     if (session?.id === id && typeof swapped === 'boolean') session.input.mapButtons(swapped);
@@ -504,8 +515,12 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
         const pulse = peer.createDataChannel('romate-health/1', { ordered: false, maxRetransmits: 0 });
         const clipboard = peer.createDataChannel('romate-clipboard/1');
         clipboard.binaryType = 'arraybuffer';
-        const input = openDesktopInput(peer, () => RomateLink.report(id, 'control'),
-            () => RomateLink.report(id, 'control-paused'),
+        function reportControl(state) {
+            updatePlayout(receiver);
+            RomateLink.report(id, state);
+        }
+        const input = openDesktopInput(peer, () => reportControl('control'),
+            () => reportControl('control-paused'),
             () => RomateLink.report(id, 'ended'), () => RomateLink.keyboardRequested(id), localControl);
         const receiver = {
             id, peer, control, pulse, input, clipboard, metrics: null, monitor: null,
@@ -618,6 +633,7 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
         peer.ontrack = event => {
             if (session === receiver) {
                 receiver.remoteMedia.addTrack(event.track);
+                updatePlayout(receiver);
                 if (!screenVideo.srcObject) screenVideo.srcObject = receiver.remoteMedia;
             }
         };

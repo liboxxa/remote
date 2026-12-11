@@ -275,7 +275,7 @@ def verify_audio(adb, find_node, tap, host, executable, resumed=False, legacy=Fa
                     player.terminate()
 
 
-def verify_bluetooth_mouse(adb_command, allow_control, check_hover, click_bounds):
+def verify_bluetooth_mouse(adb_command, allow_control, check_hover, click_bounds, measure_latency):
     from ctypes import byref, c_void_p, windll, wintypes
     win = windll.user32
     win.SetProcessDpiAwarenessContext(c_void_p(-4))
@@ -304,6 +304,11 @@ def verify_bluetooth_mouse(adb_command, allow_control, check_hover, click_bounds
                 return position()
 
             baseline = move(2)  # Wake the new Android pointer device before measuring.
+            if measure_latency:
+                move(5)
+                move(-5)
+                from fixtures.mouse_latency import measure_feedback
+                measure_feedback(adb_command, send, position)
             if check_hover:
                 left = move(-5)
                 right = move(10)
@@ -941,6 +946,7 @@ def main():
     parser.add_argument("--control", action="store_true", help="test control with a dedicated Windows window")
     parser.add_argument("--primary-clicks", action="store_true", help="verify Bluetooth and touch primary clicks in an isolated Windows test window")
     parser.add_argument("--mouse-hover", action="store_true", help="check button-free Bluetooth mouse movement on the isolated emulator")
+    parser.add_argument("--mouse-latency", action="store_true", help="measure approved Bluetooth report to Windows cursor latency")
     parser.add_argument("--virtual-input", action="store_true", help="test keyboard on double-tap and mapped virtual mouse")
     parser.add_argument("--expect-path", choices=("direct", "relay"))
     parser.add_argument("--quality", action="store_true", help="verify live NVENC quality changes and Android decode pacing")
@@ -968,7 +974,7 @@ def main():
         parser.error("--control requires --desktop")
     if args.diagnostics and (args.control or args.deny_session or args.expect_revoked or (args.loss_seconds or 0) >= 25):
         parser.error("--diagnostics requires a regular connected session and clean disconnect")
-    if (args.mouse_hover or args.primary_clicks) and not args.desktop:
+    if (args.mouse_hover or args.primary_clicks or args.mouse_latency) and not args.desktop:
         parser.error("mouse input testing requires --desktop")
     if args.virtual_input and not args.control:
         parser.error("--virtual-input requires --control")
@@ -1077,7 +1083,7 @@ def main():
         adb("shell", "input", "keyevent", "KEYCODE_BACK")
         tap(find_node(lambda n: n.get("text") == "连接" and n.get("enabled") == "true", 12))
 
-    allow_control = args.control or args.session_ui or args.routed_audio
+    allow_control = args.control or args.session_ui or args.routed_audio or args.mouse_latency
     original_mute = None
     if args.manual_route and not args.routed_audio:
         parser.error("--manual-route requires --routed-audio")
@@ -1240,11 +1246,16 @@ def main():
                 raise RuntimeError("Android did not negotiate a 4K decode path")
             if args.expect_path:
                 print(f"Android confirmed the {args.expect_path} WebRTC path.", flush=True)
-            if args.mouse_hover or args.primary_clicks:
+            if args.mouse_hover or args.primary_clicks or args.mouse_latency:
                 bounds = None
                 if args.primary_clicks:
                     bounds = find_node(lambda item: item.get("class") == "android.webkit.WebView")["bounds"]
-                verify_bluetooth_mouse([args.adb, "-s", args.serial], allow_control, args.mouse_hover, bounds)
+                verify_bluetooth_mouse([args.adb, "-s", args.serial], allow_control, args.mouse_hover, bounds, args.mouse_latency)
+                if args.mouse_latency:
+                    report = verify_diagnostics(find_node, tap, expected_path, current=True)
+                    for line in report.splitlines():
+                        if any(label in line for label in ("网络往返时间", "每帧平均", "帧率")):
+                            print(line, flush=True)
             drawer_required = (args.resolution or args.quality or args.full_hd60 or args.qhd60 or args.qhd1600 or args.uhd60
                                or args.displays or args.clipboard
                                or args.files or args.audio_capture)
