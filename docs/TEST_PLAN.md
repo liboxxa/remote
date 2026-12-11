@@ -2,7 +2,7 @@
 
 ## Windows CI 回归
 
-- 共享跑机运行 `python scripts/Test-NvencStream.py --software --shared-cpu`。核对 1080p 码流尺寸、60 FPS 档和连续 180 帧，再在同一会话切到 960×540，测量 180 帧的实际帧率（55.2–62.4 FPS），最后切回 30 FPS。固定性能机器运行 `--software`，在 1080p 下执行同样的帧率门槛。
+- 共享跑机运行 `python scripts/Test-NvencStream.py --software --shared-cpu`。核对 1080p 码流尺寸、60 FPS 档和连续 180 帧，再在同一分辨率切到 30 FPS 并测量 90 帧。两个档位都检查帧率上限，60 档实际吞吐量必须超过 30 档上限（31.2 FPS），切回后必须实际减速。固定性能机器运行 `--software`，1080p60 的验收区间仍为 55.2–62.4 FPS。
 - `Test-WindowsInstaller.ps1` 用发布文件生成隔离的 MSI，验证安装、升级、修复和卸载。更新 WebView2 等随包依赖时，同步检查 MSI 测试输入和 `romate-windows-lan` 工作流产物清单。
 
 | 类别 | 执行场景 |

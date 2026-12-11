@@ -1,6 +1,6 @@
 # 交接
 
-Windows CI 的软件编码日志分别报告全高清吞吐量和 960×540 帧率。复核全高清实时性能时，在固定机器上运行严格模式。 [Windows CI 回归](TEST_PLAN.md#windows-ci-回归)
+Windows CI 的软件编码日志分别报告同一条全高清码流在 60 和 30 FPS 档的实际帧率。复核全高清实时性能时，在固定机器上运行严格模式。 [Windows CI 回归](TEST_PLAN.md#windows-ci-回归)
 
 0.1.46 的公网包位于本地归档目录 `out/release/0.1.46`（Android versionCode 48）。低带宽复测时记录限流规则命中计数和首帧后的解码帧数，重点区分成功配对、出现首帧和持续刷新三个阶段。
 

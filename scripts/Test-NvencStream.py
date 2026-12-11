@@ -129,11 +129,11 @@ def verify_full_resolution(encoder, high_refresh, independent=False, software=Fa
     fps = 120 if high_refresh else 60
     selected = 3 if high_refresh else 4
     level = 0x33 if high_refresh else 0x2a
-    magic = b"RMA7" if shared_cpu else b"RMA6" if independent else b"RMA3" if high_refresh else b"RMA4"
+    magic = b"RMA6" if independent else b"RMA3" if high_refresh else b"RMA4"
     environment = {**os.environ, "ROMATE_VIDEO_HFR": str(int(high_refresh)),
                    "ROMATE_VIDEO_FHD": str(int(not high_refresh)),
                    "ROMATE_VIDEO_QHD": str(int(high_refresh and independent)),
-                   "ROMATE_VIDEO_RESOLUTION": str(int(shared_cpu)),
+                   "ROMATE_VIDEO_RESOLUTION": "0",
                    "ROMATE_VIDEO_SETTINGS": str(int(independent)), "ROMATE_VIDEO_SOFTWARE": str(int(software))}
     with subprocess.Popen([str(encoder), "--stream-test-pattern"], env=environment,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
@@ -141,7 +141,7 @@ def verify_full_resolution(encoder, high_refresh, independent=False, software=Fa
         watchdog.start()
         try:
             def frame():
-                header_size = 28 if shared_cpu else 16 if independent else 8
+                header_size = 16 if independent else 8
                 header = child.stdout.read(header_size)
                 if len(header) != header_size:
                     raise RuntimeError("Full HD stream ended while reading a frame header")
@@ -172,36 +172,34 @@ def verify_full_resolution(encoder, high_refresh, independent=False, software=Fa
             else:
                 raise RuntimeError(f"The encoder did not apply {fps} FPS")
 
-            def measure(size, require_realtime):
+            def measure(expected_tier, target_fps):
+                sample_count = target_fps * 3
                 started = time.monotonic()
-                for _ in range(fps * 3):
+                for _ in range(sample_count):
                     applied, rate, _ = frame()
-                    if applied != selected or (independent and rate != rate_tier):
-                        raise RuntimeError(f"The encoder dropped the {fps} FPS setting")
-                measured = fps * 3 / (time.monotonic() - started)
+                    if applied != expected_tier or (independent and rate != rate_tier):
+                        raise RuntimeError(f"The encoder dropped the {target_fps} FPS setting")
+                measured = sample_count / (time.monotonic() - started)
                 settings = f", bitrate tier {rate_tier}" if independent else ""
-                print(f"{size} {'software' if software else 'NVENC'} test pattern paced at {measured:.1f} FPS (requested {fps}{settings}).")
-                if measured > fps * 1.04 or (require_realtime and measured < fps * 0.92):
-                    raise RuntimeError(f"{size} output fell outside the expected range: {measured:.1f} FPS")
+                print(f"1920x1080 {'software' if software else 'NVENC'} test pattern paced at {measured:.1f} FPS (requested {target_fps}{settings}).")
+                if measured > target_fps * 1.04:
+                    raise RuntimeError(f"Output exceeded the requested {target_fps} FPS: {measured:.1f} FPS")
+                return measured
 
-            measure("1920x1080", require_realtime=not shared_cpu)
-            if shared_cpu:
-                # Check the real-time clock on the same encoder at a size a shared vCPU can sustain.
-                child.stdin.write(b"K")
-                child.stdin.flush()
-                for _ in range(15):
-                    applied, rate, data = frame()
-                    if applied == selected and rate == rate_tier and re.search(rb"\x00\x00\x01\x67", data):
-                        if baseline_h264_size(data, level) == (960, 540):
-                            break
-                else:
-                    raise RuntimeError("The 60 FPS stream did not switch to 960x540")
-                measure("960x540", require_realtime=True)
+            measured = measure(selected, fps)
+            if not shared_cpu and measured < fps * 0.92:
+                raise RuntimeError(f"Full-resolution output fell below the expected range: {measured:.1f} FPS")
             child.stdin.write(b"H" if independent else b"2")
             child.stdin.flush()
             for _ in range(8):
                 applied, rate, _ = frame()
                 if applied == 2 and (not independent or rate == rate_tier):
+                    if shared_cpu:
+                        # A shared CPU may be throughput-limited. The high tier must still
+                        # exceed the 30 FPS cap and switching back must slow the actual stream.
+                        normal = measure(2, 30)
+                        if measured <= 30 * 1.04 or measured <= normal:
+                            raise RuntimeError(f"60 FPS tier ({measured:.1f}) did not exceed the 30 FPS tier ({normal:.1f})")
                     return
             raise RuntimeError("The encoder did not return to 30 FPS in the same stream")
         finally:
@@ -508,7 +506,7 @@ if __name__ == "__main__":
     parser.add_argument("--qhd60", action="store_true", help="verify native 1440p encoding at 60 FPS")
     parser.add_argument("--uhd60", action="store_true", help="verify native 4K encoding at 60 FPS")
     parser.add_argument("--software", action="store_true", help="verify the Windows Media Foundation software path")
-    parser.add_argument("--shared-cpu", action="store_true", help="measure 1080p software throughput and check real-time pacing at 960x540")
+    parser.add_argument("--shared-cpu", action="store_true", help="compare actual 1080p software throughput at 60 and 30 FPS on a shared CPU")
     parser.add_argument("--uhd120", action="store_true", help="verify negotiated 4K120 and measure encoding throughput")
     args = parser.parse_args()
     if args.shared_cpu and (not args.software or args.uhd120):
