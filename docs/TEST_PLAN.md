@@ -185,7 +185,13 @@ python scripts/Test-LanEmulator.py --listen 192.168.1.30:8443 --desktop --deskto
 
 `node scripts/Test-DesktopInput.js` 验证短触留在原光标位置、单指滑动只移动、静止长按松开为右键、长按后移动拖拽、双指轻点为右键及断连释放。双指同向竖滑发送滚轮，改变间距才缩放。缩放保持中点对应的画面，限制在适应窗口的尺寸至四倍。使用实体鼠标时隐藏 Android 叠加光标，切回触屏后恢复。仅观看可双指缩放，会话内切换捕获画面时恢复适应窗口。模拟手指抬起前最后一帧未发、无效触点移动以及重绘后旧位置回跳。Go 用例验证可靠的滑动结束坐标和丢弃上一轮包。
 
+长按边界测试验证 299 毫秒后移动只移动光标，300 毫秒后移动才按下左键。按住不动在 450 毫秒松开仍是普通点击，达到 500 毫秒再松开是右键。`Test-LanEmulator.py --desktop --control --virtual-input` 查询模拟器振动记录，检查两种模式的长按右键未触发 Android 系统触觉反馈。
+
 双指横移按放大后的内容边界裁剪，包含等比例适应窗口后两侧留黑的画面。回归用例放大至两倍，连续滑动至桌面右边缘和左边缘，并检查观看模式下横移和放缩都不会发送键鼠输入。
+
+## 会话流量
+
+运行 `node scripts/Test-ReceiverStats.js` 和 `go test ./apps/windows-host/lan -run TestSessionTraffic` 核对直连、TURN、候选变化及计数重置。用 [TURN 模拟器流程](BUILD_GUIDE.md#在模拟器验证-turn-兜底) 同一会话从直连切到中继，确认本次总量继续增加，服务器流量从 0 B 增加。结束会话并重启应用，从设置打开「流量记录」核对最后一条。`Test-WindowsController.py` 检查 Windows 控制端直连的实时显示和本地持久化。
 
 ## Windows 控制 Windows
 

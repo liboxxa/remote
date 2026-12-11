@@ -50,6 +50,7 @@ namespace Romate.Desktop
         private readonly TextBox codeInput = new TextBox { MaxLength = 63, MinHeight = 34, Margin = new Thickness(0, 6, 0, 13) };
         private readonly PasswordBox password = new PasswordBox { MaxLength = 128, MinHeight = 34, Margin = new Thickness(0, 6, 0, 13) };
         private readonly TextBlock status = new TextBlock { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+        private readonly TextBlock trafficStatus = new TextBlock { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
         private readonly StackPanel form = new StackPanel { MaxWidth = 376, Width = 340,
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         private readonly Button disconnect = new Button { Content = "断开", IsEnabled = false, Padding = new Thickness(12, 5, 12, 5) };
@@ -61,6 +62,7 @@ namespace Romate.Desktop
         private StreamWriter commands;
         private Task browserSetup;
         private int generation;
+        private TrafficHistory.Record traffic;
         private bool ended, starting, sharing, peerSync, closingBrowser, closeReady;
         private string epoch = "", receivedText;
         private string targetCode;
@@ -86,10 +88,14 @@ namespace Romate.Desktop
             DockPanel.SetDock(bar, Dock.Top);
             var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
             DockPanel.SetDock(actions, Dock.Right);
-            foreach (var item in new FrameworkElement[] { sync, sound, disconnect }) {
+            var history = new Button { Content = "流量记录", Padding = disconnect.Padding };
+            history.Click += delegate { TrafficHistory.Show(this, profile); };
+            foreach (var item in new FrameworkElement[] { history, sync, sound, disconnect }) {
                 item.Margin = new Thickness(12, 0, 0, 0); actions.Children.Add(item);
             }
-            bar.Children.Add(actions); bar.Children.Add(status); root.Children.Add(bar);
+            var indicators = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            indicators.Children.Add(status); indicators.Children.Add(trafficStatus);
+            bar.Children.Add(actions); bar.Children.Add(indicators); root.Children.Add(bar);
             var content = new Grid();
             content.Children.Add(browser);
             form.Children.Add(new TextBlock { Text = "设备 ID 或邀请链接" });
@@ -138,6 +144,7 @@ namespace Romate.Desktop
             if (!automatic && !approval && password.Password.Length == 0) automatic = true;
             string secret = approval || automatic ? "" : password.Password;
             int attempt = ++generation;
+            traffic = TrafficHistory.Start(false);
             targetCode = code;
             starting = true;
             form.Visibility = Visibility.Collapsed;
@@ -248,9 +255,14 @@ namespace Romate.Desktop
                 case "video":
                     if (!sharing) {
                         sharing = true; browser.Visibility = Visibility.Visible; browser.Focus();
+                        trafficStatus.Text = traffic.Summary();
+                        trafficStatus.Visibility = Visibility.Visible;
                         if (ConnectedDevice != null) ConnectedDevice(targetCode);
                     }
                     status.Text = value;
+                    break;
+                case "traffic":
+                    if (traffic != null && traffic.Update(message)) trafficStatus.Text = traffic.Summary();
                     break;
                 case "status": status.Text = value; break;
                 case "recovering":
@@ -336,6 +348,9 @@ namespace Romate.Desktop
 
         private void Finish(string reason, bool release)
         {
+            TrafficHistory.Save(profile, traffic);
+            traffic = null;
+            trafficStatus.Visibility = Visibility.Collapsed;
             starting = false;
             generation++;
             if (release || worker != null) Post("stop", null);

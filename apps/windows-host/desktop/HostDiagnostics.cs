@@ -39,6 +39,7 @@ namespace Romate.Desktop
 
         private void FinishDiagnostic(string label)
         {
+            FinishTraffic();
             if (diagnosticTimer == null) return;
             diagnosticTimer.Stop();
             RecordDiagnostic(label);

@@ -1,6 +1,6 @@
-# Romate
+# Remote
 
-Romate 面向 Android 手机和平板控制 Windows 10/11，目标是高清、低延迟、稳定的局域网和公网远程桌面。当前支持经 Windows 主机确认的局域网观看和键鼠控制，跨网邀请、ICE 和 TURN 已进入集成验证。
+Remote 面向 Android 手机和平板控制 Windows 10/11，目标是高清、低延迟、稳定的局域网和公网远程桌面。当前支持经 Windows 主机确认的局域网观看和键鼠控制，跨网邀请、ICE 和 TURN 已进入集成验证。试用客户端沿用 Romate 安装和更新标识。
 
 - [进度](docs/PROGRESS.md) · [任务](docs/TASKS.md) · [交接](docs/HANDOFF.md) · [路线](docs/ROADMAP.md)
 - [背景](docs/PROJECT_BACKGROUND.md) · [需求](docs/REQUIREMENTS.md) · [架构](docs/ARCHITECTURE.md) · [技术选型](docs/TECH_STACK.md)
@@ -20,9 +20,10 @@ Romate 面向 Android 手机和平板控制 Windows 10/11，目标是高清、�
 - 在设备列表选择「重命名」可给设备设置本机别名，Android 的入口在设备右侧的「⋯」。可在改名窗口恢复默认名称。 [设备重命名](docs/TEST_PLAN.md#设备重命名)
 - 一次性邀请仍可通过两端设置使用。 [跨网部署](docs/DEPLOYMENT.md)
 - Android 收到桌面画面后自动全屏。点右上角可调节控制模式、画质、帧率及分辨率。键鼠模式可用虚拟按键、左右键映射和系统键盘。两端符合硬件条件时可使用 1440p60、4K60 或 1080p120。 [画质档位](docs/MEDIA_PIPELINE.md#局域网实时路径)
-- Android 单指滑动从当前光标位置继续移动，长按后移动可拖拽。双指左右滑可平移至放大画面的两侧，上下滑滚动内容，捏合或张开缩放。双指轻点和静止长按松开可右键。连接时收起虚拟键鼠，可从侧栏打开。双击 Windows 编辑框可用 Android 原生键盘直接输入。 [触控手势](docs/TEST_PLAN.md#触控手势)
+- Android 单指滑动从当前光标位置继续移动，静止按住 300 毫秒后滑动可拖拽。双指左右滑可平移至放大画面的两侧，上下滑滚动内容，捏合或张开缩放。双指轻点，或单指静止按住 500 毫秒后松开，可触发右键。远程画面上的长按没有振动反馈。连接时收起虚拟键鼠，可从侧栏打开。双击 Windows 编辑框可用 Android 原生键盘直接输入。 [触控手势](docs/TEST_PLAN.md#触控手势)
 - 获授权的会话默认进入控制模式，并同步新复制的纯文本。Windows 设置可关闭键鼠或剪贴板授权，Android 侧栏的「控制模式」和「剪贴板」可独立关闭相应功能。 [权限与剪贴板](docs/TEST_PLAN.md#文本剪贴板)
 - Android 会话左上角显示实际画质、直连或中继、帧率和延迟，侧栏「连接诊断」提供更多指标。Windows 的「设置 → 连接诊断」显示本机授权与会话事件。断开后，两端可查看、复制或清除最近一份报告。 [验收](docs/TEST_PLAN.md#连接诊断)
+- Android 和 Windows 会话状态显示本次收发流量与服务器中继流量估算。「设置 → 流量记录」显示本机最近 100 个有流量的会话。 [流量统计](docs/NETWORK_DESIGN.md#会话流量统计)
 - Windows 有多块可采集的显示器时，可在 Android 会话侧栏点「显示器」切换。获准控制时，Android 显示新画面后才恢复键鼠。 [显示器切换](docs/MEDIA_PIPELINE.md#显示器切换)
 - Windows 采集诊断：编译并运行 DXGI 探针，生成 H.264 验证片段。
 - Android 本地解码诊断：在 Android 11+ 真机或模拟器播放验证片段，观察解码器和输出帧数。

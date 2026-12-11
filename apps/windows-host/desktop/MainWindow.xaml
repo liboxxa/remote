@@ -364,6 +364,8 @@
                             <TextBlock x:Name="PanelTitle" Text="开始连接" FontSize="19" FontWeight="SemiBold" />
                             <TextBlock x:Name="SessionText" Text="开始共享后，将一次性邀请交给 Android。每次连接都需要在这台电脑确认。"
                                        Foreground="{StaticResource Muted}" Margin="0,13,0,0" LineHeight="22" />
+                            <TextBlock x:Name="SharingTraffic" Foreground="{StaticResource Muted}" Margin="0,5,0,0"
+                                       TextWrapping="Wrap" Visibility="Collapsed" />
                             <Border x:Name="InvitationBox" Background="#F2F5FA" CornerRadius="8" Padding="12,10" Margin="0,14,0,0" Visibility="Collapsed">
                                 <TextBlock x:Name="InviteText" FontFamily="Consolas" Foreground="#26354B" MaxHeight="66" TextTrimming="CharacterEllipsis" />
                             </Border>

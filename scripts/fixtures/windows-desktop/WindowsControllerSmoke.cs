@@ -30,11 +30,22 @@ namespace Romate.Desktop
             var code = Field<TextBox>(controller, "codeInput");
             var password = Field<PasswordBox>(controller, "password");
             var status = Field<TextBlock>(controller, "status");
+            var traffic = Field<TextBlock>(controller, "trafficStatus");
+            string profile = (string)values["profile"];
             var browser = Field<WebView2>(controller, "browser");
             Exception failure = null;
             var deadline = DateTime.UtcNow.AddSeconds(45);
             var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
-            controller.Closed += delegate { app.Shutdown(failure == null ? 0 : 1); };
+            controller.Closed += delegate {
+                if (failure == null) {
+                    try {
+                        var history = Json.Deserialize<List<TrafficHistory.Record>>(File.ReadAllText(Path.Combine(profile, "traffic-history.json")));
+                        if (history.Count == 0 || history[0].Bytes <= 0 || history[0].RelayBytes != 0 || history[0].Sharing)
+                            throw new InvalidOperationException("Windows did not save direct controller traffic with zero TURN bytes.");
+                    } catch (Exception error) { failure = error; }
+                }
+                app.Shutdown(failure == null ? 0 : 1);
+            };
             timer.Tick += async delegate {
                 if (DateTime.UtcNow > deadline) {
                     failure = new InvalidOperationException("Windows receiver timed out: " + status.Text);
@@ -47,6 +58,8 @@ namespace Romate.Desktop
                 try {
                     if (status.Text.StartsWith("键鼠控制") != inputExpected || !status.Text.Contains((string)values["route"]))
                         throw new InvalidOperationException("Unexpected Windows session authorization or path: " + status.Text);
+                    if (traffic.Visibility != Visibility.Visible || traffic.Text.Contains("—") || !traffic.Text.EndsWith("服务器≈0 B"))
+                        throw new InvalidOperationException("Unreported Windows direct traffic: " + traffic.Text);
                     Console.WriteLine("Windows decoded video and showed the authorized scope and ICE route.");
                     if (inputExpected && values.ContainsKey("x")) {
                         int x = Convert.ToInt32(values["x"], CultureInfo.InvariantCulture);

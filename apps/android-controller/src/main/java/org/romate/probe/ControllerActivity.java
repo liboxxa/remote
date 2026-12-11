@@ -75,6 +75,7 @@ public class ControllerActivity extends Activity {
     private TextView status;
     private TextView metrics;
     private SessionDiagnostics diagnostics;
+    private SessionTraffic traffic;
     private Button metricsToggle;
     private Button sessionSettings;
     private View settingsDrawer;
@@ -258,6 +259,8 @@ public class ControllerActivity extends Activity {
             if (diagnostics != null) diagnostics.show();
         });
         addSessionAction(toolbar, diagnosticButton, appearance);
+        var trafficButton = appearance.button("流量记录", false, false);
+        trafficButton.setOnClickListener(view -> SessionTraffic.show(this));
         inputKeyboard = appearance.button("键盘", false, false);
         inputKeyboard.setContentDescription("会话设置 · 键盘");
         inputKeyboard.setVisibility(View.GONE);
@@ -336,6 +339,7 @@ public class ControllerActivity extends Activity {
         stage.addView(landing, new FrameLayout.LayoutParams(-1, -1));
 
         receiver = new WebView(this);
+        receiver.setHapticFeedbackEnabled(false);
         receiver.setBackgroundColor(0xff171a20);
         receiver.setVisibility(View.INVISIBLE);
         receiver.setClipToOutline(true);
@@ -399,6 +403,7 @@ public class ControllerActivity extends Activity {
         disconnect.setVisibility(View.GONE);
         disconnect.setOnClickListener(view -> disconnectByUser());
         addSessionAction(toolbar, disconnect, appearance);
+        addSessionAction(toolbar, trafficButton, appearance);
         addSpaced(layout, footer, appearance.dp(12), -2);
 
         layout.setFocusableInTouchMode(true);
@@ -593,6 +598,7 @@ public class ControllerActivity extends Activity {
             return;
         }
         diagnostics = new SessionDiagnostics(this);
+        traffic = new SessionTraffic();
         invitation.setText("");
         header.setVisibility(View.GONE);
         landing.setVisibility(View.GONE);
@@ -664,6 +670,10 @@ public class ControllerActivity extends Activity {
     }
 
     private void stop(String reason, String diagnosticEvent) {
+        if (traffic != null) {
+            traffic.finish(this);
+            traffic = null;
+        }
         if (diagnostics != null) {
             diagnostics.finish(diagnosticEvent);
             diagnostics = null;
@@ -1275,6 +1285,13 @@ public class ControllerActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void updateTraffic(int id, long bytes, long relayBytes) {
+            runOnUiThread(() -> {
+                if (id == generation && traffic != null) traffic.update(bytes, relayBytes);
+            });
+        }
+
+        @JavascriptInterface
         public void updateVideo(int id, int frames, int width, int height, String path, String protocol,
                                 int rttMillis, int decodedFps, String sample) {
             if (frames > 0 && width > 0 && width <= 3840 && height > 0 && height <= 2160) {
@@ -1298,8 +1315,9 @@ public class ControllerActivity extends Activity {
                                 (independentSettings ? RATE_LABELS[appliedQuality + 1] : QUALITY_LABELS[appliedQuality + 1]);
                         String connection = route.isEmpty() ? "连接方式检测中" : route + transport;
                         String latency = rttMillis >= 0 ? " · " + rttMillis + " ms" : "";
-                        metrics.setText(width + "×" + height + quality + pacing + "\n" + connection + latency);
-                        metrics.setContentDescription(description);
+                        String usage = traffic.summary();
+                        metrics.setText(width + "×" + height + quality + pacing + "\n" + connection + latency + "\n" + usage);
+                        metrics.setContentDescription(description + " · " + usage);
                         metrics.setVisibility(showMetrics ? View.VISIBLE : View.GONE);
                     }
                 });

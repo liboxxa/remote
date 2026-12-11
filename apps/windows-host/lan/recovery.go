@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pion/webrtc/v4"
@@ -32,6 +33,7 @@ type sessionRecovery struct {
 	files     *sessionFiles
 	restart   chan<- restartRequest
 	report    hostEvents
+	peerRelay atomic.Uint64
 
 	mu            sync.Mutex
 	connected     bool
@@ -109,6 +111,12 @@ func (s *sessionRecovery) state(state webrtc.PeerConnectionState) {
 }
 
 func (s *sessionRecovery) message(channel *webrtc.DataChannel, message string, now time.Time) {
+	if value, ok := strings.CutPrefix(message, "traffic/relay/"); ok {
+		if bytes, err := strconv.ParseUint(value, 10, 53); err == nil {
+			s.peerRelay.Store(bytes)
+		}
+		return
+	}
 	if strings.HasPrefix(message, "probe/") {
 		s.pulseReply(message, now)
 		return

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.23)
-project(romate_windows LANGUAGES CXX)
+project(Remote LANGUAGES CXX)
 
 if(NOT WIN32 OR NOT MSVC)
     message(FATAL_ERROR "The Windows probe requires MSVC and the Windows SDK")

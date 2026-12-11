@@ -18,19 +18,21 @@ import (
 const maxDesktopSettings = 16 * 1024
 
 type hostEvent struct {
-	Type      string                    `json:"type"`
-	Text      string                    `json:"text,omitempty"`
-	Code      string                    `json:"code,omitempty"`
-	Control   bool                      `json:"control,omitempty"`
-	Audio     bool                      `json:"audio,omitempty"`
-	Clipboard bool                      `json:"clipboard,omitempty"`
-	Files     bool                      `json:"files,omitempty"`
-	Size      int64                     `json:"size,omitempty"`
-	Offset    int64                     `json:"offset,omitempty"`
-	Password  bool                      `json:"password,omitempty"`
-	Dashboard *rendezvous.HostDashboard `json:"dashboard,omitempty"`
-	Temporary string                    `json:"temporary,omitempty"`
-	Fixed     bool                      `json:"fixed,omitempty"`
+	Type       string                    `json:"type"`
+	Text       string                    `json:"text,omitempty"`
+	Code       string                    `json:"code,omitempty"`
+	Control    bool                      `json:"control,omitempty"`
+	Audio      bool                      `json:"audio,omitempty"`
+	Clipboard  bool                      `json:"clipboard,omitempty"`
+	Files      bool                      `json:"files,omitempty"`
+	Size       int64                     `json:"size,omitempty"`
+	Offset     int64                     `json:"offset,omitempty"`
+	Bytes      uint64                    `json:"bytes,omitempty"`
+	RelayBytes uint64                    `json:"relayBytes,omitempty"`
+	Password   bool                      `json:"password,omitempty"`
+	Dashboard  *rendezvous.HostDashboard `json:"dashboard,omitempty"`
+	Temporary  string                    `json:"temporary,omitempty"`
+	Fixed      bool                      `json:"fixed,omitempty"`
 }
 
 type hostEvents func(hostEvent)

@@ -270,6 +270,7 @@ namespace Romate.Desktop
                 menu.Items.Add(control);
                 menu.Items.Add(clipboard);
                 menu.Items.Add(DiagnosticMenuItem());
+                menu.Items.Add(TrafficMenuItem());
                 menu.Items.Add(UpdateMenuItem());
                 var pause = new MenuItem { Header = "暂停接收连接" };
                 pause.Click += delegate { StopShare(); };
@@ -287,6 +288,7 @@ namespace Romate.Desktop
                 menu.Items.Add(resume);
                 menu.Items.Add(setup);
                 menu.Items.Add(DiagnosticMenuItem());
+                menu.Items.Add(TrafficMenuItem());
                 menu.Items.Add(UpdateMenuItem());
                 menu.IsOpen = true;
                 return;
@@ -595,6 +597,7 @@ namespace Romate.Desktop
                         "已核验设备签名和连接密码。" : "已在 Windows 确认本次共享。");
                     break;
                 case "sharing":
+                    sharingTraffic = TrafficHistory.Start(true);
                     clipboardSyncPreferred = true;
                     sharingScope = Flag(data, "control") ? "桌面和键鼠控制" : "桌面观看";
                     if (Flag(data, "audio")) sharingScope += " · 已授权系统声音";
@@ -603,6 +606,12 @@ namespace Romate.Desktop
                     RecordDiagnostic("会话已连接");
                     diagnosticScope = sharingScope;
                     Status("共享中", "已连接", sharingScope);
+                    Ui<TextBlock>("SharingTraffic").Text = sharingTraffic.Summary();
+                    Ui<TextBlock>("SharingTraffic").Visibility = Visibility.Visible;
+                    break;
+                case "traffic":
+                    if (sharingTraffic != null && sharingTraffic.Update(data))
+                        Ui<TextBlock>("SharingTraffic").Text = sharingTraffic.Summary();
                     break;
                 case "clipboard-ready":
                     var epoch = Text(data, "code");

@@ -1,4 +1,4 @@
-# Romate 开发约定
+# Remote 开发约定
 
 先阅读 README、docs/PROGRESS.md、docs/TASKS.md、docs/HANDOFF.md 和当前任务涉及的设计文档。检查分支、差异、构建和环境，保留已有改动。
 

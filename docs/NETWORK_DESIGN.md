@@ -1,5 +1,13 @@
 # 网络设计
 
+## 会话流量统计
+
+安卓和 Windows 主控从 WebRTC 的 ICE 候选对采样双向字节数，Windows 被控端从 Pion 采样。会话期间按候选对累计增量，保留已结束路径的计数。直连只计入本次流量。每经一跳 TURN，将这一跳的入站和出站计入服务器流量估算。重连和切换路径保留本次累计量。 [WebRTC 计数口径](https://w3c.github.io/webrtc-stats/#dom-rtcicecandidatepairstats-bytesreceived)
+
+Windows 被控端结合控制端从自身 ICE 候选看到的服务器估算，覆盖 Pion 只观测到远端 NAT 映射的情况。双端对同一会话的估算取较大值。 [会话协议](PROTOCOL.md)
+
+客户端可见的统计口径为已报告的 WebRTC 数据量，包括媒体与数据通道。服务器估算聚焦 TURN 转发，信令、协议封装和云服务计费口径独立。记录保存在本机，最多 100 条，只保留会话开始时间、流量计数和 Windows 角色。
+
 ICE 评估局域网和可用的 IPv6 直连、STUN UDP 穿透和 TURN 中继。公网测试覆盖 IPv4/IPv6、CGNAT、UDP 受限、TURN UDP 和 TURN TCP/TLS。网络变化测试 ICE Restart 与重新协商。通过候选对统计记录路径、协议、RTT、抖动和流量。
 
 媒体、输入、剪贴板和文件分配在数据平面。鉴权、设备状态、信令和审计保留在控制平面。按候选路径观察实际拥塞和切换结果。 [RFC 8445](https://www.rfc-editor.org/rfc/rfc8445.html) · [RFC 8835](https://www.rfc-editor.org/rfc/rfc8835.html)

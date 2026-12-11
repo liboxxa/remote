@@ -8,6 +8,8 @@ Android 校验会话证书指纹、有时效的证书及 IP 主机名，经 TLS 
 
 媒体使用 H.264 Constrained Baseline，RTP 90000 Hz，WebRTC DTLS-SRTP 和局域网 UDP ICE。在远端打开可靠有序的 `romate-session/1` 数据通道前，Windows 编码进程保持停用。该通道接受文本 `stop`，客户端可主动终止会话。主机可输入 `stop` 或按 Ctrl+C，连接失败、协商超时和 Android 退至后台也会结束当前会话。
 
+已连接的控制端在 `romate-session/1` 发送 `traffic/relay/<累计字节>`，帮助 Windows 被控端识别只在远端可见的 TURN。消息包含十进制 53 位无符号整数，当前会话内有效。Windows 在本地总量的四倍内取双端估算的较大值，不叠加。此消息只影响流量显示和本地历史。 [统计口径](NETWORK_DESIGN.md#会话流量统计)
+
 ## Windows 编码进程管道
 
 标准输出以四字节 ASCII `RMA1` 至 `RMA7` 开头，随后为两个 32 位无符号小端尺寸。宽高为偶数，保留原始比例。普通管道上限为 1280×720。每个访问单元包含 32 位无符号小端码流长度、在 `RMA2` 及更新版本中出现的 32 位无符号小端生效帧率档位，以及至多 1 MiB 的 Annex B H.264 字节。主机写入 ASCII `0`、`1`、`2` 请求 15、24、30 FPS。`RMA1` 保留 30 FPS 样本节拍。编码进程约每两秒插入带 SPS/PPS 的 IDR，换档也请求 IDR。管道仅存在于 Windows 进程之间。

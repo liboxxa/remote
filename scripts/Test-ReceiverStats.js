@@ -56,4 +56,23 @@ report = stats.sample({ ...timed, id: 'new-video', timestamp: 5000 }, undefined,
 assert.equal(report.decodedFps, null, 'do not calculate a rate across recovery');
 assert.equal(report.family, null, 'do not infer family when the address is masked');
 assert.equal(report.transportBytes, null);
-console.log('Verified WebRTC diagnostic rates, path changes, missing fields and address redaction.');
+
+const traffic = vm.runInNewContext(source + '\nnew ReceiverTraffic();');
+const paths = new Map([
+    ['local', local], ['remote', remote], ['turn1', { candidateType: 'relay' }], ['turn2', { candidateType: 'relay' }]
+]);
+function totals(id, timestamp, a, b, bytesSent, bytesReceived) {
+    paths.set(id, { type: 'candidate-pair', id, timestamp, localCandidateId: a, remoteCandidateId: b, bytesSent, bytesReceived });
+    return traffic.sample(paths);
+}
+assert.equal(totals('direct', 1000, 'local', 'remote', 100, 900), true);
+assert.deepEqual([traffic.total, traffic.relay], [1000, 0]);
+assert.equal(totals('turn', 2000, 'local', 'turn1', 25, 175), true);
+assert.deepEqual([traffic.total, traffic.relay], [1200, 400]);
+assert.equal(totals('direct', 2100, 'local', 'remote', 100, 1000), true, 'late bytes on previous route still count');
+assert.equal(totals('turn', 1900, 'local', 'turn1', 0, 150), false, 'ignore out-of-order samples');
+assert.equal(totals('turn', 3000, 'local', 'turn1', 2, 18), true, 'a fresh counter after ICE restart counts once');
+assert.equal(totals('both-relay', 4000, 'turn2', 'turn1', 10, 90), true);
+assert.equal(totals('unknown', 5000, 'missing', 'turn1', 10, 90), false);
+assert.deepEqual([traffic.total, traffic.relay], [1420, 840]);
+console.log('Verified WebRTC diagnostics and session traffic for direct paths, TURN, route changes, and counter resets.');

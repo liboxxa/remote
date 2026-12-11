@@ -477,6 +477,7 @@ public final class AccountActivity extends Activity {
             SessionDiagnostics.showLatest(this);
             return true;
         });
+        menu.getMenu().add("流量记录").setOnMenuItemClickListener(item -> { SessionTraffic.show(this); return true; });
         menu.getMenu().add(updates.menuTitle()).setOnMenuItemClickListener(item -> {
             updates.open();
             return true;

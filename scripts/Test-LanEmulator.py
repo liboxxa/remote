@@ -437,6 +437,13 @@ def verify_control(adb, find_node, tap, host, dimensions, virtual_input=False):
                     set_mouse_mapping("标准左右键")
                     tap(find_node(lambda item: item.get("text") == "关闭设置"))
                     print("Android opened its keyboard on an editable Windows field and mapped a virtual right click.", flush=True)
+
+                    def long_press_vibrations():
+                        history = adb("shell", "dumpsys", "vibrator_manager").partition("Recent vibrations:")[2]
+                        return {line for line in history.partition("Aggregated vibration history:")[0].splitlines()
+                                if "org.romate.probe " in line and "performHapticFeedback(constant=0)" in line}
+
+                    haptics_before = long_press_vibrations()
                     for mode in ("触屏", "键鼠"):
                         center = video_point(desktop_point)
                         if win.GetAncestor(win.WindowFromPoint(desktop_point), 2) != handle:
@@ -452,8 +459,10 @@ def verify_control(adb, find_node, tap, host, dimensions, virtual_input=False):
                         if after.count("left-down") != before.count("left-down"):
                             raise RuntimeError("Android long press sent a left click before its right click")
                         tap(find_node(lambda item: item.get("text") == "Esc"))
+                    if long_press_vibrations() - haptics_before:
+                        raise RuntimeError("Android requested system haptic feedback for a remote long press")
                     set_control_mode("触屏")
-                    print("Long presses sent only right clicks in direct touch and touchpad modes.", flush=True)
+                    print("Long presses sent only right clicks without system haptics in both touch modes.", flush=True)
                     return
                 center = video_point(desktop_point)
                 down, up = [read_events().count(event) for event in ("left-down", "left-up")]

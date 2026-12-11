@@ -142,6 +142,7 @@ assert.equal(panel.hidden, true);
 input.transport(true);
 message('enabled');
 
+input.mapButtons(false);
 const rightClick = [[2, 1], [2, 0]];
 {
     let start = sent.length;
@@ -150,6 +151,12 @@ const rightClick = [[2, 1], [2, 0]];
     advance(now + 500);
     pointer('pointerup', 1, 360);
     assert.deepEqual(clicks(start), rightClick, 'long press sends exactly one semantic right click');
+
+    start = sent.length;
+    pointer('pointerdown', 1, 360);
+    advance(now + 450);
+    pointer('pointerup', 1, 360);
+    assert.deepEqual(clicks(start), [[0, 1], [0, 0]], 'a stationary hold below the right-click threshold still clicks normally');
 
     start = sent.length;
     pointer('pointerdown', 1, 360);
@@ -170,7 +177,6 @@ const rightClick = [[2, 1], [2, 0]];
     assert.deepEqual(clicks(start), [], 'moving two fingers does not fire a click');
 }
 
-input.mapButtons(false);
 input.transport(false);
 input.transport(true);
 message('enabled');
@@ -182,6 +188,7 @@ tap(1200, now + 100);
 assert.equal(clickX(), 20000, 'the next touch starts from the last position');
 let start = sent.length;
 pointer('pointerdown', 1, 370);
+advance(now + 299);
 pointer('pointermove', 1, 390);
 flushMotion();
 const moved = new DataView(sent.at(-1)).getUint16(8, true);
@@ -195,10 +202,10 @@ assert.equal(clickX(), moved, 'lifting and touching elsewhere keeps the last mov
 
 start = sent.length;
 pointer('pointerdown', 1, 370);
-advance(now + 500);
+advance(now + 300);
 assert.deepEqual(clicks(start), [], 'the hold arms dragging without a press');
 pointer('pointermove', 1, 390);
-assert.deepEqual(clicks(start), [[0, 1]], 'movement after a hold starts a left drag');
+assert.deepEqual(clicks(start), [[0, 1]], 'movement after a 300 ms hold starts a left drag');
 assert.equal(clickX(), moved);
 pointer('pointerup', 1, 390);
 assert.deepEqual(clicks(start), [[0, 1], [0, 0]]);

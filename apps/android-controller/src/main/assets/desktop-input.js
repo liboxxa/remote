@@ -6,7 +6,8 @@ const textEntry = document.querySelector('#remote-text');
 const remoteCursor = document.querySelector('#remote-cursor');
 const virtualMouse = document.querySelector('#virtual-mouse');
 const characters = new TextEncoder();
-const longPressMs = 500;
+const dragHoldMs = 300;
+const rightClickHoldMs = 500;
 const twoFingerTapMs = 450;
 const dragThreshold = 8;
 const scrollStep = 32;
@@ -523,7 +524,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
             if (Math.hypot(event.clientX - drag.start.x, event.clientY - drag.start.y) < dragThreshold) return;
             lastTap = undefined;
             drag.moved = true;
-            if (performance.now() - drag.startedAt >= longPressMs) {
+            if (performance.now() - drag.startedAt >= dragHoldMs) {
                 drag.button = takeButton(0);
                 pointerAction(2, cursor, drag.button, true);
             }
@@ -559,7 +560,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         }
         const position = previous.touches ? cursor : coordinates(event, true) ?? previous.position;
         if (previous.touches && !previous.moved) {
-            if (performance.now() - previous.startedAt >= longPressMs) touchRightClick(previous);
+            if (performance.now() - previous.startedAt >= rightClickHoldMs) touchRightClick(previous);
             else {
                 const button = takeButton(0);
                 clickAt(position, button);

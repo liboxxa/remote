@@ -128,6 +128,9 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 		if lifetime.Err() != nil {
 			return
 		}
+		if report != nil {
+			defer startTrafficReport(peer, recovery)()
+		}
 		video := sources.video
 		videoModes := receiverVideoModes(offerSDP)
 		status := func(message string) bool {

@@ -313,6 +313,14 @@ async function reportStats(receiver) {
     }
     try {
         const stats = await receiver.peer.getStats();
+        if (session !== receiver) return;
+        if (receiver.traffic.sample(stats)) {
+            RomateLink.updateTraffic(receiver.id, receiver.traffic.total, receiver.traffic.relay);
+        }
+        if (receiver.traffic.relay > receiver.reportedRelayBytes &&
+            sendSession(receiver.control, 'traffic/relay/' + receiver.traffic.relay)) {
+            receiver.reportedRelayBytes = receiver.traffic.relay;
+        }
         const reports = [...stats.values()];
         const inbound = reports.find(report =>
             report.type === 'inbound-rtp' && report.kind === 'video' &&
@@ -498,6 +506,8 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
             audioOnDemand: false, audioSequence: 0, sentAudioSequence: 0,
             qualityMode: '', qualityTiers: '', qualitySample: null, pendingQuality: null, videoSettings: null,
             stats: new ReceiverStats(),
+            traffic: new ReceiverTraffic(),
+            reportedRelayBytes: 0,
             resolutionMode: '', pendingResolution: null,
             displays: [], displayActive: '', displayWaiting: false,
             highRefresh, fullHD, ultraHD, quadHD, ultraHD60

@@ -26,6 +26,7 @@
         updateResolution() {},
         updateQuality(_, mode, applied) { appliedQuality = rates[applied] || ''; },
         updateVideoSettings(_, rate, fps, applied) { appliedQuality = rates[applied] || ''; },
+        updateTraffic(_, bytes, relayBytes) { if (running) send('traffic', '', { bytes, relayBytes }); },
         updateVideo(_, frames, width, height, path, protocol, rtt, fps) {
             if (!running || frames <= 0) return;
             const route = path === 'relay' ? '中继' : path === 'direct' ? '直连' : '';

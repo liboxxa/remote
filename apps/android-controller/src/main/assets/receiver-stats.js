@@ -49,6 +49,37 @@ class ReceiverStats {
     }
 }
 
+class ReceiverTraffic {
+    constructor() {
+        this.pairs = new Map();
+        this.total = 0;
+        this.relay = 0;
+    }
+
+    sample(stats) {
+        let changed = false;
+        for (const pair of stats.values()) {
+            if (pair.type !== 'candidate-pair') continue;
+            const local = stats.get(pair.localCandidateId)?.candidateType;
+            const remote = stats.get(pair.remoteCandidateId)?.candidateType;
+            const sent = statsNumber(pair.bytesSent);
+            const received = statsNumber(pair.bytesReceived);
+            if (!local || !remote || sent === null || received === null || !sent && !received) continue;
+            const previous = this.pairs.get(pair.id);
+            if (previous && pair.timestamp <= previous.timestamp) continue;
+            const delta = (previous && sent >= previous.sent ? sent - previous.sent : sent) +
+                (previous && received >= previous.received ? received - previous.received : received);
+            this.pairs.set(pair.id, { timestamp: pair.timestamp, sent, received });
+            if (!delta) continue;
+            const hops = Number(local === 'relay') + Number(remote === 'relay');
+            this.total += delta;
+            this.relay += delta * 2 * hops;
+            changed = true;
+        }
+        return changed;
+    }
+}
+
 function statsDelta(current, previous) {
     const elapsed = current?.timestamp - previous?.timestamp;
     const comparable = current?.id === previous?.id && elapsed > 0 && elapsed <= 3000;
