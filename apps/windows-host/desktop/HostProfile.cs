@@ -57,6 +57,7 @@ namespace Romate.Desktop
             public string Registration { get; set; }
             public bool? Control { get; set; }
             public bool Audio { get; set; }
+            public bool? AutoPlayRemoteAudio { get; set; }
             public bool Clipboard { get; set; }
             public bool Files { get; set; }
             public bool PasswordAccess { get; set; }
@@ -73,6 +74,7 @@ namespace Romate.Desktop
                 Registration = Ui<PasswordBox>("DeviceToken").Password.Trim(),
                 Control = Ui<CheckBox>("EnableControl").IsChecked == true,
                 Audio = Ui<CheckBox>("EnableAudio").IsChecked == true,
+                AutoPlayRemoteAudio = Ui<CheckBox>("AutoPlayRemoteAudio").IsChecked == true,
                 Clipboard = Ui<CheckBox>("EnableClipboard").IsChecked == true,
                 Files = Ui<CheckBox>("EnableFiles").IsChecked == true,
                 PasswordAccess = Ui<CheckBox>("PasswordAccess").IsChecked == true
@@ -104,6 +106,7 @@ namespace Romate.Desktop
                 Ui<PasswordBox>("DeviceToken").Password = saved.Registration ?? "";
                 Ui<CheckBox>("EnableControl").IsChecked = saved.Control ?? true;
                 Ui<CheckBox>("EnableAudio").IsChecked = saved.Audio && Ui<CheckBox>("EnableAudio").IsEnabled;
+                Ui<CheckBox>("AutoPlayRemoteAudio").IsChecked = saved.AutoPlayRemoteAudio ?? true;
                 Ui<CheckBox>("EnableClipboard").IsChecked = saved.Clipboard;
                 Ui<CheckBox>("EnableFiles").IsChecked = saved.Files;
                 Ui<CheckBox>("PasswordAccess").IsChecked = saved.PasswordAccess;

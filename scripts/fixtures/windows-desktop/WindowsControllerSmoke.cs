@@ -24,7 +24,7 @@ namespace Romate.Desktop
             owner.Show();
             owner.Hide();
             var controller = new ControllerWindow(owner, program, (string)values["signal"], (string)values["certificate"],
-                (string)values["profile"], null, "");
+                (string)values["profile"], null, "", () => !values.ContainsKey("mute"));
             controller.WindowStartupLocation = WindowStartupLocation.Manual;
             controller.Left = 16; controller.Top = 16; controller.Width = 800; controller.Height = 540;
             var code = Field<TextBox>(controller, "codeInput");
@@ -61,6 +61,18 @@ namespace Romate.Desktop
                     if (traffic.Visibility != Visibility.Visible || traffic.Text.Contains("—") || !traffic.Text.EndsWith("服务器≈0 B"))
                         throw new InvalidOperationException("Unreported Windows direct traffic: " + traffic.Text);
                     Console.WriteLine("Windows decoded video and showed the authorized scope and ICE route.");
+                    if (values.ContainsKey("audio") && (bool)values["audio"]) {
+                        var sound = Field<CheckBox>(controller, "sound");
+                        bool shouldPlay = !viewing && !values.ContainsKey("mute");
+                        if (sound.IsEnabled == viewing || (sound.IsChecked == true) != shouldPlay)
+                            throw new InvalidOperationException("Unexpected Windows audio grant or switch state.");
+                        string playing = await browser.ExecuteScriptAsync(
+                            "(() => { const v = document.querySelector('video'); return !v.muted && !v.paused; })()");
+                        if ((playing == "true") != shouldPlay)
+                            throw new InvalidOperationException("Windows player did not apply the audio preference.");
+                        if (shouldPlay) sound.IsChecked = false;
+                        Console.WriteLine("Windows receiver applied the approved playback preference.");
+                    }
                     if (inputExpected && values.ContainsKey("x")) {
                         int x = Convert.ToInt32(values["x"], CultureInfo.InvariantCulture);
                         int y = Convert.ToInt32(values["y"], CultureInfo.InvariantCulture);

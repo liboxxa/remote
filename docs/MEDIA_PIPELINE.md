@@ -39,4 +39,6 @@ Windows 列出由 NVIDIA 适配器驱动的活动 DXGI 输出，优先共享可�
 
 Windows 为每次会话单独批准系统音频。两端支持按需控制时，Android 开启声音后，独立采集进程通过 WASAPI Loopback 读取默认播放端点，转换为 48 kHz 双声道。PCM 队列最多缓存三个 20 毫秒帧，libopus 以 96 kbps 为目标码率输出 20 毫秒包。Pion 将 Opus 和 H.264 通过同一个 WebRTC 会话发送。采集进程停止时仍可继续观看视频。 [WASAPI 环回采集](https://learn.microsoft.com/en-us/windows/win32/coreaudio/loopback-recording) · [Opus RTP 封装](https://www.rfc-editor.org/rfc/rfc7587.html)
 
-Android 收到审批后的音频能力后显示「开启声音」。静音会立即关闭 Android 播放，同时请求 Windows 停止采集和发送。Windows 发回采集结束回执，断开会话时也会回收采集进程。 [声音控制协议](PROTOCOL.md#系统音频控制) · [音频验收步骤](TEST_PLAN.md#windows-系统声音)
+双端协商声音转播后，获准远程控制的接收端默认开启播放。Windows 用独立进程静音当前默认输出，采集器按同一设备 ID 读取环回音频。守护进程借助主机持有的管道判断会话是否存活，关闭声音、会话结束或主机进程退出后，释放自己设置的静音。原先已静音的设备继续静音，音量百分比保持原值。检测到默认输出切换时，先释放旧设备再选择新设备。
+
+Android 首页「设置」中的「远程控制时在本机播放声音」控制下次连接的默认行为。Windows 控制端的对应设置是「控制其他电脑时在本机播放声音」。仅观看时，接收端在收到声音授权后显示「开启声音」。静音会立即关闭 Android 播放，同时请求 Windows 停止采集和发送。Windows 发回采集结束回执，断开会话时也会回收采集进程。 [声音控制协议](PROTOCOL.md#系统音频控制) · [音频验收步骤](TEST_PLAN.md#windows-系统声音)

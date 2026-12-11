@@ -116,6 +116,7 @@ func run(parent context.Context, address, signaling, ca, encoder, audioCapture s
 			return errors.New("audio capture executable does not exist")
 		}
 		sources.audio = processSource(path, os.Stderr, readAudio)
+		sources.routedAudio = routedAudioSource(path, os.Stderr)
 	}
 	ctx, stop := context.WithCancel(parent)
 	defer stop()
@@ -309,6 +310,7 @@ func (approval sessionApproval) sources(sources sessionSources) sessionSources {
 	sources.rememberedAccess = approval.rememberedAccess
 	if !approval.audio {
 		sources.audio = nil
+		sources.routedAudio = nil
 	}
 	if !approval.clipboard {
 		sources.clipboard = nil

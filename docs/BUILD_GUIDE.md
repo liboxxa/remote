@@ -143,7 +143,7 @@ Windows 启动共享前勾选「文件传输」，确认连接时批准该权限
 
 在现有 CMake 配置命令中加入 `-DROMATE_BUILD_AUDIO:BOOL=ON`，再构建 `romate-audio-capture`。首次构建下载并校验固定版本的 libopus。`romate-audio-capture.exe` 和 `libopus-COPYING.txt` 位于 Windows Release 目录。
 
-在 Windows 主机的局域网或跨网启动命令中加上 `-audio-capture ./out/windows/Release/romate-audio-capture.exe`。核对双方屏幕上的码后，`allow-audio <核对码>` 分享画面和系统声音，`control-audio <核对码>` 同时授权键鼠。`control-audio` 需要启动时指定 `-enable-control`。原有 `allow` 和 `control` 可继续单独批准画面或键鼠。新版两端连接后，Android 点击「开启声音」才启动 Windows 采集，点击「静音」关闭播放并暂停发送。
+在 Windows 主机的局域网或跨网启动命令中加上 `-audio-capture ./out/windows/Release/romate-audio-capture.exe`。核对双方屏幕上的码后，`allow-audio <核对码>` 分享画面和系统声音，`control-audio <核对码>` 同时授权键鼠。`control-audio` 需要启动时指定 `-enable-control`。原有 `allow` 和 `control` 可继续单独批准画面或键鼠。从 0.1.38 起，双端升级并批准控制和声音后，默认自动转到控制端播放。仅观看或关闭自动播放时可以手动开启。点击「静音」会关闭播放、停止采集并恢复被控端原来的静音状态。
 
 ```powershell
 python scripts/Test-LanEmulator.py --listen <Windows地址和端口> --desktop --audio-capture out/windows/Release/romate-audio-capture.exe

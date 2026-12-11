@@ -65,7 +65,7 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 	if sources.files != nil {
 		recovery.files = &sessionFiles{desktop: sources.files, ctx: lifetime}
 	}
-	if accepts, onDemand := acceptsSystemAudio(offerSDP); sources.audio != nil && accepts {
+	if accepts, onDemand, routing := acceptsSystemAudio(offerSDP); sources.audio != nil && accepts {
 		audio, err := webrtc.NewTrackLocalStaticRTP(opusCodec, "system-audio", "romate")
 		if err != nil {
 			return "", nil, err
@@ -73,7 +73,13 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 		if err := addSessionTrack(peer, audio, nil); err != nil {
 			return "", nil, err
 		}
-		recovery.audio = newSessionAudio(onDemand, captureOpus(audio, sources.audio))
+		source := sources.audio
+		routed := routing && factory != nil && sources.routedAudio != nil
+		if routed {
+			source = sources.routedAudio
+		}
+		recovery.audio = newSessionAudio(onDemand, captureOpus(audio, source))
+		recovery.audio.routed = routed
 	}
 	peer.OnConnectionStateChange(recovery.state)
 	videoModes := receiverVideoModes(offerSDP)

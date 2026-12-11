@@ -479,6 +479,12 @@ public final class AccountActivity extends Activity {
         });
         menu.getMenu().add("流量记录").setOnMenuItemClickListener(item -> { SessionTraffic.show(this); return true; });
         var videoPreferences = getSharedPreferences("session-view-v1", MODE_PRIVATE);
+        menu.getMenu().add("远程控制时在本机播放声音")
+                .setCheckable(true).setChecked(videoPreferences.getBoolean("auto-route-audio", true))
+                .setOnMenuItemClickListener(item -> {
+                    videoPreferences.edit().putBoolean("auto-route-audio", !item.isChecked()).apply();
+                    return true;
+                });
         menu.getMenu().add("连接时优先分辨率（最高 60 FPS）")
                 .setCheckable(true).setChecked(videoPreferences.getBoolean("prefer-resolution", false))
                 .setOnMenuItemClickListener(item -> {

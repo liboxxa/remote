@@ -164,6 +164,7 @@ namespace Romate.Desktop
             addresses.ItemsSource = LocalAddresses();
             if (addresses.Items.Count != 0) addresses.SelectedIndex = 0;
             Ui<CheckBox>("EnableAudio").IsEnabled = File.Exists(ProgramPath("romate-audio-capture.exe"));
+            Ui<CheckBox>("EnableAudio").IsChecked = rememberSettings && Ui<CheckBox>("EnableAudio").IsEnabled;
             Ui<CheckBox>("PasswordAccess").Checked += delegate { SelectMode(); };
             Ui<CheckBox>("PasswordAccess").Unchecked += delegate { SelectMode(); };
             if (rememberSettings)
@@ -266,8 +267,21 @@ namespace Romate.Desktop
                 control.Click += delegate { EditControlAccess(); };
                 var clipboard = new MenuItem { Header = Ui<CheckBox>("EnableClipboard").IsChecked == true ?
                     "关闭剪贴板共享" : "启用剪贴板共享", IsEnabled = idle };
-                clipboard.Click += delegate { EditClipboardAccess(); };
+                clipboard.Click += delegate { EditSharingOption("EnableClipboard"); };
+                var audio = new MenuItem { Header = Ui<CheckBox>("EnableAudio").IsChecked == true ?
+                    "关闭系统声音共享" : "启用系统声音共享", IsEnabled = idle && File.Exists(ProgramPath("romate-audio-capture.exe")) };
+                audio.Click += delegate { EditSharingOption("EnableAudio"); };
+                var autoPlay = Ui<CheckBox>("AutoPlayRemoteAudio");
+                var playback = new MenuItem { Header = "控制其他电脑时在本机播放声音", IsCheckable = true,
+                    IsChecked = autoPlay.IsChecked == true, IsEnabled = idle };
+                playback.Click += delegate {
+                    autoPlay.IsChecked = playback.IsChecked;
+                    pendingProfile = CurrentProfile();
+                    SavePendingProfile();
+                };
                 menu.Items.Add(control);
+                menu.Items.Add(audio);
+                menu.Items.Add(playback);
                 menu.Items.Add(clipboard);
                 menu.Items.Add(DiagnosticMenuItem());
                 menu.Items.Add(TrafficMenuItem());
@@ -354,10 +368,10 @@ namespace Romate.Desktop
             StopShare();
         }
 
-        private void EditClipboardAccess()
+        private void EditSharingOption(string name)
         {
             if (!running || stopping || Ui<TextBlock>("StateLabel").Text != "在线") return;
-            var option = Ui<CheckBox>("EnableClipboard");
+            var option = Ui<CheckBox>(name);
             option.IsChecked = option.IsChecked != true;
             resumeAfterStop = true;
             StopShare();
@@ -579,7 +593,7 @@ namespace Romate.Desktop
                     var clipboard = Ui<CheckBox>("GrantClipboard");
                     var files = Ui<CheckBox>("GrantFiles");
                     control.IsChecked = rememberSettings && Flag(data, "control");
-                    audio.IsChecked = false;
+                    audio.IsChecked = control.IsChecked == true && Flag(data, "audio");
                     clipboard.IsChecked = rememberSettings && Flag(data, "clipboard");
                     files.IsChecked = false;
                     control.Visibility = Flag(data, "control") ? Visibility.Visible : Visibility.Collapsed;

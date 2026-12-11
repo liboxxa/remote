@@ -41,7 +41,8 @@
             if (!running) return;
             switch (state) {
                 case 'checking': case 'restart-pending': case 'restart-accepted': case 'restart-relay':
-                case 'audio-playback': case 'audio-stopped': case 'audio-failed': case 'connected': return;
+                case 'audio-playback': case 'audio-stopped': case 'connected': return;
+                case 'audio-enabled': case 'audio-failed': send(state); return;
                 case 'control': control = true; return;
                 case 'control-paused': control = false; return;
                 case 'recovering': send('recovering'); return;
@@ -58,7 +59,8 @@
                 running = true;
                 control = false;
                 appliedQuality = '';
-                window.connectReceiver(1, data || [], true, false, true, false, true);
+                window.connectReceiver(1, data.servers || [], true, false, true, false, true, false,
+                    true, false, data.playAudio);
                 break;
             case 'answer': window.acceptReceiverAnswer(1, data); break;
             case 'restart-ready': window.armReceiverRestart(1); break;

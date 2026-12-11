@@ -41,7 +41,8 @@ def disconnect_session(adb, find_node, tap):
         x1, y1, x2, y2 = map(int, re.findall(r"\d+", pane["bounds"]))
         x = str((x1 + x2) // 2)
         margin = (y2 - y1) // 5
-        adb("shell", "input", "swipe", x, str(y2 - margin), x, str(y1 + margin), "350")
+        for _ in range(2):
+            adb("shell", "input", "swipe", x, str(y2 - margin), x, str(y1 + margin), "350")
         button = find_node(disconnect_button, 8)
     tap(button)
 
@@ -208,8 +209,10 @@ def audio_processes(host, executable):
     return Path(executable).name.casefold() in {name.strip().casefold() for name in output.splitlines()}
 
 
-def verify_audio(adb, find_node, tap, host, executable, resumed=False, legacy=False):
-    play = find_node(lambda item: item.get("text") == "开启声音" and item.get("enabled") == "true", 20)
+def verify_audio(adb, find_node, tap, host, executable, resumed=False, legacy=False, auto=False, original_mute=None):
+    from fixtures.endpoint_mute import default_endpoint_muted
+    label = "静音" if auto else "开启声音"
+    play = find_node(lambda item: item.get("text") == label and item.get("enabled") == "true", 20)
     pid = adb("shell", "pidof", "org.romate.probe").strip()
     if not pid.isdecimal():
         raise RuntimeError("could not identify the Android controller process")
@@ -222,9 +225,9 @@ def verify_audio(adb, find_node, tap, host, executable, resumed=False, legacy=Fa
     stopped = log.count("Windows system audio stopped")
     if resumed and baseline == 0:
         raise RuntimeError("Android did not record audio playback before recovery")
-    if not resumed and baseline != 0:
+    if not auto and not resumed and baseline != 0:
         raise RuntimeError("Android started playing audio before the audio switch was enabled")
-    if not legacy and audio_processes(host, executable):
+    if not auto and not legacy and audio_processes(host, executable):
         raise RuntimeError("Windows was capturing system audio while the switch was off")
     Path("out").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="romate-audio-", dir="out") as directory:
@@ -239,9 +242,16 @@ def verify_audio(adb, find_node, tap, host, executable, resumed=False, legacy=Fa
         ], env={**os.environ, "ROMATE_TEST_SOUND": str(fixture)},
                 creationflags=subprocess.CREATE_NO_WINDOW) as player:
             try:
-                tap(play)
+                if not auto:
+                    tap(play)
+                if original_mute is not None:
+                    deadline = time.monotonic() + 5
+                    while not default_endpoint_muted():
+                        if time.monotonic() >= deadline:
+                            raise RuntimeError("The Windows playback endpoint was not muted")
+                        time.sleep(0.05)
                 deadline = time.monotonic() + 10
-                while audio_log().count("Decoded system audio playing") == baseline:
+                while audio_log().count("Decoded system audio playing") <= (0 if auto else baseline):
                     if time.monotonic() >= deadline:
                         raise RuntimeError("Android did not report decoded non-silent system audio")
                     time.sleep(0.25)
@@ -257,6 +267,8 @@ def verify_audio(adb, find_node, tap, host, executable, resumed=False, legacy=Fa
                     time.sleep(0.25)
                 if audio_processes(host, executable):
                     raise RuntimeError("Windows retained the audio capture process after muting")
+                if original_mute is not None and default_endpoint_muted() != original_mute:
+                    raise RuntimeError("Windows did not restore its previous mute state")
                 print("Android decoded non-silent Opus; Windows stopped capture after mute.", flush=True)
             finally:
                 if player.poll() is None:
@@ -844,6 +856,8 @@ def main():
     parser.add_argument("--host", default="out/windows/Release/romate-lan-host.exe")
     parser.add_argument("--encoder", default="out/windows/Release/romate-nvenc-probe.exe")
     parser.add_argument("--audio-capture", help="verify an opted-in Windows system audio session")
+    parser.add_argument("--routed-audio", action="store_true", help="approve control and verify automatic sound routing")
+    parser.add_argument("--manual-route", action="store_true", help="expect the controller's automatic sound preference to be off")
     parser.add_argument("--withhold-audio", action="store_true", help="approve video while withholding system audio")
     parser.add_argument("--legacy-audio", action="store_true", help="verify local mute against a host without capture control")
     parser.add_argument("--desktop", action="store_true", help="verify the actual supervised desktop")
@@ -996,7 +1010,15 @@ def main():
         adb("shell", "input", "keyevent", "KEYCODE_BACK")
         tap(find_node(lambda n: n.get("text") == "连接" and n.get("enabled") == "true", 12))
 
-    allow_control = args.control or args.session_ui
+    allow_control = args.control or args.session_ui or args.routed_audio
+    original_mute = None
+    if args.manual_route and not args.routed_audio:
+        parser.error("--manual-route requires --routed-audio")
+    if args.routed_audio:
+        if not args.audio_capture or not args.desktop_events:
+            parser.error("--routed-audio requires --audio-capture and --desktop-events")
+        from fixtures.endpoint_mute import default_endpoint_muted
+        original_mute = default_endpoint_muted()
     if args.desktop_events:
         command = [args.host, "-desktop-ui"]
         settings = dict(address=args.listen or "", signal=args.signal or "", certificate=args.signal_ca or "",
@@ -1191,7 +1213,8 @@ def main():
                     raise RuntimeError("Android exposed audio for a viewing-only approval")
                 print("Android displayed video with system audio withheld by Windows.", flush=True)
             elif args.audio_capture:
-                verify_audio(adb, find_node, tap, host, args.audio_capture, legacy=args.legacy_audio)
+                verify_audio(adb, find_node, tap, host, args.audio_capture, legacy=args.legacy_audio,
+                             auto=allow_control and not (args.legacy_audio or args.manual_route), original_mute=original_mute)
                 if not args.legacy_audio and not args.restart_ports:
                     verify_audio(adb, find_node, tap, host, args.audio_capture, resumed=True)
             if args.control:
@@ -1319,6 +1342,11 @@ def main():
             diagnostic_route = "中继" if args.restart_relay else {"direct": "直连", "relay": "中继"}.get(args.expect_path)
             if args.diagnostics:
                 verify_diagnostics(find_node, tap, diagnostic_route, current=True, recovered=bool(args.loss_seconds))
+            if args.routed_audio and not args.withhold_audio:
+                tap(find_node(lambda n: n.get("text") == "开启声音"))
+                find_node(lambda n: n.get("text") == "静音")
+                if not audio_processes(host, args.audio_capture) or not default_endpoint_muted():
+                    raise RuntimeError("The audio route was not active before disconnect")
             if args.stop_on_host:
                 host_command("stop")
                 find_node(lambda n: n.get("text") == "主机会话已结束。", 18)
@@ -1331,6 +1359,8 @@ def main():
                 host_event("closed")
             if host.wait(timeout=12) != 0:
                 raise RuntimeError("Windows host did not exit cleanly")
+            if args.routed_audio and default_endpoint_muted() != original_mute:
+                raise RuntimeError("Disconnect did not restore the original endpoint mute state")
             print(f"{'Windows Stop' if args.stop_on_host else 'Android disconnect'} ended the session.", flush=True)
             if args.diagnostics:
                 adb("shell", "am", "force-stop", "org.romate.probe")

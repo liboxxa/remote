@@ -249,6 +249,14 @@ public class ControllerActivity extends Activity {
         displayButton.setVisibility(View.GONE);
         displayButton.setOnClickListener(view -> showDisplays());
         addSessionAction(toolbar, displayButton, appearance);
+        audioButton = appearance.button("开启声音", false, false);
+        audioButton.setVisibility(View.GONE);
+        audioButton.setOnClickListener(view -> {
+            playAudio = !playAudio;
+            audioButton.setText(playAudio ? "静音" : "开启声音");
+            receiver.evaluateJavascript("window.setReceiverAudio(" + generation + "," + playAudio + ")", null);
+        });
+        addSessionAction(toolbar, audioButton, appearance);
         var sessionPreferences = getSharedPreferences("session-view-v1", MODE_PRIVATE);
         clipboardPreferred = sessionPreferences.getBoolean("clipboard-sync", true);
         localViewOnly = sessionPreferences.getBoolean("local-view-only", false);
@@ -434,14 +442,6 @@ public class ControllerActivity extends Activity {
         statusBar.setBackground(appearance.glass());
         status = appearance.label("先在 Windows 启动 Romate 主机。", 13, SessionAppearance.MUTED, false);
         statusBar.addView(status, new LinearLayout.LayoutParams(-1, -2));
-        audioButton = appearance.button("开启声音", false, false);
-        audioButton.setVisibility(View.GONE);
-        audioButton.setOnClickListener(view -> {
-            playAudio = !playAudio;
-            audioButton.setText(playAudio ? "静音" : "开启声音");
-            receiver.evaluateJavascript("window.setReceiverAudio(" + generation + "," + playAudio + ")", null);
-        });
-        addSessionAction(toolbar, audioButton, appearance);
         clipboardButton = appearance.button("剪贴板", false, false);
         clipboardButton.setVisibility(View.GONE);
         clipboardButton.setOnClickListener(view -> showClipboard());
@@ -693,7 +693,9 @@ public class ControllerActivity extends Activity {
                                 + (offered instanceof WanOffer) + "," + canReceiveHighRefresh
                                 + "," + canReceiveFullHD + "," + canReceiveUltraHD + "," + canReceiveQuadHD
                                 + "," + canReceiveUltraHD60 + "," + (sessionResumed && !localViewOnly)
-                                + "," + canReceiveQHD1600 + ")", null);
+                                + "," + canReceiveQHD1600 + "," + (!localViewOnly &&
+                                    getSharedPreferences("session-view-v1", MODE_PRIVATE).getBoolean("auto-route-audio", true))
+                                + ")", null);
                     }
                 });
             } catch (Exception failure) {
@@ -1515,6 +1517,9 @@ public class ControllerActivity extends Activity {
                 }
                 if ("audio-ready".equals(message)) {
                     audioButton.setVisibility(View.VISIBLE);
+                } else if ("audio-enabled".equals(message)) {
+                    playAudio = true;
+                    audioButton.setText("静音");
                 } else if ("audio-playback".equals(message)) {
                     if (playAudio) Log.i("RomateAudio", "Decoded system audio playing");
                 } else if ("audio-stopped".equals(message)) {

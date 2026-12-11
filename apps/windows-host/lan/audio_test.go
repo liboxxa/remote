@@ -43,19 +43,23 @@ func TestAudioRequiresSeparateApproval(t *testing.T) {
 func TestAudioOfferMatchesOpus(t *testing.T) {
 	offer := "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n" +
 		"m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=recvonly\r\na=rtpmap:111 opus/48000/2\r\n"
-	if accepts, onDemand := acceptsSystemAudio(offer); !accepts || onDemand {
+	if accepts, onDemand, route := acceptsSystemAudio(offer); !accepts || onDemand || route {
 		t.Fatal("legacy Opus receiver was not recognized")
 	}
 	withControl := strings.Replace(offer, "m=audio", "a=x-romate-audio-control:1\r\nm=audio", 1)
-	if accepts, onDemand := acceptsSystemAudio(withControl); !accepts || !onDemand {
+	if accepts, onDemand, route := acceptsSystemAudio(withControl); !accepts || !onDemand || route {
 		t.Fatal("on-demand Opus receiver was not recognized")
+	}
+	withRoute := strings.Replace(withControl, "m=audio", "a=x-romate-audio-route:1\r\nm=audio", 1)
+	if accepts, onDemand, route := acceptsSystemAudio(withRoute); !accepts || !onDemand || !route {
+		t.Fatal("routed Opus receiver was not recognized")
 	}
 	for _, invalid := range []string{
 		strings.Replace(offer, "a=recvonly", "a=sendonly", 1),
 		strings.Replace(offer, "opus/48000/2", "PCMU/8000", 1),
 		strings.Replace(offer, "m=audio 9", "m=audio 0", 1),
 	} {
-		if accepts, _ := acceptsSystemAudio(invalid); accepts {
+		if accepts, _, _ := acceptsSystemAudio(invalid); accepts {
 			t.Fatal("unexpected approval for incompatible audio offer")
 		}
 	}

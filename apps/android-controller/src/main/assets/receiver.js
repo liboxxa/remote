@@ -41,7 +41,7 @@ window.receiverFilePicker = function (id, open) {
 
 window.setReceiverAudio = function (id, enabled) {
     const receiver = session;
-    if (receiver?.id !== id || !receiver.audioReady) return;
+    if (receiver?.id !== id || !receiver.audioReady || receiver.playAudio === enabled) return;
     receiver.playAudio = enabled;
     receiver.audioLogged = false;
     screenVideo.muted = !enabled || Boolean(receiver.recovering);
@@ -235,6 +235,12 @@ function sendAudioRequest(receiver) {
 }
 
 function handleAudioMessage(receiver, message) {
+    if (message === 'audio/route/1' && receiver.audioOnDemand && receiver.autoRouteAudio) {
+        receiver.autoRouteAudio = false;
+        window.setReceiverAudio(receiver.id, true);
+        RomateLink.report(receiver.id, 'audio-enabled');
+        return;
+    }
     if (message === 'audio/1') {
         receiver.audioOnDemand = true;
         receiver.audioReady = true;
@@ -490,7 +496,7 @@ function describeReceiver(sdp, { highRefresh, fullHD, ultraHD, quadHD, ultraHD60
 
 window.connectReceiver = async function (id, iceServers = [], signalRestart = false, highRefresh = false,
                                          fullHD = false, ultraHD = false, quadHD = false, ultraHD60 = false,
-                                         localControl = true, qhd1600 = false) {
+                                         localControl = true, qhd1600 = false, autoRouteAudio = true) {
     window.stopReceiver();
     try {
         const peer = new RTCPeerConnection({ iceServers });
@@ -507,7 +513,7 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
             supported: false, lastProbe: 0, recovering: 0, resumeFrames: null,
             canRestart: false, restartRound: 0, nextRound: 1, tryRestartAfter: 0, remoteSDP: null,
             remoteMedia: new MediaStream(), audioReady: false, playAudio: false, audioLogged: false, audioEnergy: 0,
-            audioOnDemand: false, audioSequence: 0, sentAudioSequence: 0,
+            autoRouteAudio, audioOnDemand: false, audioSequence: 0, sentAudioSequence: 0,
             qualityMode: '', qualityTiers: '', qualitySample: null, pendingQuality: null, videoSettings: null,
             stats: new ReceiverStats(),
             traffic: new ReceiverTraffic(),
@@ -635,7 +641,7 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
         const offer = await localOffer(peer, iceServers.length ? 15000 : 8000);
         if (session?.id === id) {
             const description = describeReceiver(offer.sdp, receiver)
-                .replace(/^m=/m, 'a=x-romate-video-cursor:1\r\na=x-romate-audio-control:1\r\na=x-romate-video-settings:1\r\na=x-romate-saved-access:1\r\n' +
+                .replace(/^m=/m, 'a=x-romate-video-cursor:1\r\na=x-romate-audio-control:1\r\na=x-romate-audio-route:1\r\na=x-romate-video-settings:1\r\na=x-romate-saved-access:1\r\n' +
                     (typeof screenVideo.requestVideoFrameCallback === 'function' ? 'a=x-romate-resolution:1\r\n' : '') +
                     (ultraHD ? 'a=x-romate-uhd:1\r\n' : '') +
                     (ultraHD60 ? 'a=x-romate-uhd60:1\r\n' : '') +

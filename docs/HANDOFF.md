@@ -1,5 +1,7 @@
 # 交接
 
+0.1.38 的双端包和签名清单位于 `out/release/0.1.38`，已发布到公网更新渠道。系统声音转播由双端协商。Windows 使用独立静音进程和按端点 ID 启动的 WASAPI 采集进程。静音进程的 stdin 由 Go 会话持有，退出或管道关闭后恢复原状态。Windows 已保存的声音权限在升级时保留，若此前关闭，在首页「设置」选「启用系统声音共享」。Android 和 Windows 控制端各自保存下次控制时的自动播放偏好。复测命令见 [系统声音验收](TEST_PLAN.md#windows-系统声音)。
+
 0.1.37 的双端试用包及签名清单位于 `out/release/0.1.37`，已在现有公网渠道发布。双端通过独立 SDP 属性协商 1600p60。Android 首页画质偏好保存在 `session-view-v1`，在下次连接生成 offer 时生效。对照测试和帧率数据见 [性能基线](PERFORMANCE.md)。
 
 0.1.36 已在公网更新渠道上线。后续每次提升产品版本，在同次交付中完成签发、发布和公网回读校验，步骤见 [已有渠道发布下一版](BUILD_GUIDE.md#已有渠道发布下一版)。本次签名清单、MSI、APK 和校验文件位于 `out/release/0.1.36`。双端更新后重连。Windows 的位置采样与输入坐标换算均在线程级每显示器 DPI 上下文中完成；可用 `TestPhysicalCursorUsesMonitorPixels` 在 150% 缩放的桌面复测鼠标切回触屏的坐标。在交互式 Windows 桌面运行 `scripts/Test-EncodedCursor.py --encoder <编码器> --ffmpeg <FFmpeg>`，可对照新旧编码器的实际像素。在隔离 API 35 模拟器运行 `Test-LanEmulator.py --listen <局域网地址:端口> --desktop --mouse-hover`，追加 `--control` 验证授权控制。

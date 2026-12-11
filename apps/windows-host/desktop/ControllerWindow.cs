@@ -26,7 +26,8 @@ namespace Romate.Desktop
             string origin = Ui<TextBox>("SignalAddress").Text.Trim();
             if (origin.Length == 0) { Detail("信令服务尚未配置。"); return; }
             controllerWindow = new ControllerWindow(window, ProgramPath("romate-lan-host.exe"), origin,
-                Ui<TextBox>("CertificatePath").Text.Trim(), ProfileDirectory, code, deviceCode);
+                Ui<TextBox>("CertificatePath").Text.Trim(), ProfileDirectory, code, deviceCode,
+                () => Ui<CheckBox>("AutoPlayRemoteAudio").IsChecked == true);
             controllerWindow.ConnectedDevice += delegate(string connected) { RememberControllerDevice(origin, connected); };
             controllerWindow.Closed += delegate { controllerWindow = null; TryAutomaticUpdate(); };
             controllerWindow.Show();
@@ -45,6 +46,7 @@ namespace Romate.Desktop
             { "/desktop-input.js", "text/javascript" }, { "/file-transfer.js", "text/javascript" }
         };
         private readonly string program, signal, certificate, profile, localCode;
+        private readonly Func<bool> autoPlayAudio;
         private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 128 * 1024 };
         private readonly WebView2 browser = new WebView2 { Visibility = Visibility.Hidden };
         private readonly TextBox codeInput = new TextBox { MaxLength = 63, MinHeight = 34, Margin = new Thickness(0, 6, 0, 13) };
@@ -70,10 +72,11 @@ namespace Romate.Desktop
         internal event Action<string> ConnectedDevice;
 
         internal ControllerWindow(Window owner, string program, string signal, string certificate, string profile,
-                                  string code, string localCode)
+                                  string code, string localCode, Func<bool> autoPlayAudio)
         {
             this.program = program; this.signal = signal; this.certificate = certificate;
             this.profile = profile; this.localCode = localCode;
+            this.autoPlayAudio = autoPlayAudio;
             Owner = owner;
             Title = "Romate · 远程控制";
             Width = 1000; Height = 660; MinWidth = 510; MinHeight = 405;
@@ -179,7 +182,8 @@ namespace Romate.Desktop
         private async Task SetupBrowser()
         {
             if (browser.CoreWebView2 != null) { await pageReady.Task; return; }
-            var environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(profile, "controller-web"));
+            var options = new CoreWebView2EnvironmentOptions("--autoplay-policy=no-user-gesture-required");
+            var environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(profile, "controller-web"), options);
             if (ended) return;
             await browser.EnsureCoreWebView2Async(environment);
             if (ended) return;
@@ -230,7 +234,10 @@ namespace Romate.Desktop
                     Finish(error == "password-required" ? "请输入设备密码，或申请被控端确认。" : error, false);
                     break;
                 case "status": status.Text = value as string; break;
-                case "candidates": browser.Visibility = Visibility.Visible; Post("candidates", value); break;
+                case "candidates":
+                    browser.Visibility = Visibility.Visible;
+                    Post("candidates", new { servers = value, playAudio = autoPlayAudio() });
+                    break;
                 case "answer":
                 case "restart-ready":
                 case "restart-candidates":
@@ -271,6 +278,8 @@ namespace Romate.Desktop
                     break;
                 case "ended": Finish(value.Length == 0 ? "连接已结束。" : value, true); break;
                 case "audio-ready": sound.IsEnabled = true; break;
+                case "audio-enabled": sound.IsChecked = true; break;
+                case "audio-failed": sound.IsChecked = false; status.Text = "系统声音中断，可重新勾选声音。"; break;
                 case "clipboard": SetClipboardEpoch(ClipboardEpoch.IsMatch(value) ? value : ""); break;
                 case "clipboard-peer":
                     if (Text(message, "epoch") == epoch) { peerSync = value == "1"; UpdateClipboard(); }

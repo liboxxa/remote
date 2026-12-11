@@ -339,7 +339,8 @@
                                 </StackPanel>
                             </StackPanel>
                             <TextBlock x:Name="CapabilitiesLabel" Text="可在确认时授权" Style="{StaticResource FieldLabel}" Margin="0,17,0,1" />
-                            <CheckBox x:Name="EnableAudio" Content="系统声音" />
+                            <CheckBox x:Name="EnableAudio" Content="允许共享系统声音（远程控制时在控制端播放）" />
+                            <CheckBox x:Name="AutoPlayRemoteAudio" Content="控制其他电脑时在本机播放声音" IsChecked="True" />
                             <CheckBox x:Name="EnableClipboard" Content="允许文本剪贴板共享与同步" />
                             <CheckBox x:Name="EnableFiles" Content="文件传输" />
                             </StackPanel>
@@ -400,7 +401,7 @@
                             <TextBlock x:Name="ApprovalPeer" Foreground="{StaticResource Muted}" TextTrimming="CharacterEllipsis" MaxHeight="38" />
                             <TextBlock Text="这次连接的权限" Style="{StaticResource FieldLabel}" Margin="0,12,0,1" />
                             <CheckBox x:Name="GrantControl" Content="允许键鼠控制" />
-                            <CheckBox x:Name="GrantAudio" Content="分享系统声音" />
+                            <CheckBox x:Name="GrantAudio" Content="分享系统声音（远程控制时本机静音）" />
                             <CheckBox x:Name="GrantClipboard" Content="允许交换剪贴板文字" />
                             <CheckBox x:Name="GrantFiles" Content="允许双向文件传输" />
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">

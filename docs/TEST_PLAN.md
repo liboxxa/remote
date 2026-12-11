@@ -245,6 +245,8 @@ python scripts/Test-LanEmulator.py --listen 192.168.1.30:8443 --desktop --deskto
 
 ## Windows 系统声音
 
+- 在隔离 Android 模拟器使用 `--desktop --desktop-events --audio-capture <音频采集程序> --routed-audio`，批准键鼠和系统声音。检查进入会话后自动播放、Windows 默认播放设备静音、Android 解码出非静音测试音，关闭后 Windows 恢复原静音状态。
 - 在隔离 Android 模拟器用 `--desktop --audio-capture <音频采集程序>` 验证实际桌面与系统声音。Windows 批准 `allow-audio` 后，脚本先确认采集进程尚未启动，再播放短时合成音，打开 Android 声音，检查实际正在播放的解码音轨出现非静音能量。随后静音，等候 Windows 停发回执并检查该进程已经退出。再开启声音后重复检测。与旧端点混用时，`--legacy-audio` 验证原有的接收端静音。
 - 另用 `--withhold-audio` 保留可用采集程序并选择 `allow`，核对仍能播放桌面画面且 Android 未提供声音开关。Go 测试验证审批命令、音频 SDP 和管道帧边界。
+- 关闭首页的自动播放设置，用同一命令追加 `--manual-route` 检查手动开启。交互测试桌面可运行 `python scripts/Test-AudioRouteGuard.py <音频采集程序>`，脚本短暂切换默认端点静音，分别验证初始开声与静音状态下正常停止和主机异常退出后的恢复，并还原测试前状态。
 - 分别测量真机扬声器、默认输出设备切换、长时间音画同步和端到端时延。 [构建和运行](BUILD_GUIDE.md#windows-系统声音)

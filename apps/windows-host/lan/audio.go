@@ -33,12 +33,13 @@ var opusCodec = webrtc.RTPCodecCapability{
 	SDPFmtpLine: "sprop-stereo=1",
 }
 
-func acceptsSystemAudio(raw string) (accepts, onDemand bool) {
+func acceptsSystemAudio(raw string) (accepts, onDemand, routing bool) {
 	var offer sdp.SessionDescription
 	if offer.UnmarshalString(raw) != nil {
-		return false, false
+		return false, false, false
 	}
 	controlVersion, _ := offer.Attribute(audioControlAttribute)
+	routeVersion, _ := offer.Attribute("x-romate-audio-route")
 	for _, stream := range offer.MediaDescriptions {
 		if stream.MediaName.Media != "audio" || stream.MediaName.Port.Value == 0 {
 			continue
@@ -53,11 +54,11 @@ func acceptsSystemAudio(raw string) (accepts, onDemand bool) {
 			fields := strings.Fields(attribute.Value)
 			if len(fields) == 2 && slices.Contains(stream.MediaName.Formats, fields[0]) &&
 				strings.EqualFold(fields[1], "opus/48000/2") {
-				return true, controlVersion == "1"
+				return true, controlVersion == "1", controlVersion == "1" && routeVersion == "1"
 			}
 		}
 	}
-	return false, false
+	return false, false, false
 }
 
 func readAudio(input io.Reader, write func(media.Sample) error) error {
@@ -94,6 +95,7 @@ type audioRequest struct {
 
 type sessionAudio struct {
 	onDemand bool
+	routed   bool
 	capture  func(context.Context) error
 	wake     chan struct{}
 
@@ -152,6 +154,9 @@ func (a *sessionAudio) state() (audioRequest, bool) {
 func (a *sessionAudio) run(ctx context.Context, send func(string)) {
 	if a.onDemand {
 		send("audio/1")
+		if a.routed {
+			send("audio/route/1")
+		}
 	}
 	var active <-chan error
 	var cancel context.CancelFunc

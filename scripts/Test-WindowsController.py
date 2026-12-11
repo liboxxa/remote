@@ -83,6 +83,7 @@ def main():
     parser = argparse.ArgumentParser(description="Verify Windows-to-Windows control with isolated profiles and signaling")
     parser.add_argument("--native", required=True, type=Path)
     parser.add_argument("--signaling", required=True, type=Path)
+    parser.add_argument("--audio", action="store_true", help="verify routed playback and the automatic playback preference")
     args = parser.parse_args()
     native = args.native.resolve()
     host = native / "romate-lan-host.exe"
@@ -115,11 +116,12 @@ def main():
                         raise RuntimeError("the isolated signaling service did not start")
                     time.sleep(.1)
             settings = dict(signal=signal, certificate=certificate, deviceDir=str(work / "target-identity"), directory=True,
-                            automatic=True, temporaryAccess=True, passwordAccess=True, newDevicePassword=test_pass, control=True)
+                            automatic=True, temporaryAccess=True, passwordAccess=True, newDevicePassword=test_pass,
+                            control=True, audio=args.audio)
             with DESKTOP(str(host), env, settings) as (send, event):
                 first = event("online")
                 options = dict(signal=signal, certificate=certificate, profile=str(work / "viewer"),
-                               code=first["dashboard"]["code"], route="直连")
+                               code=first["dashboard"]["code"], route="直连", audio=args.audio)
                 with start_receiver(receiver, host, dict(options, approval=True, viewOnly=True)) as viewing:
                     pending = event("request")
                     send("allow " + pending["code"])
@@ -140,7 +142,7 @@ def main():
                     target.terminate()
                     target.wait(timeout=8)
                 event("online")
-                with start_receiver(receiver, host, dict(options, automatic=True)) as remembered:
+                with start_receiver(receiver, host, dict(options, automatic=True, mute=True)) as remembered:
                     if not event("connecting", forbid="request").get("password"):
                         raise RuntimeError("Windows did not reuse the saved credential")
                     event("sharing")

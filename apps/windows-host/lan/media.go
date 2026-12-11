@@ -28,14 +28,14 @@ type videoFrameInfo struct {
 }
 
 type sessionSources struct {
-	maintenance      *updateMaintenance
-	clipboard        *desktopClipboard
-	files            *desktopFiles
-	video, audio     mediaSource
-	encoder          videoEncoder
-	displayEncoder   func(string) videoEncoder
-	displays         func(context.Context) []captureDisplay
-	rememberedAccess string
+	maintenance               *updateMaintenance
+	clipboard                 *desktopClipboard
+	files                     *desktopFiles
+	video, audio, routedAudio mediaSource
+	encoder                   videoEncoder
+	displayEncoder            func(string) videoEncoder
+	displays                  func(context.Context) []captureDisplay
+	rememberedAccess          string
 }
 
 func processSource(executable string, diagnostics io.Writer, read func(io.Reader, func(media.Sample) error) error,

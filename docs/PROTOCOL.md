@@ -58,6 +58,7 @@ Android 用 `display/set/<ID>` 选择列表中的另一块显示器。主机接�
 
 Android 在初始 SDP 的会话级属性中发送 `a=x-romate-audio-control:1`。Windows 单独批准系统音频、协商出 Opus 接收音轨并建立可靠有序的 `romate-session/1` 后，向 Android 发送 `audio/1`。这时 Windows 已具备启动采集的条件，默认停发。未批准声音的主机不发布该能力。
 
+- 双端自 0.1.38 起通过会话级属性 `a=x-romate-audio-route:1` 协商远程控制时的播放位置。仅在键鼠控制与系统声音均已授权且接收端支持按需协议时，主机在 `audio/1` 后发送 `audio/route/1`。控制端依据自动播放偏好发送开启请求。仅观看和旧版组合沿用既有流程。
 - `audio/on/<序号>` 请求启动发送，`audio/off/<序号>` 请求停发。序号从 1 开始按规范十进制无符号 32 位整数递增，主机忽略旧请求。
 - `audio/stopped/<序号>` 仅在相应静音请求的采集进程已退出后发送。`audio/failed/<序号>` 表示启动或发送失败，音频可以独立重试。
 - 检测到连接中断会暂停采集。收到原会话的新探测后，仅在最新请求仍开启时恢复。静音间隔计入 RTP 时间戳，序号按实际发送的 Opus 包递增。只支持原音频协议的一端接入时，继续使用逐次审批和原来的接收端静音。 [RTP 时间戳与序号](https://www.rfc-editor.org/rfc/rfc3550.html#section-5.1)
