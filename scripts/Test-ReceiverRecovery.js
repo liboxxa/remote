@@ -34,6 +34,32 @@ context.playoutSession.input.active = false;
 vm.runInContext('updatePlayout(playoutSession)', context);
 assert.deepEqual(receivers, [{ jitterBufferTarget: null }, { playoutDelayHint: null }, {}]);
 
+const delaySession = context.playoutSession;
+const delayMessages = [];
+delaySession.control = { readyState: 'open', bufferedAmount: 0, send: value => delayMessages.push(value) };
+delaySession.playoutSample = { path: 'direct', protocol: 'udp', rttMs: 8, jitterMs: 3, lossPercent: 0 };
+function updateDelay() { vm.runInContext('updateVideoDelay(playoutSession)', context); }
+updateDelay();
+assert.deepEqual(delayMessages, [], 'viewers retain adaptive playout');
+delaySession.input.active = true;
+delaySession.control.bufferedAmount = 512;
+updateDelay();
+assert.deepEqual(delayMessages, [], 'retry after the reliable channel drains');
+delaySession.control.bufferedAmount = 0;
+updateDelay();
+updateDelay();
+delaySession.playAudio = true;
+updateDelay();
+delaySession.playoutSample.lossPercent = 2;
+updateDelay();
+assert.deepEqual(delayMessages, ['playout/fast', 'playout/av', 'playout/auto']);
+for (const patch of [{ path: 'relay' }, { protocol: 'tcp' }, { rttMs: null }, { jitterMs: 30 }]) {
+    const good = { path: 'direct', protocol: 'udp', rttMs: 8, jitterMs: 3, lossPercent: 0 };
+    delaySession.playoutSample = { ...good, ...patch };
+    updateDelay();
+}
+assert.equal(delayMessages.length, 3, 'relay, TCP, unknown RTT and high jitter keep adaptive playout');
+
 vm.runInContext("session.peer.connectionState = 'disconnected'; session.lastProbe = 5000;", context);
 window.receiverPathChanged(7);
 assert.deepEqual(reports, [[7, 'recovering'], [7, 'restart-pending'], [7, 1]],

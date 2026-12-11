@@ -43,6 +43,7 @@ window.setReceiverAudio = function (id, enabled) {
     const receiver = session;
     if (receiver?.id !== id || !receiver.audioReady || receiver.playAudio === enabled) return;
     receiver.playAudio = enabled;
+    updateVideoDelay(receiver);
     receiver.audioLogged = false;
     screenVideo.muted = !enabled || Boolean(receiver.recovering);
     if (receiver.audioOnDemand) {
@@ -66,11 +67,24 @@ window.setReceiverLocalControl = function (id, enabled) {
 };
 
 function updatePlayout(receiver) {
+    updateVideoDelay(receiver);
     const target = receiver.input.active ? 0 : null;
     for (const track of receiver.peer.getReceivers()) {
         // Older Chromium versions expose the same preference in seconds. Zero and null work in either unit.
         const property = 'jitterBufferTarget' in track ? 'jitterBufferTarget' : 'playoutDelayHint';
         if (property in track && track[property] !== target) track[property] = target;
+    }
+}
+
+function updateVideoDelay(receiver) {
+    const sample = receiver.playoutSample;
+    const healthy = sample?.path === 'direct' && sample.protocol === 'udp' &&
+        sample.rttMs !== null && sample.rttMs <= 80 && sample.jitterMs !== null && sample.jitterMs <= 20 &&
+        sample.lossPercent !== null && sample.lossPercent <= 0.5;
+    let mode = 'auto';
+    if (healthy && receiver.input.active && !receiver.recovering) mode = receiver.playAudio ? 'av' : 'fast';
+    if (mode !== (receiver.playoutMode ?? 'auto') && sendSession(receiver.control, 'playout/' + mode)) {
+        receiver.playoutMode = mode;
     }
 }
 
@@ -374,6 +388,8 @@ async function reportStats(receiver) {
             const audio = reports.find(report => report.type === 'inbound-rtp' && report.kind === 'audio' &&
                 report.totalSamplesReceived > 0);
             const sample = receiver.stats.sample(inbound, audio, transport, pair, local, remote);
+            receiver.playoutSample = sample;
+            updateVideoDelay(receiver);
             announceClipboardPreference(receiver);
             RomateLink.updateVideo(receiver.id, inbound.framesDecoded,
                 screenVideo.videoWidth, screenVideo.videoHeight, sample.path, sample.protocol,
@@ -444,6 +460,7 @@ function holdReceiver(receiver) {
     if (receiver.recovering) return;
     receiver.recovering = performance.now();
     receiver.resumeFrames = null;
+    receiver.playoutSample = null;
     receiver.qualitySample = null;
     receiver.stats.reset();
     screenVideo.muted = true;

@@ -207,6 +207,8 @@ python scripts/Test-LanEmulator.py --listen 192.168.1.30:8443 --desktop --deskto
 
 ## 外接鼠标与远端光标
 
+0.1.41 的播放延迟回归使用 `go test ./apps/windows-host/lan -run TestPairedPeersTransmitH264` 检查真实 RTP 包中协商的扩展 ID、切换后的播放范围与 H.264 负载。用 `node scripts/Test-ReceiverRecovery.js` 检查直连、开启声音、丢包、TURN、TCP 和数据不足时的选择。对比两版 MSI 中的编码器，并用 `Test-NvencTextQuality.py --motion` 比较 1080p、4K 运动文字样本。为隔离自动分辨率切换的影响，可在 `--mouse-latency` 后加 `--fixed-video`，固定清晰档、30 FPS 和最高分辨率。
+
 在隔离 API 35 模拟器和交互式 Windows 测试桌面运行 `python scripts/Test-LanEmulator.py --listen <Windows局域网地址:端口> --desktop --mouse-latency`。脚本授权本次控制，以合成窗口的颜色标记区分 Windows 光标响应和 Android 视频反馈，输出中位数和 P95。测试期间保持鼠标空闲。用 `node scripts/Test-DesktopInput.js` 检查首个位置立即发送、连续移动合并、通道排空补发和点击后取消旧位置。
 
 在交互测试桌面用 `scripts/Test-LanEmulator.py --listen <Windows局域网地址:端口> --desktop --control --primary-clicks` 检查蓝牙鼠标左键和触屏轻点。脚本在临时全屏测试窗口记录按下、抬起，再由独立输入源留下左键按下状态，分别要求同一会话的两种点击均产生完整的一对事件，并在释放后恢复未按下。去掉 `--control` 后，测试窗口应收不到两种点击。

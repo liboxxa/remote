@@ -1,5 +1,7 @@
 # 交接
 
+0.1.41 的 MSI、APK 和签名清单位于 `out/release/0.1.41`，Android versionCode 为 43。双端升级并重连后，控制端按接收统计和声音开关选择视频播放延迟。Windows 在实际协商的 RTP 扩展 ID 上附加提示。复测时分别记录 Windows 光标响应和 Android 读回画面的耗时，保持画质设置相同。 [性能数据](PERFORMANCE.md) · [媒体链路](MEDIA_PIPELINE.md)
+
 0.1.40 的制品位于 `out/release/0.1.40`，Android versionCode 为 42。更新 Windows 和控制端后重连。排查光标拖尾时可分别测量 Windows 收到移动和视频反馈到 Android 的时间，两者的起点与统计方法见[性能基线](PERFORMANCE.md)。Android 输入桥同时只提交一个悬停调用，并保留最新待提交坐标。共享接收端负责移动限速，Windows 编码器负责短暂停手时的帧率。
 
 0.1.39 的双端包和签名清单位于 `out/release/0.1.39`。左键修复位于 Windows 主机。排查「能移动、右键正常、蓝牙鼠标左键与触屏轻点同时无效」时，可用 [外接鼠标回归](TEST_PLAN.md#外接鼠标与远端光标) 重放桌面残留按下状态。两种输入均走同一可靠通道，按钮去重由 Go 会话的已注入按键记录负责。

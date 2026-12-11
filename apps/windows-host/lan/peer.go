@@ -111,6 +111,9 @@ func newLANPeer(ip net.IP) (*webrtc.PeerConnection, error) {
 
 func newMediaPeer(settings webrtc.SettingEngine, config webrtc.Configuration) (*webrtc.PeerConnection, error) {
 	codecs := &webrtc.MediaEngine{}
+	if err := codecs.RegisterHeaderExtension(webrtc.RTPHeaderExtensionCapability{URI: playoutDelayURI}, webrtc.RTPCodecTypeVideo); err != nil {
+		return nil, err
+	}
 	if err := codecs.RegisterCodec(webrtc.RTPCodecParameters{
 		RTPCodecCapability: h264Codec,
 		PayloadType:        102,

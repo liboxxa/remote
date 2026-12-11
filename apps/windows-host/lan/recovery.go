@@ -28,6 +28,7 @@ type sessionRecovery struct {
 	input       *remoteInput
 	audio       *sessionAudio
 	quality     *videoQuality
+	video       *videoTrack
 	display     *displayState
 	clipboard   *sessionClipboard
 	files       *sessionFiles
@@ -141,6 +142,12 @@ func (s *sessionRecovery) message(channel *webrtc.DataChannel, message string, n
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch {
+	case message == "playout/fast" && s.video != nil:
+		s.video.playoutMode.Store(playoutFast)
+	case message == "playout/av" && s.video != nil:
+		s.video.playoutMode.Store(playoutAudio)
+	case message == "playout/auto" && s.video != nil:
+		s.video.playoutMode.Store(playoutAuto)
 	case message == "stop":
 		s.stop()
 	case message == recoveryHello:

@@ -947,6 +947,7 @@ def main():
     parser.add_argument("--primary-clicks", action="store_true", help="verify Bluetooth and touch primary clicks in an isolated Windows test window")
     parser.add_argument("--mouse-hover", action="store_true", help="check button-free Bluetooth mouse movement on the isolated emulator")
     parser.add_argument("--mouse-latency", action="store_true", help="measure approved Bluetooth report to Windows cursor latency")
+    parser.add_argument("--fixed-video", action="store_true", help="benchmark mouse latency at clear quality, 30 FPS and maximum resolution")
     parser.add_argument("--virtual-input", action="store_true", help="test keyboard on double-tap and mapped virtual mouse")
     parser.add_argument("--expect-path", choices=("direct", "relay"))
     parser.add_argument("--quality", action="store_true", help="verify live NVENC quality changes and Android decode pacing")
@@ -976,6 +977,8 @@ def main():
         parser.error("--diagnostics requires a regular connected session and clean disconnect")
     if (args.mouse_hover or args.primary_clicks or args.mouse_latency) and not args.desktop:
         parser.error("mouse input testing requires --desktop")
+    if args.fixed_video and not args.mouse_latency:
+        parser.error("--fixed-video requires --mouse-latency")
     if args.virtual_input and not args.control:
         parser.error("--virtual-input requires --control")
     if args.clipboard_sync and not args.clipboard:
@@ -1247,6 +1250,12 @@ def main():
             if args.expect_path:
                 print(f"Android confirmed the {args.expect_path} WebRTC path.", flush=True)
             if args.mouse_hover or args.primary_clicks or args.mouse_latency:
+                if args.fixed_video:
+                    open_session_drawer(find_node, tap)
+                    for menu, selection in (("画质", "清晰"), ("帧率", "30 FPS"), ("分辨率", "最高")):
+                        for label in (menu, selection):
+                            tap(find_node(lambda n: n.get("text") == label and n.get("enabled") == "true"))
+                    tap(find_node(lambda n: n.get("text") == "关闭设置"))
                 bounds = None
                 if args.primary_clicks:
                     bounds = find_node(lambda item: item.get("class") == "android.webkit.WebView")["bounds"]
@@ -1254,7 +1263,7 @@ def main():
                 if args.mouse_latency:
                     report = verify_diagnostics(find_node, tap, expected_path, current=True)
                     for line in report.splitlines():
-                        if any(label in line for label in ("网络往返时间", "每帧平均", "帧率")):
+                        if line.startswith("画面  ") or any(label in line for label in ("网络往返时间", "每帧平均", "帧率")):
                             print(line, flush=True)
             drawer_required = (args.resolution or args.quality or args.full_hd60 or args.qhd60 or args.qhd1600 or args.uhd60
                                or args.displays or args.clipboard

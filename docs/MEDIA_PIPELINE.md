@@ -27,6 +27,8 @@ Android 的画质菜单提供自动、流畅、均衡和清晰。三个手动档
 
 Android 和 Windows 控制端在键鼠控制生效时请求 WebRTC 使用最低可用播放缓冲目标，退出控制时恢复默认。实际缓冲和解码耗时由接收设备与网络决定。 [WebRTC 接收端缓冲目标](https://developer.mozilla.org/en-US/docs/Web/API/RTCRtpReceiver/jitterBufferTarget)
 
+0.1.41 在可用的直连 UDP 控制会话上为视频帧附加播放延迟提示。最近一次采样需要满足 RTT ≤ 80 ms、抖动 ≤ 20 ms、丢包率 ≤ 0.5%。未播放远端声音时请求立即呈现，播放声音时允许接收端在 0–100 ms 内安排视频。仅观看、链路恢复、统计不足或超出上述范围时使用自适应播放。扩展位于 RTP 包头，Windows 原生光标仍由桌面视频承载。 [WebRTC 播放延迟扩展](https://webrtc.googlesource.com/src/+/main/docs/native-code/rtp-hdrext/playout-delay/README.md)
+
 设备支持 60 FPS 时，画质菜单提供 60 FPS 档，目标码率 8 Mbps。自动模式可按网络和解码反馈升到 60 FPS，或降回 30、24、15 FPS。Windows 当前显示刷新率接近或超过 120 Hz，且 NVENC 和 Android 硬件解码、屏幕模式符合条件时，画质菜单加入 120 FPS 档，目标码率为 14 Mbps。Android 在编码器确认换档后向系统请求可用的高刷新率。切换显示器后，如新屏幕无法提供当前档位，自动恢复可用画质。 [Android 编解码能力](https://developer.android.com/reference/android/media/MediaCodecInfo.VideoCapabilities) · [Android 屏幕帧率](https://developer.android.com/media/optimize/performance/frame-rate)
 
 独立设置中的清晰档在 1080p、1440p 和 4K NVENC 路径的目标码率分别为 11、22、36 Mbps，可用的高清档分别为 16、32、50 Mbps，符合高刷新协商的 1080p 超清档为 26 Mbps。支持时间自适应量化的 NVENC 硬件将更多码率用于可在连续帧利用的细节。流畅和均衡档维持原预算，自动模式可根据弱网反馈降档。最高分辨率保持源画面比例，受显示器、编码器和控制端解码能力共同约束。 [文字画质实测](PERFORMANCE.md#2026-12-11--高清和超清文字)

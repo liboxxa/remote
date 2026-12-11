@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"sync/atomic"
 	"time"
 
 	"github.com/pion/rtp"
@@ -12,10 +13,39 @@ import (
 
 type videoTrack struct {
 	*webrtc.TrackLocalStaticRTP
-	packetizer rtp.Packetizer
-	fraction   int64
-	lastWrite  time.Time
-	lastFrame  time.Duration
+	packetizer  rtp.Packetizer
+	fraction    int64
+	lastWrite   time.Time
+	lastFrame   time.Duration
+	playoutID   atomic.Uint32
+	playoutMode atomic.Uint32
+}
+
+const playoutDelayURI = "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay"
+
+const (
+	playoutUnset = iota
+	playoutFast
+	playoutAudio
+	playoutAuto
+)
+
+// The 12-bit maximum is in units of 10 ms. Restore the full range when leaving interactive mode.
+var playoutPayload = [...][3]byte{playoutFast: {}, playoutAudio: {0, 0, 10}, playoutAuto: {0, 15, 255}}
+
+func (v *videoTrack) Bind(ctx webrtc.TrackLocalContext) (webrtc.RTPCodecParameters, error) {
+	codec, err := v.TrackLocalStaticRTP.Bind(ctx)
+	if err == nil {
+		var id uint32
+		for _, ext := range ctx.HeaderExtensions() {
+			if ext.URI == playoutDelayURI && ext.ID > 0 && ext.ID <= 255 {
+				id = uint32(ext.ID)
+				break
+			}
+		}
+		v.playoutID.Store(id)
+	}
+	return codec, err
 }
 
 func newVideoTrack() (*videoTrack, error) {
@@ -24,7 +54,8 @@ func newVideoTrack() (*videoTrack, error) {
 		return nil, err
 	}
 	return &videoTrack{TrackLocalStaticRTP: track,
-		packetizer: rtp.NewPacketizer(1200, 0, 0, &codecs.H264Payloader{}, rtp.NewRandomSequencer(), 90000)}, nil
+		// Reserve the padded two-byte-profile extension within the existing 1200-byte RTP budget.
+		packetizer: rtp.NewPacketizer(1200-12, 0, 0, &codecs.H264Payloader{}, rtp.NewRandomSequencer(), 90000)}, nil
 }
 
 // The first RTP timestamp after a display change is the receiver's render boundary.
@@ -44,7 +75,17 @@ func (v *videoTrack) write(sample media.Sample) (uint32, error) {
 		return 0, errors.New("H.264 access unit produced no RTP packets")
 	}
 	var writes []error
+	id, mode := uint8(v.playoutID.Load()), v.playoutMode.Load()
 	for _, packet := range packets {
+		if id != 0 && mode != playoutUnset {
+			if id > 14 {
+				packet.Extension = true
+				packet.ExtensionProfile = rtp.ExtensionProfileTwoByte
+			}
+			if err := packet.SetExtension(id, playoutPayload[mode][:]); err != nil {
+				return 0, err
+			}
+		}
 		if err := v.WriteRTP(packet); err != nil {
 			writes = append(writes, err)
 		}

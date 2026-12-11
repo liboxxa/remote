@@ -46,6 +46,9 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 	controls := make(chan *webrtc.DataChannel, 1)
 	input := newRemoteInput(lifetime)
 	recovery := &sessionRecovery{ctx: lifetime, stop: stop, input: input, restart: restart, report: report}
+	if factory != nil {
+		recovery.video = track
+	}
 	if sources.displays != nil {
 		if displays := sources.displays(request); len(displays) != 0 {
 			recovery.display = &displayState{displays: displays, list: sources.displays, pending: -1}

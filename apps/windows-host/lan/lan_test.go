@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/pion/rtcp"
+	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media"
 )
@@ -207,11 +208,32 @@ func testPairedPeers(t *testing.T, control, recoverControl, resize bool) {
 	}
 	defer controller.Close()
 	payloads := make(chan []byte, 1)
+	verifyDelay := control && !recoverControl && !resize
+	delayPackets := make(chan *rtp.Packet, 1)
+	delayID := make(chan uint8, 1)
 	feedback := make(chan error, 1)
-	controller.OnTrack(func(track *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+	controller.OnTrack(func(track *webrtc.TrackRemote, receiver *webrtc.RTPReceiver) {
 		packet, _, err := track.ReadRTP()
 		if err == nil {
 			payloads <- packet.Payload
+			if verifyDelay {
+				for _, ext := range receiver.GetParameters().HeaderExtensions {
+					if ext.URI == playoutDelayURI {
+						delayID <- uint8(ext.ID)
+					}
+				}
+				for {
+					select {
+					case delayPackets <- packet:
+					case <-ctx.Done():
+						return
+					}
+					packet, _, err = track.ReadRTP()
+					if err != nil {
+						return
+					}
+				}
+			}
 			if !control {
 				feedback <- controller.WriteRTCP([]rtcp.Packet{&rtcp.PictureLossIndication{
 					MediaSSRC: uint32(track.SSRC()),
@@ -345,6 +367,38 @@ func testPairedPeers(t *testing.T, control, recoverControl, resize bool) {
 		}
 	case <-ctx.Done():
 		t.Fatal("no H.264 RTP payload arrived")
+	}
+	if verifyDelay {
+		var id uint8
+		select {
+		case id = <-delayID:
+		case <-ctx.Done():
+			t.Fatal("playout-delay extension was not negotiated")
+		}
+		for _, step := range []struct {
+			command string
+			want    []byte
+		}{{"", nil}, {"playout/fast", []byte{0, 0, 0}}, {"playout/av", []byte{0, 0, 10}}, {"playout/auto", []byte{0, 15, 255}}} {
+			if step.command != "" {
+				if err := channel.SendText(step.command); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for {
+				select {
+				case packet := <-delayPackets:
+					if !bytes.Equal(packet.Payload, expected) {
+						t.Fatal("playout preference changed H.264 data")
+					}
+					if !bytes.Equal(packet.GetExtension(id), step.want) {
+						continue
+					}
+				case <-ctx.Done():
+					t.Fatalf("missing RTP playout preference %q", step.command)
+				}
+				break
+			}
+		}
 	}
 	if !control {
 		select {

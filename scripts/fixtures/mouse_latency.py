@@ -22,7 +22,7 @@ def measure_feedback(adb, send, position):
     marker.configure(bg="#ff00ff")
     marker.update()
     width, height = 64, 128
-    command = f"echo $$; exec screenrecord --output-format=raw-frames --size {width}x{height} --time-limit 30 -"
+    command = f"echo $$; exec screenrecord --output-format=raw-frames --size {width}x{height} --time-limit 180 -"
     capture = subprocess.Popen([*adb, "exec-out", "sh", "-c", command], stdout=subprocess.PIPE)
     pid = None
     recorder_pid = queue.Queue(maxsize=1)
@@ -63,6 +63,10 @@ def measure_feedback(adb, send, position):
             raise RuntimeError("Cannot start the isolated emulator's RGB frame probe")
         pid = header.decode("ascii")
         wait_color(False, 0)
+        # Opening the marker can change foreground focus. Establish the remote pointer position again.
+        for direction in (1, -1):
+            send({"id": 1, "command": "inject", "events": [2, 0, 5 * direction, 0, 0, 0]})
+            time.sleep(.25)
         input_ms, feedback_ms = [], []
         for index in range(24):
             direction = 1 if index % 2 == 0 else -1
