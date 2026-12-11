@@ -155,7 +155,26 @@ async function verifyEarlyCandidates() {
     settle.callback();
     assert.equal(await offer, peer.localDescription);
     assert.equal(listeners.size, 0);
+
+    peer.localDescription.sdp = 'a=candidate:2 1 udp 10 192.0.2.7 53001 typ srflx\r\n';
+    const partial = vm.runInContext('localOffer(testPeer, 15000)', context);
+    Array.from(timers.values()).find(timer => timer.delay === 15000).callback();
+    assert.equal(await partial, peer.localDescription, 'a stalled TURN server must not discard a usable direct candidate');
+
+    peer.getConfiguration = () => ({ iceTransportPolicy: 'relay', iceServers: [{ urls: ['turn:fixture'] }] });
+    const missingRelay = vm.runInContext('localOffer(testPeer, 15000)', context);
+    Array.from(timers.values()).find(timer => timer.delay === 15000).callback();
+    await assert.rejects(missingRelay, /超时/, 'relay-only attempts must not submit host-only candidates');
 }
+
+context.freezeMessages = [];
+vm.runInContext("session.control = { readyState: 'open', bufferedAmount: 0, send: msg => freezeMessages.push(msg) }; " +
+    "session.peer.connectionState = 'connected'; session.recovering = 0;", context);
+for (const [now, framesDecoded] of [[0, 1], [1400, 1], [2800, 1], [4100, 1], [5900, 1], [6000, 2], [8000, 3]]) {
+    vm.runInContext("watchDecodedFrames(session, {id: 'v', framesDecoded:" + framesDecoded + "}," + now + ")", context);
+}
+assert.deepEqual(context.freezeMessages, ['quality/keyframe', 'quality/stalled'],
+    'a live heartbeat with only the first picture requests an IDR, then a smaller automatic stream');
 
 verifyEarlyCandidates().catch(error => {
     console.error(error);

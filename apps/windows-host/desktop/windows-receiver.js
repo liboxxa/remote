@@ -6,6 +6,35 @@
     let running = false;
     const rates = ['流畅', '均衡', '清晰', '超清', '高清'];
 
+    let connectionAttempt = 0;
+
+    async function canDecode(width, height, fps, level, bitrate) {
+        try {
+            const contentType = 'video/mp4; codecs="avc1.42E0' + level + '"';
+            const config = { type: 'file', video: { contentType, width, height, bitrate, framerate: fps } };
+            const result = await navigator.mediaCapabilities.decodingInfo(config);
+            return result.supported && result.smooth;
+        } catch {
+            return false;
+        }
+    }
+
+    async function startReceiver(data) {
+        const attempt = ++connectionAttempt;
+        const fallback = [false, false, false, false, false, false];
+        const [hfr, qhd, tall, uhd, uhd60, uhd120] = await Promise.race([
+            Promise.all([
+                canDecode(1920, 1080, 120, '33', 26000000), canDecode(2560, 1440, 60, '33', 32000000),
+                canDecode(2560, 1600, 60, '33', 32000000), canDecode(3840, 2160, 30, '33', 36000000),
+                canDecode(3840, 2160, 60, '34', 50000000), canDecode(3840, 2160, 120, '3C', 80000000)
+            ]),
+            new Promise(resolve => setTimeout(() => resolve(fallback), 1500))
+        ]);
+        if (attempt !== connectionAttempt || !running) return;
+        window.connectReceiver(1, data.servers || [], true, hfr || uhd120, true, uhd || uhd60 || uhd120,
+            qhd || tall, uhd60 || uhd120, true, tall, data.playAudio, uhd120);
+    }
+
     document.addEventListener('DOMContentLoaded', () => {
         document.documentElement.classList.add('windows-controller');
         document.querySelector('video').addEventListener('pointerdown', event => {
@@ -62,8 +91,7 @@
                 running = true;
                 control = false;
                 appliedQuality = '';
-                window.connectReceiver(1, data.servers || [], true, false, true, false, true, false,
-                    true, false, data.playAudio);
+                startReceiver(data);
                 break;
             case 'answer': window.acceptReceiverAnswer(1, data); break;
             case 'restart-ready': window.armReceiverRestart(1); break;
@@ -75,7 +103,7 @@
             case 'audio': window.setReceiverAudio(1, data); break;
             case 'rate': case 'fps': window.setReceiverVideoSetting(1, type, data); break;
             case 'resolution': window.setReceiverResolution(1, data); break;
-            case 'stop': running = false; window.stopReceiver(); break;
+            case 'stop': ++connectionAttempt; running = false; window.stopReceiver(); break;
         }
     });
 })();

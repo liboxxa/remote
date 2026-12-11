@@ -1,6 +1,10 @@
 #include <windows.h>
 #include <mfapi.h>
 #include <codecapi.h>
+#include <mferror.h>
+#include <d3d10_1.h>
+#include <chrono>
+#include <thread>
 #include <wmcodecdsp.h>
 
 #include <algorithm>
@@ -176,31 +180,181 @@ SoftwareH264::Runtime::~Runtime() {
     CoUninitialize();
 }
 
-SoftwareH264::SoftwareH264(ID3D11Device* device, UINT width, UINT height, unsigned bitrate, unsigned fps, unsigned maxLevel)
+namespace {
+std::vector<ComPtr<IMFActivate>> hardwareTransforms() {
+    MFT_REGISTER_TYPE_INFO output{MFMediaType_Video, MFVideoFormat_H264};
+    IMFActivate** items = nullptr;
+    UINT32 count = 0;
+    check(MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
+                    nullptr, &output, &items, &count), "enumerate hardware H.264 encoders");
+    std::vector<ComPtr<IMFActivate>> result;
+    for (UINT32 i = 0; i < count; ++i) {
+        ComPtr<IMFActivate> item;
+        item.Attach(items[i]);
+        result.push_back(std::move(item));
+    }
+    CoTaskMemFree(items);
+    return result;
+}
+}
+
+std::vector<CLSID> SoftwareH264::hardwareEncoders() {
+    Runtime runtime;
+    std::vector<CLSID> result;
+    for (const auto& item : hardwareTransforms()) {
+        CLSID id{};
+        if (SUCCEEDED(item->GetGUID(MFT_TRANSFORM_CLSID_Attribute, &id)))
+            result.push_back(id);
+    }
+    return result;
+}
+
+void SoftwareH264::waitEvent(MediaEventType type) {
+    if (type == METransformNeedInput && inputRequests_) {
+        --inputRequests_;
+        return;
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    do {
+        ComPtr<IMFMediaEvent> event;
+        const auto hr = events_->GetEvent(MF_EVENT_FLAG_NO_WAIT, &event);
+        if (hr == MF_E_NO_EVENTS_AVAILABLE) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            continue;
+        }
+        check(hr, "read hardware encoder event");
+        HRESULT status = S_OK;
+        MediaEventType received{};
+        check(event->GetStatus(&status), "get encoder status");
+        check(status, "hardware encoder event");
+        check(event->GetType(&received), "get encoder event type");
+        if (received == type) return;
+        if (received == METransformNeedInput) ++inputRequests_;
+    } while (std::chrono::steady_clock::now() < deadline);
+    throw std::runtime_error("Hardware H.264 did not deliver a low-latency frame");
+}
+
+// Keep BGRA conversion and the NV12 encoder input on the capture adapter.
+struct SoftwareH264::GpuInput {
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11VideoDevice> video;
+    ComPtr<ID3D11VideoContext> context;
+    ComPtr<ID3D11VideoProcessorEnumerator> formats;
+    ComPtr<ID3D11VideoProcessor> processor;
+    ComPtr<IMFDXGIDeviceManager> manager;
+    D3D11_TEXTURE2D_DESC desc{};
+
+    GpuInput(ID3D11Device* capture, UINT width, UINT height, unsigned fps, IMFTransform* transform) : device(capture) {
+        ComPtr<ID3D11DeviceContext> immediate;
+        capture->GetImmediateContext(&immediate);
+        ComPtr<ID3D10Multithread> threading;
+        check(immediate.As(&threading), "protect video device context");
+        threading->SetMultithreadProtected(TRUE);
+        check(device.As(&video), "get video device");
+        check(immediate.As(&context), "get video processor context");
+        D3D11_VIDEO_PROCESSOR_CONTENT_DESC content{};
+        content.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
+        content.InputWidth = content.OutputWidth = width;
+        content.InputHeight = content.OutputHeight = height;
+        content.InputFrameRate = content.OutputFrameRate = {fps, 1};
+        content.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
+        check(video->CreateVideoProcessorEnumerator(&content, &formats), "enumerate NV12 conversions");
+        check(video->CreateVideoProcessor(formats.Get(), 0, &processor), "create NV12 converter");
+        desc.Width = width;
+        desc.Height = height;
+        desc.ArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
+        desc.Format = DXGI_FORMAT_NV12;
+        desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+        UINT token = 0;
+        check(MFCreateDXGIDeviceManager(&token, &manager), "create DXGI device manager");
+        check(manager->ResetDevice(device.Get(), token), "bind capture device");
+        check(transform->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, reinterpret_cast<ULONG_PTR>(manager.Get())), "bind hardware encoder device");
+        D3D11_VIDEO_PROCESSOR_COLOR_SPACE rgb{}, yuv{};
+        rgb.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_0_255;
+        yuv.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235;
+        context->VideoProcessorSetStreamColorSpace(processor.Get(), 0, &rgb);
+        context->VideoProcessorSetOutputColorSpace(processor.Get(), &yuv);
+        context->VideoProcessorSetStreamAutoProcessingMode(processor.Get(), 0, FALSE);
+    }
+
+    ComPtr<IMFMediaBuffer> convert(ID3D11Texture2D* source) {
+        ComPtr<ID3D11Texture2D> texture;
+        check(device->CreateTexture2D(&desc, nullptr, &texture), "allocate GPU NV12 frame");
+        D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC input{};
+        input.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
+        ComPtr<ID3D11VideoProcessorInputView> from;
+        check(video->CreateVideoProcessorInputView(source, formats.Get(), &input, &from), "bind desktop video input");
+        D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC output{};
+        output.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
+        ComPtr<ID3D11VideoProcessorOutputView> to;
+        check(video->CreateVideoProcessorOutputView(texture.Get(), formats.Get(), &output, &to), "bind NV12 output");
+        D3D11_VIDEO_PROCESSOR_STREAM stream{};
+        stream.Enable = TRUE;
+        stream.pInputSurface = from.Get();
+        check(context->VideoProcessorBlt(processor.Get(), to.Get(), 0, 1, &stream), "convert desktop to NV12");
+        ComPtr<IMFMediaBuffer> buffer;
+        check(MFCreateDXGISurfaceBuffer(__uuidof(ID3D11Texture2D), texture.Get(), 0, FALSE, &buffer), "wrap GPU NV12 frame");
+        check(buffer->SetCurrentLength(desc.Width * desc.Height * 3 / 2), "set GPU frame length");
+        return buffer;
+    }
+};
+
+SoftwareH264::~SoftwareH264() = default;
+
+SoftwareH264::SoftwareH264(ID3D11Device* device, UINT width, UINT height, unsigned bitrate, unsigned fps, unsigned maxLevel, unsigned mediaFps, const CLSID* hardware)
     : width_(width), height_(height), bitrate_(bitrate), fps_(fps), maxLevel_(maxLevel) {
-    check(CoCreateInstance(__uuidof(CMSH264EncoderMFT), nullptr, CLSCTX_INPROC_SERVER,
-                           IID_PPV_ARGS(&transform_)), "create Windows software H.264 encoder");
+    if (hardware) {
+        for (const auto& item : hardwareTransforms()) {
+            CLSID id{};
+            if (SUCCEEDED(item->GetGUID(MFT_TRANSFORM_CLSID_Attribute, &id)) && id == *hardware &&
+                SUCCEEDED(item->ActivateObject(IID_PPV_ARGS(&transform_)))) break;
+        }
+        if (!transform_) throw std::runtime_error("Hardware H.264 encoder unavailable");
+        transform_.As(&lifetime_.shutdown);
+        ComPtr<IMFAttributes> attributes;
+        check(transform_->GetAttributes(&attributes), "read encoder attributes");
+        check(attributes->SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, TRUE), "unlock asynchronous encoder");
+        check(transform_.As(&events_), "get encoder events");
+        if (MFGetAttributeUINT32(attributes.Get(), MF_SA_D3D11_AWARE, FALSE)) {
+            try { gpu_ = std::make_unique<GpuInput>(device, width, height, mediaFps, transform_.Get()); }
+            catch (const std::exception&) {
+                // Drivers on another adapter can still accept an NV12 system-memory sample.
+                transform_->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, 0);
+            }
+        }
+    } else {
+        check(CoCreateInstance(__uuidof(CMSH264EncoderMFT), nullptr, CLSCTX_INPROC_SERVER,
+                               IID_PPV_ARGS(&transform_)), "create Windows software H.264 encoder");
+    }
     check(transform_.As(&options_), "query H.264 encoder controls");
     VARIANT lowLatency{};
     lowLatency.vt = VT_BOOL;
     lowLatency.boolVal = VARIANT_TRUE;
-    check(options_->SetValue(&CODECAPI_AVLowLatencyMode, &lowLatency), "enable low latency");
+    auto latency = options_->SetValue(&CODECAPI_AVLowLatencyMode, &lowLatency);
+    if (hardware && FAILED(latency)) latency = options_->SetValue(&CODECAPI_AVEncCommonLowLatency, &lowLatency);
+    // Some hardware transforms are low-latency by default. The frame probe verifies actual behavior.
+    if (!hardware) check(latency, "enable low latency");
     auto mode = number(eAVEncCommonRateControlMode_CBR);
     check(options_->SetValue(&CODECAPI_AVEncCommonRateControlMode, &mode), "enable constant bitrate");
-    auto speed = number(25);
-    check(options_->SetValue(&CODECAPI_AVEncCommonQualityVsSpeed, &speed), "set software encoder complexity");
+    auto speed = number(mediaFps == 120 ? 0 : 25);
+    if (!hardware) check(options_->SetValue(&CODECAPI_AVEncCommonQualityVsSpeed, &speed), "set software encoder complexity");
     // Negotiate the top cadence once. Individual samples carry the selected frame duration.
-    const unsigned mediaFps = maxLevel == 42 ? 60 : fps;
     auto output = videoType(MFVideoFormat_H264, width, height, mediaFps);
     check(output->SetUINT32(MF_MT_AVG_BITRATE, bitrate), "set output bitrate");
     check(output->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_ConstrainedBase), "set constrained baseline");
     check(output->SetUINT32(MF_MT_MPEG2_LEVEL, maxLevel_), "set negotiated H.264 level");
-    check(transform_->SetOutputType(0, output.Get(), 0), "configure software H.264 output");
+    HRESULT configured = transform_->SetOutputType(0, output.Get(), 0);
+    if (FAILED(configured) && hardware) {
+        // Some drivers expose Baseline only. Verify the actual SPS before enabling the encoder.
+        check(output->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Base), "set baseline");
+        configured = transform_->SetOutputType(0, output.Get(), 0);
+    }
+    check(configured, "configure H.264 output");
     auto input = videoType(MFVideoFormat_NV12, width, height, mediaFps);
     check(input->SetUINT32(MF_MT_DEFAULT_STRIDE, width), "set NV12 stride");
     check(transform_->SetInputType(0, input.Get(), 0), "configure NV12 input");
     check(transform_->GetOutputStreamInfo(0, &output_), "get H.264 stream information");
-    if (output_.cbSize > 8 * 1024 * 1024) throw std::runtime_error("H.264 encoder requested an oversized output buffer");
+    if (output_.cbSize > 32 * 1024 * 1024) throw std::runtime_error("H.264 encoder requested an oversized output buffer");
     check(transform_->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0), "start H.264 encoder");
     check(transform_->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0), "begin H.264 stream");
 
@@ -222,6 +376,7 @@ void SoftwareH264::verifyOutput(ID3D11Device* device, ID3D11DeviceContext* conte
     staging_->GetDesc(&desc);
     desc.Usage = D3D11_USAGE_DEFAULT;
     desc.CPUAccessFlags = 0;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET;
     ComPtr<ID3D11Texture2D> texture;
     check(device->CreateTexture2D(&desc, nullptr, &texture), "create software encoder probe texture");
     encode(context, texture.Get(), true, true);
@@ -239,7 +394,9 @@ bool SoftwareH264::changeRate(unsigned bitrate, unsigned fps) {
 }
 
 SoftwareH264Packet SoftwareH264::encode(ID3D11DeviceContext* context, ID3D11Texture2D* texture, bool forceIdr, bool changed) {
-    if (changed || !lastPixels_) {
+    if (gpu_ && (changed || !lastPixels_)) {
+        lastPixels_ = gpu_->convert(texture);
+    } else if (changed || !lastPixels_) {
         const DWORD bytes = width_ * height_ * 3 / 2;
         ComPtr<IMFMediaBuffer> frame;
         check(MFCreateMemoryBuffer(bytes, &frame), "allocate NV12 frame");
@@ -260,6 +417,7 @@ SoftwareH264Packet SoftwareH264::encode(ID3D11DeviceContext* context, ID3D11Text
         auto key = number(1);
         check(options_->SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &key), "request software keyframe");
     }
+    if (events_) waitEvent(METransformNeedInput);
     check(transform_->ProcessInput(0, input.Get(), 0), "encode software frame");
     ComPtr<IMFSample> sample;
     if (!(output_.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES)) {
@@ -270,6 +428,7 @@ SoftwareH264Packet SoftwareH264::encode(ID3D11DeviceContext* context, ID3D11Text
     MFT_OUTPUT_DATA_BUFFER output{};
     output.pSample = sample.Get();
     DWORD status = 0;
+    if (events_) waitEvent(METransformHaveOutput);
     const auto encoded = transform_->ProcessOutput(0, 1, &output, &status);
     if (output.pEvents) output.pEvents->Release();
     if (output.pSample != sample.Get()) sample.Attach(output.pSample);

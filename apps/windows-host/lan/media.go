@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"sync/atomic"
 	"time"
 
 	"github.com/pion/webrtc/v4/pkg/media"
@@ -48,6 +49,11 @@ func processSource(executable string, diagnostics io.Writer, read func(io.Reader
 func processEncoder(executable string, diagnostics io.Writer, options ...string) videoEncoder {
 	return func(offered videoModes, quality *videoQuality, status func(string) bool) mediaSource {
 		return processMedia(executable, diagnostics, true, offered, func(input io.Reader, commands io.Writer, write func(media.Sample) error) error {
+			if offered&videoIndependent != 0 && quality.initialLow() {
+				if _, err := io.WriteString(commands, "AFK"); err != nil {
+					return err
+				}
+			}
 			requested, requestedRate, requestedResolution := qualityHigh, qualityHigh, 2
 			sentStatus, sentResolution := "", ""
 			var sentRevision uint64
@@ -125,8 +131,8 @@ func processEncoder(executable string, diagnostics io.Writer, options ...string)
 func processMedia(executable string, diagnostics io.Writer, commands bool, modes videoModes,
 	read func(io.Reader, io.Writer, func(media.Sample) error) error, args ...string) mediaSource {
 	return func(ctx context.Context, write func(media.Sample) error) error {
-		childCtx, stop := context.WithCancel(ctx)
-		defer stop()
+		childCtx, stop := context.WithCancelCause(ctx)
+		defer stop(nil)
 		process := exec.CommandContext(childCtx, executable, args...)
 		process.Stderr = diagnostics
 		stream, err := process.StdoutPipe()
@@ -167,6 +173,11 @@ func processMedia(executable string, diagnostics io.Writer, commands bool, modes
 				ultraHD60 = "1"
 			}
 			process.Env = append(process.Env, "ROMATE_VIDEO_QHD="+quadHD, "ROMATE_VIDEO_UHD60="+ultraHD60)
+			uhd120 := "0"
+			if modes&videoUltraHD120 != 0 {
+				uhd120 = "1"
+			}
+			process.Env = append(process.Env, "ROMATE_VIDEO_UHD120="+uhd120)
 			qhd1600 := "0"
 			if modes&videoQHD1600 != 0 {
 				qhd1600 = "1"
@@ -186,11 +197,44 @@ func processMedia(executable string, diagnostics io.Writer, commands bool, modes
 		if err := process.Start(); err != nil {
 			return err
 		}
-		readErr := read(stream, input, write)
-		stop()
+		deliver := write
+		if commands {
+			// Idle desktops still produce a frame every 250 ms. Only time reads between
+			// completed frames, so encoder startup and a slow transport do not trigger a restart.
+			start := time.Now()
+			var waitingSince atomic.Int64
+			go func() {
+				ticker := time.NewTicker(time.Second)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-childCtx.Done():
+						return
+					case <-ticker.C:
+						since := waitingSince.Load()
+						if since > 0 && time.Since(start)-time.Duration(since) >= 5*time.Second &&
+							waitingSince.CompareAndSwap(since, -1) {
+							stop(errCaptureUnavailable)
+							return
+						}
+					}
+				}
+			}()
+			deliver = func(sample media.Sample) error {
+				waitingSince.Store(0)
+				err := write(sample)
+				waitingSince.Store(int64(time.Since(start)))
+				return err
+			}
+		}
+		readErr := read(stream, input, deliver)
+		stop(nil)
 		waitErr := process.Wait()
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if errors.Is(context.Cause(childCtx), errCaptureUnavailable) {
+			return errCaptureUnavailable
 		}
 		var exited *exec.ExitError
 		if commands && errors.Is(readErr, io.EOF) && errors.As(waitErr, &exited) && exited.ExitCode() == captureUnavailableExit {
@@ -230,7 +274,8 @@ func readVideoFrames(input io.Reader, offered videoModes, write func(media.Sampl
 		modes = videoModes(binary.LittleEndian.Uint32(options[:]))
 		large := modes & (videoQuadHD | videoUltraHD)
 		independent := version == "RMA6" || version == "RMA7"
-		if modes & ^(videoFullHD|videoHighRefresh|videoQuadHD|videoUltraHD|videoUltraHD60) != 0 ||
+		if modes & ^(videoFullHD|videoHighRefresh|videoQuadHD|videoUltraHD|videoUltraHD60|videoUltraHD120) != 0 ||
+			(modes&videoUltraHD120 != 0 && modes&videoUltraHD60 == 0) ||
 			(large != 0 && (!independent || large == videoQuadHD|videoUltraHD || modes&(videoFullHD|videoHighRefresh) != 0)) ||
 			(modes&videoUltraHD60 != 0 && modes&videoUltraHD == 0) {
 			return errors.New("invalid encoder capability flags")

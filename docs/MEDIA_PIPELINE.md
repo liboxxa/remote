@@ -11,6 +11,8 @@ Windows 探针已验证 DXGI 桌面纹理通过 D3D11 GPU 内复制进入 NVENC 
 
 0.1.36 双端协商视频内光标后，采集程序也处理仅有指针变化的 DXGI 帧。D3D11 在干净的桌面纹理上合成系统报告为独立可见的指针，支持彩色、单色 AND/XOR 及遮罩彩色形状。旋转、缩放和编码复用现有管线。驱动已将指针画入桌面时，直接传输桌面像素。 [DXGI 桌面指针](https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/desktop-dup-api#updating-the-desktop-pointer)
 
+0.1.45 的 4K120 档使用 H.264 Constrained Baseline Level 6.0，超清档目标 80 Mbps。Windows 控制端查询 WebView2 的解码能力，Android 同时检查显示刷新率、用户偏好和 MediaCodec 能力。被控端按显示器原生尺寸和刷新率协商，不放大低分辨率源。NVENC 在此模式使用低延迟 P2。其他适配器通过 Media Foundation 枚举 H.264 硬件编码器，支持 D3D11 的驱动可在 GPU 上完成 BGRA 到 NV12 转换。媒体类型、首个 IDR 和参数集通过探测后才启用相应档位；硬件编码不可用时使用系统软件编码。120 FPS 代表目标，实际达到的帧率在控制端查看。 [性能基线](PERFORMANCE.md)
+
 Windows 使用 DXGI 获得选中显示器的纹理。D3D11 在 GPU 上按原始比例缩放。普通会话上限为 1280×720，NVENC 使用 H.264 Constrained Baseline Level 3.1。全高清会话上限为 1920×1080，60 FPS 用 Level 4.2，支持 120 FPS 的会话用 Level 5.1。Windows 的 Pion 进程通过本地管道逐帧读取 Annex B，封装为加密 WebRTC 视频。Android WebView 报告实际尺寸、解码帧数和近一秒的解码帧率。
 
 软件编码仍用 D3D11 缩放，回读缩放后尺寸的纹理并转换为 NV12，再使用 Media Foundation 的同步 H.264 MFT。0.1.44 在控制端协商 Full HD、被控屏幕刷新率至少 59 Hz 时先用系统编码器试编一帧并校验码流，再启用 Constrained Baseline Level 4.2，最高 1920×1080、60 FPS。按原比例缩放，清晰档目标 11 Mbps、高清档 16 Mbps。协商或试编条件不满足时沿用 Level 3.1、最高 720p30。x64 SSE2 进行与标量公式一致的 NV12 转换，画面未变时复用该帧的只读像素。支持 RMA7 的接收端可以在 50%、约 67% 和最高分辨率间切换。软件路径先按新尺寸建立系统编码器，成功后替换原实例，保持同一 WebRTC 视频轨。仅修改码率或帧率时沿用当前编码器。DXGI 暂时不可用仍按原捕获恢复路径处理。 [Microsoft H.264 编码器文档](https://learn.microsoft.com/en-us/windows/win32/medfound/h-264-video-encoder)

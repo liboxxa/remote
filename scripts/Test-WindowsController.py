@@ -85,6 +85,8 @@ def main():
     parser.add_argument("--native", required=True, type=Path)
     parser.add_argument("--signaling", required=True, type=Path)
     parser.add_argument("--audio", action="store_true", help="verify routed playback and the automatic playback preference")
+    parser.add_argument("--uhd120", action="store_true", help="measure a view-only session on a 4K120-capable source")
+    parser.add_argument("--freeze-after-first", action="store_true", help="use the test-only stream fixture to stall the first capture process")
     args = parser.parse_args()
     native = args.native.resolve()
     host = native / "romate-lan-host.exe"
@@ -102,6 +104,10 @@ def main():
         signal = f"https://127.0.0.1:{port}"
         env = dict(os.environ, ROMATE_AUTO_REGISTER="1", ROMATE_ENROLLMENT_TOKEN=secrets.token_urlsafe(32),
                    ROMATE_TURN_URLS="", ROMATE_STUN_URLS="", ROMATE_TURN_SECRET="", ROMATE_SIGNUP_TOKEN="")
+        if args.uhd120:
+            env["ROMATE_TEST_4K_PATTERN"] = "1"
+        if args.freeze_after_first:
+            env["ROMATE_TEST_FREEZE_MARKER"] = str(work / "capture-stalled")
         service = subprocess.Popen([str(args.signaling.resolve()), "-listen", f"127.0.0.1:{port}", "-cert", certificate,
                                     "-key", str(work / "server-key.pem"), "-accounts-db", str(work / "accounts.db")],
                                    env=env, **keywords)
@@ -123,13 +129,17 @@ def main():
                 first = event("online")
                 options = dict(signal=signal, certificate=certificate, profile=str(work / "viewer"),
                                code=first["dashboard"]["code"], route="直连", audio=args.audio)
-                with start_receiver(receiver, host, dict(options, approval=True, viewOnly=True)) as viewing:
+                with start_receiver(receiver, host, dict(options, approval=True, viewOnly=True, uhd120=args.uhd120, freeze=args.freeze_after_first)) as viewing:
                     pending = event("request")
                     send("allow " + pending["code"])
                     if event("sharing").get("control"):
                         raise RuntimeError("a viewing approval granted input")
                     check_receiver(viewing)
                 event("online")
+                if args.freeze_after_first and not (work / "capture-stalled").exists():
+                    raise RuntimeError("The required first-frame stall fixture did not run")
+                if args.uhd120 or args.freeze_after_first:
+                    return
                 events = work / "editor.txt"
                 target = subprocess.Popen(["powershell.exe", "-NoProfile", "-STA", "-File",
                     str(ROOT / "scripts/Start-WindowsInputTarget.ps1"), "-EventLog", str(events)], **keywords)

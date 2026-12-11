@@ -342,7 +342,7 @@ def verify_uhd(encoder):
 
 def verify_resolution_switch(encoder, software=False, full_hd=False):
     environment = {**os.environ, "ROMATE_VIDEO_SETTINGS": "1", "ROMATE_VIDEO_RESOLUTION": "1",
-                   "ROMATE_VIDEO_UHD": "1", "ROMATE_VIDEO_SOFTWARE": str(int(software)), "ROMATE_VIDEO_FHD": str(int(full_hd))}
+                   "ROMATE_VIDEO_UHD": str(int(not software)), "ROMATE_VIDEO_SOFTWARE": str(int(software)), "ROMATE_VIDEO_FHD": str(int(full_hd))}
     with subprocess.Popen([str(encoder), "--stream-test-pattern"], env=environment,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         watchdog = threading.Timer(15, child.terminate)
@@ -435,6 +435,48 @@ def verify_large_60(encoder, uhd, tall=False):
             child.terminate()
 
 
+def verify_uhd120(encoder, software):
+    environment = {**os.environ, "ROMATE_VIDEO_SETTINGS": "1", "ROMATE_VIDEO_HFR": "1",
+                   "ROMATE_VIDEO_UHD": "1", "ROMATE_VIDEO_UHD60": "1", "ROMATE_VIDEO_UHD120": "1",
+                   "ROMATE_VIDEO_RESOLUTION": "0", "ROMATE_VIDEO_SOFTWARE": str(int(software))}
+    with subprocess.Popen([str(encoder), "--stream-test-pattern"], env=environment,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+        watchdog = threading.Timer(30, child.kill)
+        watchdog.start()
+        try:
+            header = struct.unpack("<4sIII", child.stdout.read(16))
+            if header != (b"RMA6", 3840, 2160, 8 | 64 | 512):
+                raise RuntimeError(f"4K120 not negotiated: {header}")
+            child.stdin.write(b"DIi")  # Select the highest bitrate, 120 FPS and a keyframe.
+            child.stdin.flush()
+            count = 0
+            started = None
+            while count < 240:
+                length, fps, gap, rate = struct.unpack("<4I", child.stdout.read(16))
+                if not 0 < length <= 1024 * 1024 or gap > 10_000_000:
+                    raise RuntimeError("Invalid 4K120 access unit")
+                data = child.stdout.read(length)
+                if len(data) != length:
+                    raise RuntimeError("Incomplete access unit")
+                if fps != 3 or rate != 3:
+                    if started is not None:
+                        raise RuntimeError("4K120 selection changed during the test")
+                    continue
+                if started is None:
+                    if baseline_h264_size(data, 60) != (3840, 2160):
+                        raise RuntimeError("The selected stream was not a 4K Level 6.0 keyframe")
+                    started = time.monotonic()
+                else:
+                    count += 1
+            actual = count / (time.monotonic() - started)
+            print(f"3840x2160 Level 6.0, 120 FPS selected, {actual:.1f} frames/s encoded", flush=True)
+            if not software and actual < 110:
+                raise RuntimeError("Hardware did not sustain the requested cadence")
+        finally:
+            watchdog.cancel()
+            child.terminate()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Verify requested H.264 keyframes on Windows NVENC hardware")
     parser.add_argument("--encoder", type=Path, default=Path("out/windows/Release/romate-nvenc-probe.exe"))
@@ -447,9 +489,12 @@ if __name__ == "__main__":
     parser.add_argument("--qhd60", action="store_true", help="verify native 1440p encoding at 60 FPS")
     parser.add_argument("--uhd60", action="store_true", help="verify native 4K encoding at 60 FPS")
     parser.add_argument("--software", action="store_true", help="verify the Windows Media Foundation software path")
+    parser.add_argument("--uhd120", action="store_true", help="verify negotiated 4K120 and measure encoding throughput")
     args = parser.parse_args()
     encoder = args.encoder.resolve(strict=True)
-    if args.software:
+    if args.uhd120:
+        verify_uhd120(encoder, args.software)
+    elif args.software:
         verify_software(encoder)
         verify_full_resolution(encoder, high_refresh=False, independent=True, software=True)
         verify_resolution_switch(encoder, software=True, full_hd=True)

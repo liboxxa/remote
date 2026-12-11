@@ -30,12 +30,13 @@ const (
 	videoUltraHD60
 	videoEmbeddedCursor
 	videoQHD1600
+	videoUltraHD120
 )
 
 func (m videoModes) supports(tier uint32) bool {
 	switch tier {
 	case quality120:
-		return m&videoHighRefresh != 0
+		return m&(videoHighRefresh|videoUltraHD120) != 0
 	case quality60:
 		return m&(videoFullHD|videoQuadHD|videoUltraHD60) != 0
 	default:
@@ -44,21 +45,23 @@ func (m videoModes) supports(tier uint32) bool {
 }
 
 type videoQuality struct {
-	mu           sync.Mutex
-	available    bool
-	modes        videoModes
-	mode         string
-	rateChoice   byte
-	fpsChoice    byte
-	resolution   byte
-	target       int
-	revision     uint64
-	lastFeedback time.Time
-	poor, good   int
-	fpsTarget    autoVideoTier
-	spatial      autoVideoTier
-	lastKeyframe time.Time
-	keyframe     bool
+	mu              sync.Mutex
+	available       bool
+	modes           videoModes
+	mode            string
+	rateChoice      byte
+	fpsChoice       byte
+	resolution      byte
+	target          int
+	revision        uint64
+	startupReduced  bool
+	lastStallRescue time.Time
+	lastFeedback    time.Time
+	poor, good      int
+	fpsTarget       autoVideoTier
+	spatial         autoVideoTier
+	lastKeyframe    time.Time
+	keyframe        bool
 }
 
 type autoVideoTier struct {
@@ -71,7 +74,9 @@ func (a *autoVideoTier) observe(pressure, healthy bool, down, up, high int) {
 	case pressure:
 		a.poor, a.good = a.poor+1, 0
 		if a.poor == down {
-			if a.tier == quality60 {
+			if a.tier == quality120 {
+				a.tier = quality60
+			} else if a.tier == quality60 {
 				a.tier = qualityHigh
 			} else {
 				a.tier = max(qualityLow, a.tier-1)
@@ -81,7 +86,9 @@ func (a *autoVideoTier) observe(pressure, healthy bool, down, up, high int) {
 	case healthy:
 		a.poor, a.good = 0, a.good+1
 		if a.good == up {
-			if a.tier == qualityHigh && high == quality60 {
+			if a.tier == quality60 && high == quality120 {
+				a.tier = quality120
+			} else if a.tier == qualityHigh && (high == quality60 || high == quality120) {
 				a.tier = quality60
 			} else if a.tier < qualityHigh {
 				a.tier++
@@ -98,6 +105,19 @@ func newVideoQuality() *videoQuality {
 		fpsTarget: autoVideoTier{tier: qualityHigh}, spatial: autoVideoTier{tier: qualityHigh}}
 }
 
+func (q *videoQuality) startConservatively() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.target, q.fpsTarget.tier, q.spatial.tier = qualityLow, qualityLow, qualityLow
+}
+
+func (q *videoQuality) initialLow() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.rateChoice == 'a' && q.fpsChoice == 'a' && q.resolution == 'a' &&
+		q.target == qualityLow && q.fpsTarget.tier == qualityLow && q.spatial.tier == qualityLow
+}
+
 func (q *videoQuality) command(command string, now time.Time) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -109,6 +129,28 @@ func (q *videoQuality) command(command string, now time.Time) {
 			q.resolution = choice[0]
 			q.spatial.poor, q.spatial.good = 0, 0
 		}
+		return
+	}
+	if command == "keyframe" {
+		if now.Sub(q.lastKeyframe) >= time.Second {
+			q.keyframe = true
+		}
+		return
+	}
+	stalled := command == "stalled" && now.Sub(q.lastStallRescue) >= 5*time.Second
+	if q.modes&videoIndependent != 0 && ((command == "startup" && !q.startupReduced) || stalled) {
+		q.startupReduced = true
+		q.lastStallRescue = now
+		if q.rateChoice == 'a' {
+			q.target = qualityLow
+		}
+		if q.fpsChoice == 'a' {
+			q.fpsTarget = autoVideoTier{tier: qualityLow}
+		}
+		if q.resolution == 'a' {
+			q.spatial = autoVideoTier{tier: qualityLow}
+		}
+		q.keyframe = true
 		return
 	}
 	if choices, ok := strings.CutPrefix(command, "settings/"); ok {
@@ -222,6 +264,9 @@ func (q *videoQuality) adjustIndependent(loss, rtt, buffer, nacks, dropped int, 
 	if q.modes.supports(quality60) {
 		high = quality60
 	}
+	if q.modes&videoUltraHD120 != 0 {
+		high = quality120
+	}
 	rate := autoVideoTier{tier: q.target, poor: q.poor, good: q.good}
 	rate.observe(network, healthy, 2, 8, high)
 	q.target, q.poor, q.good = rate.tier, rate.poor, rate.good
@@ -305,7 +350,7 @@ func (q *videoQuality) settingsFrame(applied, appliedRate int, modes videoModes)
 	}
 	status := "quality/settings/" + string(q.rateChoice) + "/" + string(q.fpsChoice) + "/" +
 		strconv.Itoa(appliedRate) + "/" + strconv.Itoa(applied) + "/"
-	if modes&videoHighRefresh != 0 {
+	if modes.supports(quality120) {
 		status += "3"
 	}
 	if modes.supports(quality60) {

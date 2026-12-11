@@ -104,6 +104,8 @@ constexpr unsigned highRefreshMode = 2;
 constexpr unsigned ultraHDMode = 8;
 constexpr unsigned quadHDMode = 32;
 constexpr unsigned ultraHD60Mode = 64;
+constexpr unsigned ultraHD120Mode = 512;
+constexpr unsigned supports120Mode = highRefreshMode | ultraHD120Mode;
 constexpr unsigned supports60Mode = fullHDMode | quadHDMode | ultraHD60Mode;
 constexpr FrameSize fullHDSize{1920, 1080};
 constexpr FrameSize quadHDSize{2560, 1440};
@@ -137,7 +139,7 @@ void readCommands(HANDLE input, unsigned modes, bool independent, bool resize, S
     std::array<char, 32> buffer{};
     DWORD received = 0;
     const auto supported = [modes](unsigned index) {
-        return index <= defaultQuality || (index == highRefreshQuality && (modes & highRefreshMode)) ||
+        return index <= defaultQuality || (index == highRefreshQuality && (modes & supports120Mode)) ||
             (index == fullHDQuality && (modes & supports60Mode));
     };
     if (ReadFile(input, buffer.data(), std::min(available, static_cast<DWORD>(buffer.size())), &received, nullptr)) {
@@ -400,7 +402,7 @@ void applyRate(NV_ENC_CONFIG& config, Quality quality) {
 }
 
 Quality streamQuality(unsigned modes, unsigned rate, unsigned fps) {
-    constexpr std::array ultraHDBitrate{4'000'000u, 9'000'000u, 36'000'000u, 0u, 50'000'000u};
+    constexpr std::array ultraHDBitrate{4'000'000u, 9'000'000u, 36'000'000u, 80'000'000u, 50'000'000u};
     constexpr std::array quadHDBitrate{3'000'000u, 6'000'000u, 22'000'000u, 0u, 32'000'000u};
     constexpr std::array fullHDBitrate{1'000'000u, 2'200'000u, 11'000'000u, 26'000'000u, 16'000'000u};
     if (modes & ultraHDMode) return {ultraHDBitrate[rate], qualities[fps].fps};
@@ -481,7 +483,7 @@ bool supportsFormat(NvSession& session, FrameSize profile, unsigned fps, NV_ENC_
 }
 
 void initializeEncoder(NvSession& session, FrameSize size, bool streaming, unsigned modes, bool resize) {
-    const auto& presetGuid = streaming ? NV_ENC_PRESET_P5_GUID : NV_ENC_PRESET_P4_GUID;
+    const auto& presetGuid = modes & ultraHD120Mode ? NV_ENC_PRESET_P2_GUID : streaming ? NV_ENC_PRESET_P5_GUID : NV_ENC_PRESET_P4_GUID;
     NV_ENC_PRESET_CONFIG preset{};
     preset.version = NV_ENC_PRESET_CONFIG_VER;
     preset.presetCfg.version = NV_ENC_CONFIG_VER;
@@ -496,14 +498,15 @@ void initializeEncoder(NvSession& session, FrameSize size, bool streaming, unsig
     if (streaming) {
         auto& config = preset.presetCfg;
         config.profileGUID = NV_ENC_H264_PROFILE_BASELINE_GUID;
-        config.gopLength = modes & highRefreshMode ? 240 : modes & supports60Mode ? 120 : 60;
+        config.gopLength = modes & supports120Mode ? 240 : modes & supports60Mode ? 120 : 60;
         config.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;
-        if (modes && encoderCap(session, NV_ENC_CAPS_SUPPORT_TEMPORAL_AQ)) {
+        if (modes && !(modes & ultraHD120Mode) && encoderCap(session, NV_ENC_CAPS_SUPPORT_TEMPORAL_AQ)) {
             config.rcParams.enableTemporalAQ = 1;
         }
         applyRate(config, streamQuality(modes, defaultQuality, defaultQuality));
         auto& h264 = config.encodeCodecConfig.h264Config;
-        h264.level = modes & ultraHD60Mode ? NV_ENC_LEVEL_H264_52 :
+        h264.level = modes & ultraHD120Mode ? NV_ENC_LEVEL_H264_60 :
+            modes & ultraHD60Mode ? NV_ENC_LEVEL_H264_52 :
             modes & (highRefreshMode | quadHDMode | ultraHDMode) ? NV_ENC_LEVEL_H264_51 :
             modes & fullHDMode ? NV_ENC_LEVEL_H264_42 : NV_ENC_LEVEL_H264_31;
         h264.idrPeriod = config.gopLength;
@@ -643,7 +646,7 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
     auto adapter = display ? display->adapter : software ? nullptr : findNvidiaAdapter();
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
-    checkWin(D3D11CreateDevice(adapter.Get(), adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_WARP, nullptr,
+    checkWin(D3D11CreateDevice(adapter.Get(), adapter ? D3D_DRIVER_TYPE_UNKNOWN : enabled(L"ROMATE_VIDEO_MF") ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP, nullptr,
                               D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
                               &device, nullptr, &context), "create D3D11 device");
 
@@ -682,20 +685,26 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
 
     unsigned modes = 0;
     const bool supports60Hz = !desktop || desktopRefresh >= 59;
-    const bool supports120 = !software && highRefreshRequested && (!desktop || desktopRefresh >= 119) &&
+    const bool highRefreshSource = highRefreshRequested && (!desktop || desktopRefresh >= 119);
+    const bool wantsUHD120 = ultraHD60Requested && highRefreshSource && requestedMode(L"ROMATE_VIDEO_UHD120");
+    const bool supports120 = !software && highRefreshSource &&
         supportsFormat(session, fullHDSize, qualities[highRefreshQuality].fps, NV_ENC_LEVEL_H264_51);
     if (!software && quadLimit != quadHDSize &&
         !supportsFormat(session, fitStream(desktopSize, quadLimit), 60, NV_ENC_LEVEL_H264_51)) {
         quadLimit = quadHDSize;
     }
     const FrameSize quadPicture = fitStream(desktopSize, quadLimit);
-    if (!software && ultraHDRequested && desktopSize.width >= ultraHDSize.width && desktopSize.height >= ultraHDSize.height &&
+    const bool nativeUHD = desktopSize.width >= ultraHDSize.width && desktopSize.height >= ultraHDSize.height;
+    const bool largeSource = fitStream(desktopSize, ultraHDSize) != fitStream(desktopSize, fullHDSize);
+    if (!software && ultraHDRequested && (nativeUHD || (wantsUHD120 && largeSource)) &&
         supportsFormat(session, ultraHDSize, 30, NV_ENC_LEVEL_H264_51)) {
         modes = ultraHDMode;
         // GeForce 4070 Laptop 实测可持续编码 4K60，但宏块吞吐量查询仍返回 Level 5.1 的上限。
         // 4K60 检查自身 Level，并沿用上面的最大尺寸和动态码率检查。
         if (ultraHD60Requested && supports60Hz && encoderCap(session, NV_ENC_CAPS_LEVEL_MAX) >= NV_ENC_LEVEL_H264_52) {
             modes |= ultraHD60Mode;
+            if (wantsUHD120 && encoderCap(session, NV_ENC_CAPS_LEVEL_MAX) >= NV_ENC_LEVEL_H264_60)
+                modes |= ultraHD120Mode;
         }
     } else if (!software && !supports120 && quadHDRequested && supports60Hz &&
         quadPicture != fitStream(desktopSize, fullHDSize) && supportsFormat(session, quadPicture, 60, NV_ENC_LEVEL_H264_51)) {
@@ -710,18 +719,49 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
         }
     }
     std::unique_ptr<SoftwareH264> fallback;
-    if (software && fullHDRequested && supports60Hz) {
-        const auto picture = fitStream(desktopSize, fullHDSize);
-        const auto quality = streamQuality(fullHDMode, defaultQuality, defaultQuality);
-        try {
-            auto candidate = std::make_unique<SoftwareH264>(device.Get(), picture.width, picture.height,
-                                                            quality.bitrate, quality.fps, 42);
-            candidate->verifyOutput(device.Get(), context.Get());
-            fallback = std::move(candidate);
-            modes = fullHDMode;
-        } catch (const std::exception& e) {
-            std::cerr << "Software Full HD unavailable, using compatibility mode: " << e.what() << '\n';
+    unsigned mfLevel = 31;
+    unsigned mfCadence = 30;
+    std::vector<CLSID> mfHardware;
+    // Explicit software mode is also used for reproducible CPU-only tests.
+    if (software && !enabled(L"ROMATE_VIDEO_SOFTWARE")) {
+        try { mfHardware = SoftwareH264::hardwareEncoders(); }
+        catch (const std::exception& e) { std::cerr << e.what() << '\n'; }
+    }
+    const CLSID* mfBackend = nullptr;
+    const auto tryMediaMode = [&](unsigned flags, FrameSize maximum, unsigned level, unsigned cadence) {
+        if (fallback) return;
+        const auto picture = fitStream(desktopSize, maximum);
+        const auto quality = streamQuality(flags, defaultQuality, defaultQuality);
+        for (size_t i = 0; i <= mfHardware.size(); ++i) {
+            const CLSID* hardware = i < mfHardware.size() ? &mfHardware[i] : nullptr;
+            try {
+                auto candidate = std::make_unique<SoftwareH264>(device.Get(), picture.width, picture.height,
+                                                                quality.bitrate, quality.fps, level, cadence, hardware);
+                candidate->verifyOutput(device.Get(), context.Get());
+                fallback = std::move(candidate);
+                modes = flags;
+                mfLevel = level;
+                mfCadence = cadence;
+                mfBackend = hardware;
+                std::cerr << "Media Foundation selected " << (hardware ? "hardware" : "software")
+                          << " H.264 at " << picture.width << 'x' << picture.height << " up to " << cadence << " FPS\n";
+                return;
+            } catch (const std::exception& e) {
+                std::cerr << "Media Foundation " << picture.width << 'x' << picture.height << '@' << cadence
+                          << " unavailable: " << e.what() << '\n';
+            }
         }
+    };
+    if (software) {
+        if (ultraHDRequested && (nativeUHD || (wantsUHD120 && largeSource))) {
+            if (wantsUHD120) tryMediaMode(ultraHDMode | ultraHD60Mode | ultraHD120Mode, ultraHDSize, 60, 120);
+            if (ultraHD60Requested && supports60Hz) tryMediaMode(ultraHDMode | ultraHD60Mode, ultraHDSize, 52, 60);
+            tryMediaMode(ultraHDMode, ultraHDSize, 51, 30);
+        }
+        if (quadHDRequested && largeSource && supports60Hz) tryMediaMode(quadHDMode, quadLimit, 51, 60);
+        if (fullHDRequested && highRefreshSource) tryMediaMode(fullHDMode | highRefreshMode, fullHDSize, 51, 120);
+        if (fullHDRequested && supports60Hz) tryMediaMode(fullHDMode, fullHDSize, 42, 60);
+        if (!mfHardware.empty()) tryMediaMode(0, FrameSize{1280, 720}, 31, 30);
     }
     const FrameSize limit = modes & ultraHDMode ? ultraHDSize : modes & quadHDMode ? quadLimit :
         modes ? fullHDSize : FrameSize{1280, 720};
@@ -781,7 +821,7 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
     const auto start = Clock::now();
     const auto deadline = start + std::chrono::seconds(5);
     if (streaming) {
-        if (software) std::cerr << "Video encoder: Windows Media Foundation (software)\n";
+        if (software) std::cerr << "Video encoder: Windows Media Foundation\n";
         wroteHeader = true;
         beginStream(size, commands != nullptr, modes, idlePacing, independent, resize);
     }
@@ -795,7 +835,7 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
     auto nextIdr = start + std::chrono::seconds(2);
     auto lastChange = start;
     auto lastEncoded = start;
-    std::chrono::nanoseconds lastInterval{};
+    std::chrono::nanoseconds lastInterval{}, clockDebt{};
     StreamQuality requested;
     auto attempted = requested;
     auto applied = requested;
@@ -807,7 +847,11 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
             readCommands(commands, modes, independent, resize, requested, forceIdr, automatic);
             if (requested != attempted) {
                 attempted = requested;
-                const Quality quality = streamQuality(modes, requested.rate, requested.fps);
+                Quality quality = streamQuality(modes, requested.rate, requested.fps);
+                if (resize && requested.rate == 0 && requested.resolution < 2) {
+                    const auto divisor = requested.resolution == 0 ? 8u : 3u;
+                    quality.bitrate = std::max(180'000u, quality.bitrate / divisor);
+                }
                 const auto target = surfaces[requested.resolution].size;
                 const bool changeSize = requested.resolution != applied.resolution;
                 bool accepted = false;
@@ -816,8 +860,10 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
                         accepted = reconfigure(session, quality, target);
                     } else if (changeSize) {
                         try {
-                            fallback = std::make_unique<SoftwareH264>(device.Get(), target.width, target.height,
-                                                                      quality.bitrate, quality.fps, modes & fullHDMode ? 42 : 31);
+                            auto candidate = std::make_unique<SoftwareH264>(device.Get(), target.width, target.height,
+                                                                      quality.bitrate, quality.fps, mfLevel, mfCadence, mfBackend);
+                            candidate->verifyOutput(device.Get(), context.Get());
+                            fallback = std::move(candidate);
                             accepted = true;
                         } catch (const std::exception& e) {
                             std::cerr << "Software encoder kept previous resolution: " << e.what() << '\n';
@@ -880,9 +926,25 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
         }
         std::optional<std::uint32_t> idleGapMicros;
         if (idlePacing || independent) {
-            const auto extra = skipped ? std::chrono::duration_cast<std::chrono::microseconds>(
-                now - lastEncoded - lastInterval).count() : 0;
-            idleGapMicros = static_cast<std::uint32_t>(std::clamp<std::int64_t>(extra, 0, 10'000'000));
+            auto extra = std::chrono::nanoseconds::zero();
+            if (frames) {
+                const auto late = std::chrono::duration_cast<std::chrono::nanoseconds>(now - lastEncoded) - lastInterval;
+                if (skipped) {
+                    extra = late;
+                    clockDebt = {};
+                } else if (independent && applied.fps == highRefreshQuality && lastInterval == frameInterval) {
+                    // A CPU-limited sender must not timestamp 45 actual pictures as 120 per second.
+                    clockDebt = std::max(-frameInterval, clockDebt + late);
+                    if (clockDebt > frameInterval * 2) {
+                        extra = clockDebt;
+                        clockDebt = {};
+                    }
+                } else {
+                    clockDebt = {};
+                }
+            }
+            const auto micros = std::chrono::duration_cast<std::chrono::microseconds>(extra).count();
+            idleGapMicros = static_cast<std::uint32_t>(std::clamp<std::int64_t>(micros, 0, 10'000'000));
         }
         skipped = false;
         lastEncoded = now;
@@ -966,14 +1028,14 @@ int main(int argc, char* argv[]) {
         } else {
             bool wroteHeader = false;
             const bool software = (mode == Mode::desktopStream || mode == Mode::patternStream ||
-                mode == Mode::idlePatternStream) && enabled(L"ROMATE_VIDEO_SOFTWARE");
+                mode == Mode::idlePatternStream) && (enabled(L"ROMATE_VIDEO_SOFTWARE") || enabled(L"ROMATE_VIDEO_MF"));
             try {
                 runProbe(mode, display, software, wroteHeader);
             } catch (const CaptureUnavailable&) {
                 throw;
             } catch (const std::exception& error) {
                 if (mode != Mode::desktopStream || software || wroteHeader) throw;
-                std::cerr << "NVENC unavailable, trying software H.264: " << error.what() << '\n';
+                std::cerr << "NVENC unavailable, trying Media Foundation H.264: " << error.what() << '\n';
                 runProbe(mode, display, true, wroteHeader);
             }
         }
@@ -984,4 +1046,5 @@ int main(int argc, char* argv[]) {
         std::cerr << error.what() << '\n';
         return 1;
     }
+    return 0;
 }

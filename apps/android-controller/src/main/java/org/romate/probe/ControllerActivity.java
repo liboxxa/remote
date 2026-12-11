@@ -688,6 +688,8 @@ public class ControllerActivity extends Activity {
                         2560, 1600, 60, 32_000_000, MediaCodecInfo.CodecProfileLevel.AVCLevel51, false);
                 boolean canReceiveUltraHD60 = canReceiveUltraHD && supportsAvcDecoder(
                         3840, 2160, 60, 32_000_000, MediaCodecInfo.CodecProfileLevel.AVCLevel52, true);
+                boolean canReceiveUltraHD120 = canReceiveHighRefresh && canReceiveUltraHD60 && supportsAvcDecoder(
+                        3840, 2160, 120, 80_000_000, MediaCodecInfo.CodecProfileLevel.AVCLevel6, true);
                 runOnUiThread(() -> {
                     if (id == generation && current == offered) {
                         receiver.evaluateJavascript("window.connectReceiver(" + id + "," + ice + ","
@@ -696,7 +698,7 @@ public class ControllerActivity extends Activity {
                                 + "," + canReceiveUltraHD60 + "," + (sessionResumed && !localViewOnly)
                                 + "," + canReceiveQHD1600 + "," + (!localViewOnly &&
                                     getSharedPreferences("session-view-v1", MODE_PRIVATE).getBoolean("auto-route-audio", true))
-                                + ")", null);
+                                + "," + canReceiveUltraHD120 + ")", null);
                     }
                 });
             } catch (Exception failure) {

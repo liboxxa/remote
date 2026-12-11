@@ -76,7 +76,13 @@ func (v *videoTrack) write(sample media.Sample) (uint32, error) {
 	}
 	var writes []error
 	id, mode := uint8(v.playoutID.Load()), v.playoutMode.Load()
-	for _, packet := range packets {
+	// Spread large desktop frames over at most half a frame. Short cursor updates
+	// go immediately, and a slow socket never accumulates extra pacing delay.
+	window := min(sample.Duration/2, 8*time.Millisecond)
+	for index, packet := range packets {
+		if len(packets) >= 48 && index > 0 && index%16 == 0 {
+			time.Sleep(time.Until(now.Add(window * time.Duration(index) / time.Duration(len(packets)))))
+		}
 		if id != 0 && mode != playoutUnset {
 			if id > 14 {
 				packet.Extension = true

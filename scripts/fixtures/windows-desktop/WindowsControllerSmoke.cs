@@ -86,7 +86,24 @@ namespace Romate.Desktop
                         controller.UpdateLayout();
                         Console.WriteLine("Windows receiver applied the approved playback preference.");
                     }
-                    if (inputExpected && values.ContainsKey("x")) {
+                    if (values.ContainsKey("freeze") && (bool)values["freeze"]) {
+                        await browser.ExecuteScriptAsync(@"window.afterFreeze = false; (async () => {
+                            const sample = async () => [...(await session.peer.getStats()).values()].find(
+                                x => x.type === 'inbound-rtp' && x.kind === 'video')?.framesDecoded || 0;
+                            const first = await sample();
+                            for (let i = 0; i < 36; i++) {
+                                await new Promise(resolve => setTimeout(resolve, 300));
+                                if (await sample() > Math.max(first + 2, 5)) { window.afterFreeze = true; return; }
+                            }
+                        })()");
+                        for (int i = 0; i < 48 && await browser.ExecuteScriptAsync("window.afterFreeze") != "true"; i++)
+                            await Task.Delay(250);
+                        if (await browser.ExecuteScriptAsync("window.afterFreeze") != "true")
+                            throw new InvalidOperationException("Only the first frame decoded.");
+                        Console.WriteLine("The same WebView2 session decoded new frames after the first capture process stalled.");
+                    }
+                    bool uhd120 = values.ContainsKey("uhd120") && (bool)values["uhd120"];
+                    if (uhd120 || (inputExpected && values.ContainsKey("x"))) {
                         settings.IsChecked = true;
                         var fps = Field<ComboBox>(controller, "fpsChoice");
                         var rate = Field<ComboBox>(controller, "rateChoice");
@@ -94,7 +111,8 @@ namespace Romate.Desktop
                         if (!fps.IsEnabled || !rate.IsEnabled || !size.IsEnabled)
                             throw new InvalidOperationException("Session settings did not expose the negotiated video choices.");
                         bool supports60 = await browser.ExecuteScriptAsync("session.qualityTiers.includes('4')") == "true";
-                        string fpsMode = supports60 ? "4" : "2";
+                        bool supports120 = await browser.ExecuteScriptAsync("session.qualityTiers.includes('3')") == "true";
+                        string fpsMode = supports120 ? "3" : supports60 ? "4" : "2";
                         size.SelectedValue = "2";
                         rate.SelectedValue = "2";
                         fps.SelectedValue = fpsMode;
@@ -105,9 +123,35 @@ namespace Romate.Desktop
                         if (await browser.ExecuteScriptAsync(selected) != "true")
                             throw new InvalidOperationException("Windows sidebar choices were not acknowledged: " +
                                 await browser.ExecuteScriptAsync("[session.qualityTiers,session.videoSettings,session.resolutionMode,session.pendingQuality,session.pendingResolution]"));
-                        Console.WriteLine("Windows sidebar selected the highest resolution, clear quality and {0} FPS.", supports60 ? 60 : 30);
+                        Console.WriteLine("Windows sidebar selected the highest resolution, clear quality and {0} FPS.", supports120 ? 120 : supports60 ? 60 : 30);
+                        Console.WriteLine("Windows decoder offer and decoded size: " + await browser.ExecuteScriptAsync(
+                            "[session.ultraHD120, session.ultraHD60, document.querySelector('video').videoWidth, document.querySelector('video').videoHeight]"));
                         settings.IsChecked = false;
                         controller.UpdateLayout();
+                        if (uhd120) {
+                            await browser.ExecuteScriptAsync(@"window.uhdMeasurement = null; (async () => {
+                              const video = document.querySelector('video');
+                              const sample = async () => [...(await session.peer.getStats()).values()].find(
+                                x => x.type === 'inbound-rtp' && x.kind === 'video' && x.framesDecoded);
+                              const first = await sample();
+                              await new Promise(resolve => setTimeout(resolve, 3000));
+                              const last = await sample();
+                              window.uhdMeasurement = [video.videoWidth, video.videoHeight, ((last.framesDecoded - first.framesDecoded) * 1000) /
+                                (last.timestamp - first.timestamp)];
+                            })()");
+                            string metrics = "null";
+                            for (int i = 0; i < 50 && metrics == "null"; i++) {
+                                await Task.Delay(100);
+                                metrics = await browser.ExecuteScriptAsync("window.uhdMeasurement");
+                            }
+                            var measured = Json.Deserialize<List<double>>(metrics);
+                            if (measured == null || measured.Count != 3) throw new InvalidOperationException("No WebRTC decode samples.");
+                            if (!supports120 || measured[0] != 3840 || measured[1] != 2160 || measured[2] < 1)
+                                throw new InvalidOperationException("No decoded 4K120 session: " + metrics);
+                            Console.WriteLine("WebView2 decoded 3840x2160 at {0:F1} FPS with 120 FPS selected.", measured[2]);
+                        }
+                    }
+                    if (inputExpected && values.ContainsKey("x")) {
                         int x = Convert.ToInt32(values["x"], CultureInfo.InvariantCulture);
                         int y = Convert.ToInt32(values["y"], CultureInfo.InvariantCulture);
                         int width = Convert.ToInt32(values["width"], CultureInfo.InvariantCulture);

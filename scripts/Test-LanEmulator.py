@@ -971,6 +971,7 @@ def main():
     high_resolution.add_argument("--uhd60", action="store_true", help="verify a 3840x2160 stream at 60 then 30 FPS")
     parser.add_argument("--uhd", action="store_true", help="verify a 3840x2160 test pattern at the receiver")
     parser.add_argument("--resolution", action="store_true", help="verify the receiver renders all live resolution tiers")
+    parser.add_argument("--watch-frames", action="store_true", help="check that decoding continues after the first picture")
     parser.add_argument("--resolution-loss", action="store_true", help="verify adaptive resolution under emulator UDP loss")
     parser.add_argument("--session-ui", action="store_true", help="verify input modes and rotation while full-screen")
     parser.add_argument("--virtual-ui", action="store_true", help="verify the virtual controls and mouse mapping menu")
@@ -1258,6 +1259,14 @@ def main():
                                               n.get("visible-text", ""))
                           and any(path in n.get("visible-text", "") for path in ("直连", "中继"))
                           and expected_path in n.get("visible-text", ""), 15)
+            if args.watch_frames:
+                first = int(stats[3])
+                time.sleep(8)
+                def progressed(node):
+                    current = VIDEO_STATS.search(node.get("text", ""))
+                    return current and int(current[3]) > first + 4
+                latest = VIDEO_STATS.search(find_node(progressed, 15)["text"])
+                print(f"Decoded frames advanced from {first} to {latest[3]} in the original session.", flush=True)
             if args.uhd and (int(stats[1]), int(stats[2])) != (3840, 2160):
                 raise RuntimeError("Android did not negotiate a 4K decode path")
             if args.expect_path:

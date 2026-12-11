@@ -222,6 +222,37 @@ func TestDecoderPressurePreservesBitrate(t *testing.T) {
 	}
 }
 
+func TestUHD120AutoAscendsAndBacksOffOneCadence(t *testing.T) {
+	q := newVideoQuality()
+	const modes = videoIndependent | videoUltraHD | videoUltraHD60 | videoUltraHD120
+	now := time.Unix(100, 0)
+	q.settingsFrame(2, 2, modes)
+	for i := range 18 {
+		sample := "net/0/12/10/0/0"
+		if i >= 16 {
+			sample = "net/55/120/160/20/80"
+		}
+		q.command(sample, now.Add(time.Duration(i)*time.Second))
+		_, rate, fps, _, _ := q.settingsFrame(2, 2, modes)
+		if (i == 7 || i == 17) && (rate != quality60 || fps != quality60) ||
+			i == 15 && (rate != quality120 || fps != quality120) {
+			t.Fatalf("feedback %d selected tiers %d/%d", i, rate, fps)
+		}
+	}
+}
+
+func TestFirstFrameRescueKeepsManualChoices(t *testing.T) {
+	q := newVideoQuality()
+	const modes = videoUltraHD120 | videoUltraHD60 | videoUltraHD | videoIndependent | videoResize
+	q.settingsFrame(2, 2, modes)
+	q.command("settings/a/3", time.Now())
+	q.command("startup", time.Now())
+	_, rate, fps, _, _ := q.settingsFrame(2, 2, modes)
+	if _, size := q.resolutionFrame(videoFrameInfo{}); rate != 0 || fps != quality120 || size != 0 {
+		t.Fatalf("first-frame rescue selected rate=%d fps=%d size=%d", rate, fps, size)
+	}
+}
+
 func TestResolutionWithRecoveredPacketLoss(t *testing.T) {
 	q := newVideoQuality()
 	now := time.Unix(100, 0)

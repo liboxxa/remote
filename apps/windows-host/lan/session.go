@@ -127,7 +127,7 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 				<-audioDone
 			}
 		}()
-		timeout, cancel := context.WithTimeout(lifetime, 15*time.Second)
+		timeout, cancel := context.WithTimeout(lifetime, 30*time.Second)
 		defer cancel()
 		var session *webrtc.DataChannel
 		select {
@@ -150,6 +150,9 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 			status("remember/" + sources.rememberedAccess)
 		}
 		if sources.encoder != nil {
+			if videoModes&videoIndependent != 0 && limitedStartPath(peer) {
+				recovery.quality.startConservatively()
+			}
 			video = sources.encoder(videoModes, recovery.quality, status)
 		}
 		if recovery.audio != nil {
@@ -192,6 +195,21 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 			func() { granted.Do(func() { recovery.grant(channel) }) }, report)
 	}()
 	return answer, closed, nil
+}
+
+// The nominated pair is available once the session data channel opens.
+func limitedStartPath(peer *webrtc.PeerConnection) bool {
+	sctp := peer.SCTP()
+	if sctp == nil || sctp.Transport() == nil || sctp.Transport().ICETransport() == nil {
+		return false
+	}
+	pair, err := sctp.Transport().ICETransport().GetSelectedCandidatePair()
+	if err != nil || pair == nil || pair.Local == nil || pair.Remote == nil {
+		return false
+	}
+	remote := net.ParseIP(pair.Remote.Address)
+	return pair.Local.Typ == webrtc.ICECandidateTypeRelay || pair.Remote.Typ == webrtc.ICECandidateTypeRelay ||
+		(remote.IsGlobalUnicast() && !remote.IsPrivate())
 }
 
 func runCapture(ctx context.Context, source mediaSource, encoder func(string) videoEncoder, modes videoModes,

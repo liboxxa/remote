@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pion/interceptor"
+	"github.com/pion/interceptor/pkg/nack"
 	"github.com/pion/sdp/v3"
 	"github.com/pion/webrtc/v4"
 )
@@ -29,6 +31,7 @@ func receiverVideoModes(offer string) videoModes {
 	tuning, _ := description.Attribute("x-romate-video-settings")
 	ultraHD, _ := description.Attribute("x-romate-uhd")
 	ultraHD60, _ := description.Attribute("x-romate-uhd60")
+	ultraHD120, _ := description.Attribute("x-romate-uhd120")
 	quadHD, _ := description.Attribute("x-romate-qhd")
 	qhd1600, _ := description.Attribute("x-romate-qhd1600")
 	fastDisplay, _ := description.Attribute("x-romate-high-refresh")
@@ -60,7 +63,8 @@ func receiverVideoModes(offer string) videoModes {
 				if embeddedCursor == "1" {
 					modes |= videoEmbeddedCursor
 				}
-				level52 := slices.Contains(parameters, "max-recv-level=e034")
+				level60 := slices.Contains(parameters, "max-recv-level=e03c")
+				level52 := level60 || slices.Contains(parameters, "max-recv-level=e034")
 				level51 := level52 || slices.Contains(parameters, "max-recv-level=e033")
 				legacyHighRefresh := ultraHD == "" && quadHD == "" && ultraHD60 == ""
 				highRefresh := level51 && (fastDisplay == "1" || legacyHighRefresh)
@@ -76,6 +80,9 @@ func receiverVideoModes(offer string) videoModes {
 						modes |= videoUltraHD
 						if ultraHD60 == "1" && level52 {
 							modes |= videoUltraHD60
+							if ultraHD120 == "1" && level60 && highRefresh {
+								modes |= videoUltraHD120
+							}
 						}
 					}
 					if quadHD == "1" && level51 {
@@ -126,7 +133,13 @@ func newMediaPeer(settings webrtc.SettingEngine, config webrtc.Configuration) (*
 	}, webrtc.RTPCodecTypeAudio); err != nil {
 		return nil, err
 	}
-	api := webrtc.NewAPI(webrtc.WithSettingEngine(settings), webrtc.WithMediaEngine(codecs))
+	// At 80 Mbps, 1024 near-MTU packets cover only about 120 ms of retransmission history.
+	registry := &interceptor.Registry{}
+	if err := webrtc.RegisterDefaultInterceptorsWithOptions(codecs, registry,
+		webrtc.WithNackResponderOptions(nack.ResponderSize(4096))); err != nil {
+		return nil, err
+	}
+	api := webrtc.NewAPI(webrtc.WithSettingEngine(settings), webrtc.WithMediaEngine(codecs), webrtc.WithInterceptorRegistry(registry))
 	return api.NewPeerConnection(config)
 }
 
@@ -148,7 +161,13 @@ func answerPeer(ctx context.Context, peer *webrtc.PeerConnection, offerSDP strin
 	defer cancel()
 	select {
 	case <-timeout.Done():
-		return "", timeout.Err()
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		local := peer.LocalDescription()
+		if local == nil || !strings.Contains(local.SDP, "\na=candidate:") {
+			return "", timeout.Err()
+		}
 	case <-gathered:
 	}
 	local := peer.LocalDescription()

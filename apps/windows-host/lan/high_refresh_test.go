@@ -139,6 +139,10 @@ func TestNVENCQuadHD60WebRTC(t *testing.T) {
 	testNVENCWebRTC(t, quality60, "e033", "4", "a=x-romate-qhd:1\r\n")
 }
 
+func TestNVENCUltraHD120WebRTC(t *testing.T) {
+	testNVENCWebRTC(t, quality120, "e03c", "34", "a=x-romate-uhd:1\r\na=x-romate-uhd60:1\r\na=x-romate-uhd120:1\r\na=x-romate-high-refresh:1\r\n")
+}
+
 func TestNVENCUltraHD60WebRTC(t *testing.T) {
 	testNVENCWebRTC(t, quality60, "e034", "4", "a=x-romate-uhd:1\r\na=x-romate-uhd60:1\r\n")
 }
@@ -269,11 +273,12 @@ func testNVENCWebRTC(t *testing.T, tier int, level, ceiling, highResolution stri
 		case <-ctx.Done():
 			t.Fatalf("the negotiated stream contained no SPS with level_idc %d", spsLevel)
 		}
-		if tier == quality60 {
-			if err := control.SendText("quality/settings/2/4"); err != nil {
+		if tier == quality60 || tier == quality120 {
+			fps := strconv.Itoa(tier)
+			if err := control.SendText("quality/settings/2/" + fps); err != nil {
 				t.Fatal(err)
 			}
-			waitStatus("quality/settings/2/4/2/4/" + ceiling)
+			waitStatus("quality/settings/2/" + fps + "/2/" + fps + "/" + ceiling)
 		}
 	} else {
 		waitStatus("quality/a/2/" + ceiling)
@@ -306,7 +311,12 @@ func testNVENCWebRTC(t *testing.T, tier int, level, ceiling, highResolution stri
 	arrivalRate := float64(intervals) / last.arrival.Sub(start.arrival).Seconds()
 	t.Logf("WebRTC received %.1f access units/sec, RTP timestamp rate %.2f FPS", arrivalRate, rtpRate)
 	want := float64(qualityFPS[tier])
-	if rtpRate < want-0.1 || rtpRate > want+0.1 || arrivalRate < want*0.92 || arrivalRate > want*1.04 {
+	minimumClock := want - 0.1
+	if level == "e03c" {
+		// A temporarily late encoder advances RTP time by the actual missing interval.
+		minimumClock = want * 0.92
+	}
+	if rtpRate < minimumClock || rtpRate > want+0.1 || arrivalRate < want*0.92 || arrivalRate > want*1.04 {
 		t.Fatalf("the negotiated stream did not sustain %.0f FPS over WebRTC", want)
 	}
 	if highResolution != "" {

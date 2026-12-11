@@ -271,3 +271,10 @@ Android 侧栏顶部应显示本次声音动作。Windows 共享并自动转播�
 - 另用 `--withhold-audio` 保留可用采集程序并选择 `allow`，核对仍能播放桌面画面且 Android 未提供声音开关。Go 测试验证审批命令、音频 SDP 和管道帧边界。
 - 关闭首页的自动播放设置，用同一命令追加 `--manual-route` 检查手动开启。交互测试桌面可运行 `python scripts/Test-AudioRouteGuard.py <音频采集程序>`，脚本短暂切换默认端点静音，分别验证初始开声与静音状态下正常停止和主机异常退出后的恢复，并还原测试前状态。
 - 分别测量真机扬声器、默认输出设备切换、长时间音画同步和端到端时延。 [构建和运行](BUILD_GUIDE.md#windows-系统声音)
+
+
+## 4K120、弱网与首帧冻结
+
+- 用 `scripts/Test-NvencStream.py --uhd120` 和 `--uhd120 --software` 分别验证参数集、帧尺寸与实际编码速度。Go 的 `TestNVENCUltraHD120WebRTC` 通过 RTP 收包计数与时间戳测量传输帧率。
+- 将隔离构建的 `romate-stream-fixture.exe` 放入测试主机目录并命名为 `romate-nvenc-probe.exe`。用 `Test-WindowsController.py --uhd120 --freeze-after-first` 测试授权观看、第一帧之后停止输出、原会话继续解码及 4K 实际帧率。此夹具仅用于测试。
+- Android 可用隔离模拟器限速并增加延迟后验证首帧，使用 `Test-LanEmulator.py --resolution --resolution-loss` 验证切档、持续解码及撤销丢包后的恢复。

@@ -6,6 +6,7 @@
 
 | 优先级 | 任务 | 状态 | 验收或依赖 |
 | --- | --- | --- | --- |
+| P0 | 4K120、弱网起播与首帧停滞恢复 | IMPLEMENTED | Windows 双端与软件编码对照、Android 注入丢包和限速已验证。Intel/AMD 实体硬件和跨运营商链路待测 |
 | P0 | 非 NVIDIA 主机的 Full HD 60 FPS、无鼠标主机光标 | IMPLEMENTED | 软件编码、模拟缺失鼠标设备和 Windows 控制窗口验证，Intel/AMD 实体无鼠标主机仍待实测 |
 | P0 | 公网切档时处理控制通道积压与持续重传 | VERIFIED | 确认按呈现时间戳恢复输入、码率和帧率切换首帧、重传统计回放；见[弱网回归](TEST_PLAN.md#公网切档与软件编码) |
 | P1 | 首页 Windows 远控入口与会话侧栏声音开关 | VERIFIED | 首页点击打开连接窗口；Windows 与 Android 会话验证关闭播放，Android 验证重新开启和未授权禁用 |
