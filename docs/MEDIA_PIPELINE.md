@@ -25,7 +25,7 @@ Android 的画质菜单提供自动、流畅、均衡和清晰。三个手动档
 
 设备支持 60 FPS 时，画质菜单提供 60 FPS 档，目标码率 8 Mbps。自动模式可按网络和解码反馈升到 60 FPS，或降回 30、24、15 FPS。Windows 当前显示刷新率接近或超过 120 Hz，且 NVENC 和 Android 硬件解码、屏幕模式符合条件时，画质菜单加入 120 FPS 档，目标码率为 14 Mbps。Android 在编码器确认换档后向系统请求可用的高刷新率。切换显示器后，如新屏幕无法提供当前档位，自动恢复可用画质。 [Android 编解码能力](https://developer.android.com/reference/android/media/MediaCodecInfo.VideoCapabilities) · [Android 屏幕帧率](https://developer.android.com/media/optimize/performance/frame-rate)
 
-独立设置中的清晰档在 1080p、1440p 和 4K NVENC 路径的目标码率分别为 6、16、24 Mbps。流畅和均衡档维持原预算，自动模式可根据弱网反馈降档。最高分辨率保持源画面比例，受显示器、编码器和控制端解码能力共同约束。 [文字画质实测](PERFORMANCE.md#2026-12-10-桌面小字清晰度)
+独立设置中的清晰档在 1080p、1440p 和 4K NVENC 路径的目标码率分别为 8、18、28 Mbps，可用的高清档分别为 12、26、42 Mbps，符合高刷新协商的 1080p 超清档为 20 Mbps。支持时间自适应量化的 NVENC 硬件将更多码率用于可在连续帧利用的细节。流畅和均衡档维持原预算，自动模式可根据弱网反馈降档。最高分辨率保持源画面比例，受显示器、编码器和控制端解码能力共同约束。 [文字画质实测](PERFORMANCE.md#2026-12-11--高清和超清文字)
 
 接收端失去解码所需的画面时可通过 RTCP PLI 请求新关键帧。主机为当前视频轨合并请求，最多每秒触发一次 NVENC IDR，并随帧附带 SPS 和 PPS。 [RTCP PLI](https://www.rfc-editor.org/rfc/rfc4585.html#section-6.3.1)
 

@@ -7,12 +7,16 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
-const cursorChannel = "romate-cursor/1"
+const (
+	cursorChannel      = "romate-cursor/1"
+	cursorShapeChannel = "romate-cursor-shape/1"
+)
 
 type cursorSample struct {
 	position      [5]byte
 	epoch, motion uint32
 	versioned     bool
+	shape         uintptr
 }
 
 func (s *sessionRecovery) publishCursor(channel *webrtc.DataChannel) {
@@ -21,6 +25,7 @@ func (s *sessionRecovery) publishCursor(channel *webrtc.DataChannel) {
 	var previous cursorSample
 	var sentAt time.Time
 	var sequence uint16
+	var lastShape uintptr
 	for {
 		select {
 		case <-s.ctx.Done():
@@ -30,6 +35,16 @@ func (s *sessionRecovery) publishCursor(channel *webrtc.DataChannel) {
 				return
 			}
 			sample := s.cursorPosition()
+			if shape := s.cursorShape.Load(); sample.shape != 0 && sample.shape != lastShape &&
+				shape != nil && shape.ReadyState() == webrtc.DataChannelStateOpen && shape.BufferedAmount() == 0 {
+				pixels := cursorShapePixels(sample.shape)
+				if len(pixels) == 0 {
+					pixels = []byte{0}
+				}
+				if shape.Send(pixels) == nil {
+					lastShape = sample.shape
+				}
+			}
 			if channel.BufferedAmount() != 0 || (sample == previous && now.Sub(sentAt) < time.Second) {
 				continue
 			}
@@ -64,8 +79,11 @@ func (s *sessionRecovery) cursorPosition() cursorSample {
 		sample.epoch, sample.motion = s.input.epoch, s.input.motionSequence
 	}
 	if d := s.display; d != nil && d.ready && d.started.IsZero() && s.connected && s.suspended.IsZero() {
-		if x, y, ok := physicalCursor(); ok {
+		if x, y, shape, ok := physicalCursor(); ok {
 			sample.position = cursorPayload(d.displays[d.active].bounds, x, y)
+			if sample.position[0] != 0 {
+				sample.shape = shape
+			}
 		}
 	}
 	return sample

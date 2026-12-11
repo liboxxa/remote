@@ -23,17 +23,18 @@ const (
 )
 
 type sessionRecovery struct {
-	ctx       context.Context
-	stop      context.CancelFunc
-	input     *remoteInput
-	audio     *sessionAudio
-	quality   *videoQuality
-	display   *displayState
-	clipboard *sessionClipboard
-	files     *sessionFiles
-	restart   chan<- restartRequest
-	report    hostEvents
-	peerRelay atomic.Uint64
+	ctx         context.Context
+	stop        context.CancelFunc
+	input       *remoteInput
+	audio       *sessionAudio
+	quality     *videoQuality
+	display     *displayState
+	clipboard   *sessionClipboard
+	files       *sessionFiles
+	restart     chan<- restartRequest
+	report      hostEvents
+	peerRelay   atomic.Uint64
+	cursorShape atomic.Pointer[webrtc.DataChannel]
 
 	mu            sync.Mutex
 	connected     bool

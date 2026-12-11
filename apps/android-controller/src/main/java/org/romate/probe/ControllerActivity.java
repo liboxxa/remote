@@ -26,6 +26,7 @@ import android.view.Display;
 import android.view.Gravity;
 import android.view.InputDevice;
 import android.view.MotionEvent;
+import android.view.PointerIcon;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -85,6 +86,7 @@ public class ControllerActivity extends Activity {
     private Button mouseMappingButton;
     private ConnectionProgress progress;
     private boolean desktopShown;
+    private boolean sessionResumed;
     private boolean showMetrics;
     private boolean imeVisible;
     private TextView mode;
@@ -338,7 +340,13 @@ public class ControllerActivity extends Activity {
         landing = scroll;
         stage.addView(landing, new FrameLayout.LayoutParams(-1, -1));
 
-        receiver = new WebView(this);
+        receiver = new WebView(this) {
+            @Override
+            public PointerIcon onResolvePointerIcon(MotionEvent event, int pointerIndex) {
+                return desktopShown ? PointerIcon.getSystemIcon(getContext(), PointerIcon.TYPE_NULL)
+                        : super.onResolvePointerIcon(event, pointerIndex);
+            }
+        };
         receiver.setHapticFeedbackEnabled(false);
         receiver.setBackgroundColor(0xff171a20);
         receiver.setVisibility(View.INVISIBLE);
@@ -457,7 +465,12 @@ public class ControllerActivity extends Activity {
     }
 
     private boolean controlAvailable() {
-        return controlGranted && !localViewOnly && !recovering && !displayWaiting;
+        return sessionResumed && controlGranted && !localViewOnly && !recovering && !displayWaiting;
+    }
+
+    private void syncLocalControl() {
+        receiver.evaluateJavascript("window.setReceiverLocalControl(" + generation + ","
+                + (sessionResumed && !localViewOnly) + ")", null);
     }
 
     private void inputTool(String tool) {
@@ -536,7 +549,7 @@ public class ControllerActivity extends Activity {
                             .putBoolean("local-view-only", localViewOnly).apply();
                     mode.setText(localViewOnly ? "仅观看" : "键鼠控制");
                     updateInputTools();
-                    receiver.evaluateJavascript("window.setReceiverLocalControl(" + generation + "," + !localViewOnly + ")", null);
+                    syncLocalControl();
                     if (localViewOnly) getSystemService(InputMethodManager.class).hideSoftInputFromWindow(receiver.getWindowToken(), 0);
                 }).setNegativeButton("关闭", null).show();
     }
@@ -636,7 +649,7 @@ public class ControllerActivity extends Activity {
                         receiver.evaluateJavascript("window.connectReceiver(" + id + "," + ice + ","
                                 + (offered instanceof WanOffer) + "," + canReceiveHighRefresh
                                 + "," + canReceiveFullHD + "," + canReceiveUltraHD + "," + canReceiveQuadHD
-                                + "," + canReceiveUltraHD60 + "," + !localViewOnly + ")", null);
+                                + "," + canReceiveUltraHD60 + "," + (sessionResumed && !localViewOnly) + ")", null);
                     }
                 });
             } catch (Exception failure) {
@@ -968,7 +981,7 @@ public class ControllerActivity extends Activity {
     }
 
     private void setClipboardSync(boolean enabled) {
-        enabled = enabled && clipboardPreferred && peerClipboardSync && !clipboardEpoch.isEmpty() && !recovering;
+        enabled = enabled && sessionResumed && clipboardPreferred && peerClipboardSync && !clipboardEpoch.isEmpty() && !recovering;
         if (!enabled) pendingRemoteClipboard = null;
         if (clipboardSync == enabled) return;
         clipboardSync = enabled;
@@ -1064,8 +1077,8 @@ public class ControllerActivity extends Activity {
     }
 
     @Override
-    protected void onResume() {
-        super.onResume();
+    protected void onStart() {
+        super.onStart();
         var connectivity = getSystemService(ConnectivityManager.class);
         networkMonitor = new ConnectivityManager.NetworkCallback() {
             @Override
@@ -1088,8 +1101,26 @@ public class ControllerActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        sessionResumed = true;
+        if (current != null) {
+            syncLocalControl();
+            syncClipboardPreference();
+            updateInputTools();
+        }
+    }
+
+    @Override
     protected void onPause() {
+        sessionResumed = false;
         setClipboardSync(false);
+        if (current != null) syncLocalControl();
+        super.onPause();
+    }
+
+    @Override
+    protected void onStop() {
         var monitor = networkMonitor;
         networkMonitor = null;
         networkPath = null;
@@ -1097,7 +1128,7 @@ public class ControllerActivity extends Activity {
         if (current != null && !files.isPicking()) {
             stop("已断开。", "离开会话页面");
         }
-        super.onPause();
+        super.onStop();
     }
 
     @Override

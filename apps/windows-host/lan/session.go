@@ -283,6 +283,10 @@ func bindSessionChannels(peer *webrtc.PeerConnection, stop context.CancelFunc,
 				channel.OnOpen(func() { go recovery.publishCursor(channel) })
 				return
 			}
+		case cursorShapeChannel:
+			if recovery.display != nil && reliable && recovery.cursorShape.CompareAndSwap(nil, channel) {
+				return
+			}
 		case fileChannel:
 			if recovery.files != nil && reliable && hasFiles.CompareAndSwap(false, true) {
 				recovery.files.bind(channel)

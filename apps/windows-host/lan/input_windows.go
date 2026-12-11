@@ -34,6 +34,7 @@ var (
 	sendInput         = user32.NewProc("SendInput")
 	asyncKeyState     = user32.NewProc("GetAsyncKeyState")
 	getPhysicalCursor = user32.NewProc("GetPhysicalCursorPos")
+	getCursorInfo     = user32.NewProc("GetCursorInfo")
 	openInputDesktop  = user32.NewProc("OpenInputDesktop")
 	closeDesktop      = user32.NewProc("CloseDesktop")
 	threadDesktop     = user32.NewProc("GetThreadDesktop")
@@ -151,15 +152,24 @@ func defaultInputDesktop() bool {
 		strings.EqualFold(objectName(current), "Default") && strings.EqualFold(objectName(active), "Default")
 }
 
-func physicalCursor() (int32, int32, bool) {
+func physicalCursor() (int32, int32, uintptr, bool) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	if !defaultInputDesktop() {
-		return 0, 0, false
+		return 0, 0, 0, false
+	}
+	var details struct {
+		size, flags uint32
+		handle      uintptr
+		x, y        int32
+	}
+	details.size = uint32(unsafe.Sizeof(details))
+	if ok, _, _ := getCursorInfo.Call(uintptr(unsafe.Pointer(&details))); ok == 0 || details.flags&3 != 1 {
+		return 0, 0, 0, false
 	}
 	var point struct{ x, y int32 }
 	ok, _, _ := getPhysicalCursor.Call(uintptr(unsafe.Pointer(&point)))
-	return point.x, point.y, ok != 0
+	return point.x, point.y, details.handle, ok != 0
 }
 
 func objectName(handle uintptr) string {

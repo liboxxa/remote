@@ -5,6 +5,7 @@ const vm = require('node:vm');
 class Target {
     constructor() {
         this.listeners = new Map();
+        this.attributes = new Map();
         this.style = {};
         this.hidden = true;
     }
@@ -13,13 +14,21 @@ class Target {
         const listener = this.listeners.get(name);
         if (listener && !listener.signal?.aborted) listener.handler({ preventDefault() {}, ...event });
     }
-    setAttribute() {}
+    setAttribute(name, value) { this.attributes.set(name, value); }
+    removeAttribute(name) { this.attributes.delete(name); }
     setPointerCapture() {}
     focus() {}
 }
 
 const elements = new Map(['video', '#virtual-mouse', '#control-tools', '#keyboard', '#right-click',
-    '#remote-text', '#remote-cursor', '#virtual-primary', '#virtual-secondary'].map(name => [name, new Target()]));
+    '#remote-text', '#remote-cursor', '#cursor-color', '#cursor-invert', '#virtual-primary', '#virtual-secondary'].map(name => [name, new Target()]));
+for (const name of ['#cursor-color', '#cursor-invert']) {
+    const canvas = elements.get(name);
+    canvas.getContext = () => ({
+        createImageData: (width, height) => ({ data: new Uint8ClampedArray(width * height * 4) }),
+        putImageData: bitmap => { canvas.bitmap = bitmap.data; }
+    });
+}
 const video = elements.get('video');
 video.videoWidth = 1920;
 video.videoHeight = 1080;
@@ -36,7 +45,9 @@ channel.readyState = 'open';
 channel.bufferedAmount = 0;
 channel.send = packet => sent.push(packet);
 const cursorChannel = new Target();
-const peer = { createDataChannel: name => name === 'romate-cursor/1' ? cursorChannel : channel };
+const shapeChannel = new Target();
+const channels = { 'romate-cursor/1': cursorChannel, 'romate-cursor-shape/1': shapeChannel };
+const peer = { createDataChannel: name => channels[name] ?? channel };
 let now = 0, keyboard = 0;
 let timerId = 0;
 const timers = new Map();
@@ -229,9 +240,10 @@ start = sent.length;
 const remoteCursor = elements.get('#remote-cursor');
 cursorPacket(2, true, 21000, 16000);
 pointer('pointerdown', 1, 370, 'mouse');
-assert.equal(remoteCursor.hidden, true, 'physical mouse input hides the simulated cursor');
+assert.equal(remoteCursor.hidden, false, 'physical mouse input preserves the Windows cursor');
+const confirmedLeft = remoteCursor.style.left;
 cursorPacket(3, true, 22000, 17000);
-assert.equal(remoteCursor.hidden, true, 'host cursor updates do not recreate a second mouse pointer');
+assert.equal(remoteCursor.style.left, confirmedLeft, 'before Windows confirms the click, keep the last confirmed location');
 advance(now + 500);
 assert.deepEqual(clicks(start), [[0, 1]], 'physical left mouse retains immediate, held left press');
 pointer('pointerup', 1, 370, 'mouse');
@@ -390,6 +402,23 @@ input.close();
 assert.equal(remoteCursor.hidden, true, 'disconnect clears the cursor overlay');
 const viewer = vm.runInContext('openDesktopInput(peer, () => {}, () => {}, () => {}, keyboardRequested)', environment);
 channel.dispatch('close');
+cursorPacket(1, true, 32768, 32768);
+const viewLeft = parseFloat(remoteCursor.style.left);
+const viewTop = parseFloat(remoteCursor.style.top);
+const pixels = new Uint8Array([2, 2, 1, 1, 15, 16, 17, 255, 255, 255, 255, 0,
+    0, 0, 0, 0, 20, 21, 22, 128]);
+shapeChannel.dispatch('message', { data: pixels.buffer });
+assert.equal(remoteCursor.attributes.has('data-native'), true);
+assert.equal(parseFloat(remoteCursor.style.left), viewLeft - 1);
+assert.equal(parseFloat(remoteCursor.style.top), viewTop - 1);
+assert.deepEqual([...elements.get('#cursor-invert').bitmap.slice(4, 8)], [255, 255, 255, 255]);
+shapeChannel.dispatch('message', { data: new Uint8Array([96, 96, 1, 1]).buffer });
+assert.equal(remoteCursor.style.width, '2px', 'a short shape packet cannot change the displayed cursor');
+viewer.physicalMouse();
+cursorPacket(2, true, 33000, 32768);
+assert.equal(remoteCursor.hidden, false, 'the Windows cursor is visible with a physical mouse during viewing');
+cursorPacket(3, false, 33000, 32768);
+assert.equal(remoteCursor.hidden, true, 'hide a cursor Windows has suppressed');
 start = sent.length;
 pointer('pointerdown', 1, 700);
 pointer('pointerdown', 2, 1100);

@@ -4,6 +4,8 @@ const keyboardButton = document.querySelector('#keyboard');
 const rightButton = document.querySelector('#right-click');
 const textEntry = document.querySelector('#remote-text');
 const remoteCursor = document.querySelector('#remote-cursor');
+const cursorColor = document.querySelector('#cursor-color');
+const cursorInvert = document.querySelector('#cursor-invert');
 const virtualMouse = document.querySelector('#virtual-mouse');
 const characters = new TextEncoder();
 const dragHoldMs = 300;
@@ -29,7 +31,9 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     const reliable = peer.createDataChannel('romate-input/1');
     const motion = peer.createDataChannel('romate-motion/1', { ordered: false, maxRetransmits: 0 });
     const hostCursor = peer.createDataChannel('romate-cursor/1', { ordered: false, maxRetransmits: 0 });
+    const hostShape = peer.createDataChannel('romate-cursor-shape/1');
     hostCursor.binaryType = 'arraybuffer';
+    hostShape.binaryType = 'arraybuffer';
     const events = new AbortController();
     const pressed = new Set();
     let active = false;
@@ -53,10 +57,13 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     let focusSerial = 0;
     let cursor;
     let cursorPosition;
+    let hostPosition;
+    let cursorHotspot = [0, 0];
     let cursorSequence;
     let cursorVersioned = false;
     let cursorAwaiting = false;
     let cursorMotion = 0;
+    let hiddenByHost = false;
     let zoom = { scale: 1, x: 0, y: 0 };
 
     function send(packet) {
@@ -92,8 +99,8 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     }
 
     function paintRemoteCursor() {
-        const position = cursorPosition;
-        const picture = !physicalMouse && position && displayReady && transportReady ? pictureBounds() : null;
+        const position = physicalMouse ? hostPosition : cursorPosition;
+        const picture = !hiddenByHost && position && displayReady && transportReady ? pictureBounds() : null;
         if (!picture) {
             remoteCursor.hidden = true;
             return;
@@ -101,8 +108,15 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         const x = picture.left + picture.width * position[0] / 65535;
         const y = picture.top + picture.height * position[1] / 65535;
         remoteCursor.hidden = x < 0 || y < 0 || x > window.innerWidth || y > window.innerHeight;
-        remoteCursor.style.left = x + 'px';
-        remoteCursor.style.top = y + 'px';
+        remoteCursor.style.left = x - cursorHotspot[0] + 'px';
+        remoteCursor.style.top = y - cursorHotspot[1] + 'px';
+    }
+
+    function clearCursorShape() {
+        cursorHotspot = [0, 0];
+        cursorColor.hidden = cursorInvert.hidden = true;
+        remoteCursor.removeAttribute('data-native');
+        remoteCursor.style.width = remoteCursor.style.height = '';
     }
 
     function moveCursor(position) {
@@ -232,6 +246,8 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         release();
         cursor = undefined;
         cursorPosition = undefined;
+        hostPosition = undefined;
+        clearCursorShape();
         setZoom(1);
         active = false;
         events.abort();
@@ -308,6 +324,43 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
 
     const on = (target, event, handler) => target.addEventListener(
         event, handler, { signal: events.signal, passive: false });
+    on(hostShape, 'message', event => {
+        if (!(event.data instanceof ArrayBuffer)) return;
+        const bytes = new Uint8Array(event.data);
+        if (bytes.length === 1 && bytes[0] === 0) {
+            clearCursorShape();
+            paintRemoteCursor();
+            return;
+        }
+        const [width, height, hotX, hotY] = bytes;
+        if (!width || width > 96 || !height || height > 96 || hotX >= width || hotY >= height ||
+            bytes.length !== 4 + width * height * 4) return;
+        cursorColor.width = cursorInvert.width = width;
+        cursorColor.height = cursorInvert.height = height;
+        const colors = cursorColor.getContext('2d');
+        const invert = cursorInvert.getContext('2d');
+        if (!colors || !invert) return;
+        const bitmap = colors.createImageData(width, height);
+        const mask = invert.createImageData(width, height);
+        bitmap.data.set(bytes.subarray(4));
+        let hasInvert = false;
+        for (let i = 0; i < bitmap.data.length; i += 4) {
+            if (bitmap.data[i + 3] === 0 && bitmap.data[i] === 255) {
+                mask.data.fill(255, i, i + 4);
+                hasInvert = true;
+            }
+        }
+        colors.putImageData(bitmap, 0, 0);
+        if (hasInvert) invert.putImageData(mask, 0, 0);
+        cursorColor.hidden = false;
+        cursorInvert.hidden = !hasInvert;
+        remoteCursor.setAttribute('data-native', '');
+        const scale = Math.min(1, 32 / Math.max(width, height));
+        remoteCursor.style.width = width * scale + 'px';
+        remoteCursor.style.height = height * scale + 'px';
+        cursorHotspot = [hotX * scale, hotY * scale];
+        paintRemoteCursor();
+    });
     on(hostCursor, 'message', event => {
         if (!displayReady || !transportReady || !(event.data instanceof ArrayBuffer) || ![7, 15].includes(event.data.byteLength)) return;
         const packet = new DataView(event.data);
@@ -321,18 +374,25 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         if (active) {
             if (drag?.touches || (packet.byteLength === 15 &&
                 (packet.getUint32(7, true) !== epoch || packet.getUint32(11, true) < cursorMotion))) return;
-            if (cursorAwaiting) {
+            if (cursorAwaiting && position) {
                 // A Windows pixel rounds differently from the normalized touch coordinate.
-                if (position && position.every((value, i) => Math.abs(value - cursor[i]) <= 128)) cursorAwaiting = false;
+                if (position.every((value, i) => Math.abs(value - cursor[i]) <= 128)) {
+                    cursorAwaiting = false;
+                    hostPosition = position;
+                    paintRemoteCursor();
+                }
                 return;
             }
         }
+        hostPosition = position;
+        hiddenByHost = !position;
+        if (!position) cursorAwaiting = false;
         cursorPosition = position;
         if (position) cursor = position;
         paintRemoteCursor();
     });
     on(hostCursor, 'close', () => {
-        cursorPosition = undefined;
+        hostPosition = cursorPosition = undefined;
         paintRemoteCursor();
     });
     on(desktop, 'resize', paintRemoteCursor);
@@ -710,7 +770,8 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
             displayReady = ready;
             if (ready) activate();
             else {
-                cursorPosition = undefined;
+                hostPosition = cursorPosition = undefined;
+                hiddenByHost = false;
                 cursor = undefined;
                 cursorAwaiting = false;
                 serverReady = false;
@@ -723,7 +784,8 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
             transportReady = ready;
             if (ready) activate();
             else {
-                cursorPosition = undefined;
+                hostPosition = cursorPosition = undefined;
+                hiddenByHost = false;
                 cursorAwaiting = false;
                 serverReady = false;
                 suspend();

@@ -1,5 +1,17 @@
 # 性能验收与基线
 
+## 2026-12-11 · 高清和超清文字
+
+使用 RTX 4070 Laptop、同一组运动字形及同一个解码器比较 0.1.33 与 0.1.34。测试均以 30 FPS 编码，让码率档位与帧率独立。下表是场景变化后的第 11 帧和第 29 帧的亮度 PSNR。 [NVENC 时间自适应量化](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.0/nvenc-video-encoder-api-prog-guide/)
+
+| 档位 | 第 11 帧 | 第 29 帧 |
+| --- | --- | --- |
+| 1080p 高清 | 18.48 → 22.22 dB | 28.70 → 35.88 dB |
+| 1080p 超清 | 24.79 → 30.04 dB | 36.87 → 45.08 dB |
+| 4K 高清 | 19.31 → 24.00 dB | 29.31 → 34.49 dB |
+
+运动场景的第一帧依然比后续帧更容易出现压缩。独立码流检验测得 1080p120、1440p60 和 4K60 分别为 120.0、60.0 和 59.8 FPS。测量范围为 Remote 的两个版本。
+
 ## 2026-12-11 · P5 预设下的运动文字
 
 比较 0.1.28 的 P4 和 0.1.30 的 P5。`Test-NvencTextQuality.py --motion` 在 1080p30 的 6 Mbps 和 4K30 的 24 Mbps 目标码率下替换合成小字。1080p 的第 10、19、29 帧分别提高 1.06、0.92、1.04 dB，第 21 帧降低 0.95 dB。4K 的第 10、19、29 帧分别提高 0.98、1.38、1.66 dB。1080p120、1440p60 和 4K60 码流回归分别达到 120、60、60 FPS。画质结果来自 RTX 4070 Laptop 合成场景。 [NVENC 预设说明](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.0/nvenc-video-encoder-api-prog-guide/index.html)

@@ -29,9 +29,13 @@ def reference(height, phase):
             yield 15 + (column * 19 + row * 23) % 68 if ink else 228 + row % 21
 
 
-def capture(encoder, uhd, motion, frames_to_capture):
+def capture(encoder, uhd, motion, frames_to_capture, rate):
     env = {key: value for key, value in os.environ.items() if not key.startswith("ROMATE_VIDEO_")}
     env.update(ROMATE_VIDEO_SETTINGS="1", ROMATE_VIDEO_FHD="1", ROMATE_VIDEO_UHD=str(int(uhd)))
+    if rate == 3:
+        env["ROMATE_VIDEO_HFR"] = "1"
+    if uhd and rate == 4:
+        env["ROMATE_VIDEO_UHD60"] = "1"
     wanted = (3840, 2160) if uhd else (1920, 1080)
     mode = "--stream-test-motion-text" if motion else "--stream-test-text"
     with subprocess.Popen([str(encoder), mode], env=env,
@@ -39,14 +43,17 @@ def capture(encoder, uhd, motion, frames_to_capture):
         watchdog = threading.Timer(15, child.terminate)
         watchdog.start()
         try:
+            if rate != 2:
+                child.stdin.write(bytes([ord('A') + rate]))
+                child.stdin.flush()
             magic, width, height, _ = struct.unpack("<4sIII", child.stdout.read(16))
             if magic != b"RMA6" or (width, height) != wanted:
                 raise RuntimeError("NVENC did not produce the requested text fixture")
             frames = []
             started = time.monotonic()
             for _ in range(frames_to_capture):
-                length, fps, _, rate = struct.unpack("<4I", child.stdout.read(16))
-                if not 0 < length <= 1024 * 1024 or (fps, rate) != (2, 2):
+                length, fps, _, applied_rate = struct.unpack("<4I", child.stdout.read(16))
+                if not 0 < length <= 1024 * 1024 or (fps, applied_rate) != (2, rate):
                     raise RuntimeError("Unexpected frame length or quality tier")
                 frame = child.stdout.read(length)
                 if len(frame) != length:
@@ -80,15 +87,17 @@ def main():
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--ffmpeg", type=Path, required=True)
     parser.add_argument("--motion", action="store_true", help="compare the first frames after a text scene change")
+    parser.add_argument("--rate", type=int, choices=(2, 3, 4), default=2,
+                        help="bitrate tier: clear (2), ultra (3, 1080p), or high (4)")
     args = parser.parse_args()
     sample_frames = (0, 10, 11, 19, 20, 21, 29) if args.motion else SAMPLE_FRAMES
     if args.motion:
         print(f"Sample frames: {sample_frames}", flush=True)
-    for uhd in (False, True):
+    for uhd in ((False,) if args.rate == 3 else (False, True)):
         height = 2160 if uhd else 1080
         expected = [bytes(reference(height, (i // 10 % 2) * 3 if args.motion else 0)) for i in sample_frames]
         for name, executable in (("baseline", args.baseline), ("candidate", args.candidate)):
-            raw, first_bytes, fps = capture(executable, uhd, args.motion, sample_frames[-1] + 1)
+            raw, first_bytes, fps = capture(executable, uhd, args.motion, sample_frames[-1] + 1, args.rate)
             decoded = sample(args.ffmpeg, raw, sample_frames)
             count = BLOCK * BLOCK
             scores = [psnr(decoded[i * count:(i + 1) * count], frame) for i, frame in enumerate(expected)]

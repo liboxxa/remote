@@ -397,11 +397,12 @@ void applyRate(NV_ENC_CONFIG& config, Quality quality) {
 }
 
 Quality streamQuality(unsigned modes, unsigned rate, unsigned fps) {
-    constexpr std::array ultraHDBitrate{4'000'000u, 9'000'000u, 24'000'000u, 0u, 32'000'000u};
-    constexpr std::array quadHDBitrate{3'000'000u, 6'000'000u, 16'000'000u, 0u, 18'000'000u};
+    constexpr std::array ultraHDBitrate{4'000'000u, 9'000'000u, 28'000'000u, 0u, 42'000'000u};
+    constexpr std::array quadHDBitrate{3'000'000u, 6'000'000u, 18'000'000u, 0u, 26'000'000u};
+    constexpr std::array fullHDBitrate{1'000'000u, 2'200'000u, 8'000'000u, 20'000'000u, 12'000'000u};
     if (modes & ultraHDMode) return {ultraHDBitrate[rate], qualities[fps].fps};
     if (modes & quadHDMode) return {quadHDBitrate[rate], qualities[fps].fps};
-    if (modes && rate == defaultQuality) return {6'000'000u, qualities[fps].fps};
+    if (modes) return {fullHDBitrate[rate], qualities[fps].fps};
     return {qualities[rate].bitrate, qualities[fps].fps};
 }
 
@@ -494,6 +495,9 @@ void initializeEncoder(NvSession& session, FrameSize size, bool streaming, unsig
         config.profileGUID = NV_ENC_H264_PROFILE_BASELINE_GUID;
         config.gopLength = modes & highRefreshMode ? 240 : modes & supports60Mode ? 120 : 60;
         config.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;
+        if (modes && encoderCap(session, NV_ENC_CAPS_SUPPORT_TEMPORAL_AQ)) {
+            config.rcParams.enableTemporalAQ = 1;
+        }
         applyRate(config, streamQuality(modes, defaultQuality, defaultQuality));
         auto& h264 = config.encodeCodecConfig.h264Config;
         h264.level = modes & ultraHD60Mode ? NV_ENC_LEVEL_H264_52 :
