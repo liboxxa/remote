@@ -79,6 +79,7 @@ out/romate-release.exe sign -key 'C:/private/romate-release.pem' -packages out/r
 2. 运行 `Build-TrialPackages.ps1`，传入新的 `-Version`、`-AndroidVersionCode` 以及现有信令地址、信令公开证书和更新公开配置。试用渠道 0.1.24 的公钥配置位于发布机的 `out/update-renewal/public-config.json`。
 3. 准备 UTF-8 更新说明，用 `romate-release sign` 生成同目录的 `latest.rmu`。两端安装包和签名清单这三个文件一起上传到服务器暂存目录。发布清单私钥与 Android 应用签名私钥保留在发布机。
 4. 在服务器运行 `romate-release publish`。发布工具验证签名、摘要和版本递增，先写入两个安装包，再切换公开清单。常规发版无需重启信令、中继或更新服务。
+   每次提升产品版本后，从客户端配置的公网 HTTPS 地址重新下载 `latest.rmu` 和其中对应的两个版本化安装包。使用现有渠道公钥校验清单，核对版本、Android versionCode、双端包长度及 SHA-256，并确认公网文件与本次签发的制品一致。
 5. 用有安装旧版的 Windows 与隔离 Android 模拟器在公网检查版本，至少走一次覆盖安装和重启后版本核对。 [发布命令](DEPLOYMENT.md#更新分发服务) · [验收](TEST_PLAN.md#签名更新验收)
 
 ## Windows 控制端
