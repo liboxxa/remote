@@ -222,6 +222,33 @@ func TestDecoderPressurePreservesBitrate(t *testing.T) {
 	}
 }
 
+func TestStartupQualityRequiresDecodedFeedback(t *testing.T) {
+	const modes = videoIndependent | videoResize | videoFullHD
+	for _, congested := range []bool{false, true} {
+		q := newVideoQuality()
+		q.startConservatively()
+		if !q.initialLow() {
+			t.Fatal("first picture would be sent at full size and bitrate")
+		}
+		q.settingsFrame(0, 0, modes)
+		sample := "net/0/10/20/0/0"
+		if congested {
+			sample = "net/100/80/200/40/90"
+		}
+		for i := range 4 {
+			q.command(sample, time.Unix(100+int64(i), 0))
+		}
+		want := qualityHigh
+		if congested {
+			want = qualityLow
+		}
+		_, rate, fps, _, _ := q.settingsFrame(0, 0, modes)
+		if _, size := q.resolutionFrame(videoFrameInfo{}); size != want || rate != want || fps != want {
+			t.Fatalf("congested=%t: selected rate=%d fps=%d size=%d", congested, rate, fps, size)
+		}
+	}
+}
+
 func TestUHD120AutoAscendsAndBacksOffOneCadence(t *testing.T) {
 	q := newVideoQuality()
 	const modes = videoIndependent | videoUltraHD | videoUltraHD60 | videoUltraHD120

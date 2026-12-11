@@ -150,7 +150,7 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 			status("remember/" + sources.rememberedAccess)
 		}
 		if sources.encoder != nil {
-			if videoModes&videoIndependent != 0 && limitedStartPath(peer) {
+			if videoModes&videoIndependent != 0 && (videoModes&videoResize != 0 || limitedStartPath(peer)) {
 				recovery.quality.startConservatively()
 			}
 			video = sources.encoder(videoModes, recovery.quality, status)

@@ -55,6 +55,7 @@ type videoQuality struct {
 	target          int
 	revision        uint64
 	startupReduced  bool
+	startingLow     bool
 	lastStallRescue time.Time
 	lastFeedback    time.Time
 	poor, good      int
@@ -85,7 +86,7 @@ func (a *autoVideoTier) observe(pressure, healthy bool, down, up, high int) {
 		}
 	case healthy:
 		a.poor, a.good = 0, a.good+1
-		if a.good == up {
+		if a.good >= up {
 			if a.tier == quality60 && high == quality120 {
 				a.tier = quality120
 			} else if a.tier == qualityHigh && (high == quality60 || high == quality120) {
@@ -108,6 +109,7 @@ func newVideoQuality() *videoQuality {
 func (q *videoQuality) startConservatively() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	q.startingLow = true
 	q.target, q.fpsTarget.tier, q.spatial.tier = qualityLow, qualityLow, qualityLow
 }
 
@@ -267,19 +269,29 @@ func (q *videoQuality) adjustIndependent(loss, rtt, buffer, nacks, dropped int, 
 	if q.modes&videoUltraHD120 != 0 {
 		high = quality120
 	}
+	up, spatialUp := 8, 10
+	if q.startingLow {
+		if network || dropped >= 40 || q.target >= qualityHigh {
+			q.startingLow = false
+		} else if healthy && dropped <= 10 {
+			// These reports are only generated after decoding. Restore LAN quality promptly
+			// while a path that loses its first large picture stays on a decodable stream.
+			up, spatialUp = 2, 2
+		}
+	}
 	rate := autoVideoTier{tier: q.target, poor: q.poor, good: q.good}
-	rate.observe(network, healthy, 2, 8, high)
+	rate.observe(network, healthy, 2, up, high)
 	q.target, q.poor, q.good = rate.tier, rate.poor, rate.good
-	q.fpsTarget.observe(network || dropped >= 40, healthy && dropped <= 10, 2, 8, high)
+	q.fpsTarget.observe(network || dropped >= 40, healthy && dropped <= 10, 2, up, high)
 	if automaticResolution {
 		severe := repairPressure || loss >= 55 || buffer >= 220 || (loss >= 25 && nacks >= 12)
 		decoderLimited := dropped >= 65 && (q.fpsChoice != 'a' || q.fpsTarget.tier == qualityLow)
 		recovered := loss <= 8 && nacks < 12 && rtt >= 0 && rtt < 250 && buffer >= 0 && buffer < 190 && dropped < 40
-		q.adjustResolution(severe || decoderLimited, recovered)
+		q.adjustResolution(severe || decoderLimited, recovered, spatialUp)
 	}
 }
 
-func (q *videoQuality) adjustResolution(pressure, recovered bool) {
+func (q *videoQuality) adjustResolution(pressure, recovered bool, up int) {
 	switch {
 	case pressure:
 		q.spatial.good, q.spatial.poor = 0, q.spatial.poor+1
@@ -289,7 +301,7 @@ func (q *videoQuality) adjustResolution(pressure, recovered bool) {
 		}
 	case recovered:
 		q.spatial.poor, q.spatial.good = max(0, q.spatial.poor-2), q.spatial.good+1
-		if q.spatial.good == 10 {
+		if q.spatial.good >= up {
 			q.spatial.tier = min(qualityHigh, q.spatial.tier+1)
 			q.spatial.good = 0
 		}

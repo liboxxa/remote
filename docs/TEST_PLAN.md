@@ -278,3 +278,4 @@ Android 侧栏顶部应显示本次声音动作。Windows 共享并自动转播�
 - 用 `scripts/Test-NvencStream.py --uhd120` 和 `--uhd120 --software` 分别验证参数集、帧尺寸与实际编码速度。Go 的 `TestNVENCUltraHD120WebRTC` 通过 RTP 收包计数与时间戳测量传输帧率。
 - 将隔离构建的 `romate-stream-fixture.exe` 放入测试主机目录并命名为 `romate-nvenc-probe.exe`。用 `Test-WindowsController.py --uhd120 --freeze-after-first` 测试授权观看、第一帧之后停止输出、原会话继续解码及 4K 实际帧率。此夹具仅用于测试。
 - Android 可用隔离模拟器限速并增加延迟后验证首帧，使用 `Test-LanEmulator.py --resolution --resolution-loss` 验证切档、持续解码及撤销丢包后的恢复。
+- 低带宽直连起播回归在隔离模拟器为测试主机的入站 UDP 配置每秒 65 包、突发 16 包的限流规则。添加 `--watch-frames`，核对配对、首帧和持续解码，保存放行与丢弃计数并删除测试规则。
