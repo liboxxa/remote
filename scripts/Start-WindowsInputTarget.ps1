@@ -11,6 +11,7 @@ $form.ClientSize = New-Object Drawing.Size(620, 240)
 $form.TopMost = $true
 $box = New-Object Windows.Forms.TextBox
 $box.AccessibleName = 'Romate test text'
+$box.ImeMode = [Windows.Forms.ImeMode]::Disable
 $box.Multiline = $true
 $box.Dock = 'Fill'
 $form.Controls.Add($box)

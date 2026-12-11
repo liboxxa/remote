@@ -225,6 +225,14 @@ public class ControllerActivity extends Activity {
         var closeSettings = appearance.button("关闭设置", false, false);
         closeSettings.setOnClickListener(view -> openSessionSettings(false));
         addSessionAction(toolbar, closeSettings, appearance);
+        audioButton = appearance.button("远端声音不可用", false, false);
+        audioButton.setEnabled(false);
+        audioButton.setOnClickListener(view -> {
+            playAudio = !playAudio;
+            audioButton.setText(playAudio ? "关闭声音" : "开启声音");
+            receiver.evaluateJavascript("window.setReceiverAudio(" + generation + "," + playAudio + ")", null);
+        });
+        addSessionAction(toolbar, audioButton, appearance);
         exitFullscreen = appearance.button("退出全屏", false, false);
         exitFullscreen.setOnClickListener(view -> setFullscreen(!fullscreen));
         addSessionAction(toolbar, exitFullscreen, appearance);
@@ -249,14 +257,6 @@ public class ControllerActivity extends Activity {
         displayButton.setVisibility(View.GONE);
         displayButton.setOnClickListener(view -> showDisplays());
         addSessionAction(toolbar, displayButton, appearance);
-        audioButton = appearance.button("开启声音", false, false);
-        audioButton.setVisibility(View.GONE);
-        audioButton.setOnClickListener(view -> {
-            playAudio = !playAudio;
-            audioButton.setText(playAudio ? "静音" : "开启声音");
-            receiver.evaluateJavascript("window.setReceiverAudio(" + generation + "," + playAudio + ")", null);
-        });
-        addSessionAction(toolbar, audioButton, appearance);
         var sessionPreferences = getSharedPreferences("session-view-v1", MODE_PRIVATE);
         clipboardPreferred = sessionPreferences.getBoolean("clipboard-sync", true);
         localViewOnly = sessionPreferences.getBoolean("local-view-only", false);
@@ -776,8 +776,8 @@ public class ControllerActivity extends Activity {
         displayNames = new String[0];
         displayLabels = new String[0];
         displayWaiting = false;
-        audioButton.setText("开启声音");
-        audioButton.setVisibility(View.GONE);
+        audioButton.setText("远端声音不可用");
+        audioButton.setEnabled(false);
         if (current != null) {
             SessionOffer stopped = current;
             stopped.cancel(cancellations);
@@ -1521,10 +1521,11 @@ public class ControllerActivity extends Activity {
                     return;
                 }
                 if ("audio-ready".equals(message)) {
-                    audioButton.setVisibility(View.VISIBLE);
+                    audioButton.setEnabled(true);
+                    audioButton.setText(playAudio ? "关闭声音" : "开启声音");
                 } else if ("audio-enabled".equals(message)) {
                     playAudio = true;
-                    audioButton.setText("静音");
+                    audioButton.setText("关闭声音");
                 } else if ("audio-playback".equals(message)) {
                     if (playAudio) Log.i("RomateAudio", "Decoded system audio playing");
                 } else if ("audio-stopped".equals(message)) {

@@ -197,6 +197,8 @@ python scripts/Test-LanEmulator.py --listen 192.168.1.30:8443 --desktop --deskto
 
 ## Windows 控制 Windows
 
+在首页和紧凑窗口检查顶栏「控制另一台 Windows」按钮，设备列表收起时该入口仍应可见。进入控制会话后，打开「会话设置」，取消勾选「播放远端声音」并核对 WebView2 的视频元素已静音。关闭侧栏后继续验证点击和键盘输入。
+
 把 `romate-lan-host.exe`、媒体探针和 `Build-WindowsDesktop.ps1 -Smoke` 输出放在同一目录。运行 `python scripts/Test-WindowsController.py --native <目录> --signaling <当前构建的信令程序>`。脚本启动隔离的 TLS 信令、Windows 被控端和 Windows WPF/WebView2 控制端。
 
 先无密码申请，仅批准观看并验证真实桌面和直连状态。再用固定密码连接，从 Windows 控制窗口向专用编辑器发送点击和指定文本。关闭控制窗口后检查被控端重新上线。最后用保存的授权直接重连。测试仅向可见的专用编辑器注入测试输入。
@@ -250,6 +252,8 @@ python scripts/Test-LanEmulator.py --listen 192.168.1.30:8443 --desktop --deskto
 脚本使用合成二进制文件，两端分别保存并验证 SHA-256。Android 测试走系统选取和保存位置的流程。Windows 测试通过图形主机的私有管道提供本地测试路径。Go WebRTC 测试校验顺序、长度、哈希、目标路径竞态和断网清理。WPF 自检验证默认不批准及可见的接收请求。
 
 ## Windows 系统声音
+
+Android 侧栏顶部应显示本次声音动作。Windows 共享并自动转播时显示「关闭声音」，关闭后可点「开启声音」。未获授权时显示禁用的「远端声音不可用」。用下列转播场景和 `--withhold-audio` 分别复测。
 
 - 在隔离 Android 模拟器使用 `--desktop --desktop-events --audio-capture <音频采集程序> --routed-audio`，批准键鼠和系统声音。检查进入会话后自动播放、Windows 默认播放设备静音、Android 解码出非静音测试音，关闭后 Windows 恢复原静音状态。
 - 在隔离 Android 模拟器用 `--desktop --audio-capture <音频采集程序>` 验证实际桌面与系统声音。Windows 批准 `allow-audio` 后，脚本先确认采集进程尚未启动，再播放短时合成音，打开 Android 声音，检查实际正在播放的解码音轨出现非静音能量。随后静音，等候 Windows 停发回执并检查该进程已经退出。再开启声音后重复检测。与旧端点混用时，`--legacy-audio` 验证原有的接收端静音。

@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.Web.WebView2.Core;
@@ -57,7 +58,9 @@ namespace Romate.Desktop
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         private readonly Button disconnect = new Button { Content = "断开", IsEnabled = false, Padding = new Thickness(12, 5, 12, 5) };
         private readonly CheckBox sync = new CheckBox { Content = "剪贴板同步", IsChecked = true, IsEnabled = false, VerticalAlignment = VerticalAlignment.Center };
-        private readonly CheckBox sound = new CheckBox { Content = "声音", IsEnabled = false, VerticalAlignment = VerticalAlignment.Center };
+        private readonly CheckBox sound = new CheckBox { Content = "播放远端声音", IsEnabled = false, VerticalAlignment = VerticalAlignment.Center };
+        private readonly ToggleButton settings = new ToggleButton {
+            Content = "会话设置", IsEnabled = false, Padding = new Thickness(12, 5, 12, 5) };
         private readonly TaskCompletionSource<bool> pageReady = new TaskCompletionSource<bool>();
         private readonly DispatcherTimer clipboard = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
         private Process worker;
@@ -93,12 +96,21 @@ namespace Romate.Desktop
             DockPanel.SetDock(actions, Dock.Right);
             var history = new Button { Content = "流量记录", Padding = disconnect.Padding };
             history.Click += delegate { TrafficHistory.Show(this, profile); };
-            foreach (var item in new FrameworkElement[] { history, sync, sound, disconnect }) {
+            foreach (var item in new FrameworkElement[] { history, settings, disconnect }) {
                 item.Margin = new Thickness(12, 0, 0, 0); actions.Children.Add(item);
             }
             var indicators = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             indicators.Children.Add(status); indicators.Children.Add(trafficStatus);
             bar.Children.Add(actions); bar.Children.Add(indicators); root.Children.Add(bar);
+            var sidebar = new StackPanel { Width = 164, Margin = new Thickness(16, 12, 12, 12), Visibility = Visibility.Collapsed };
+            DockPanel.SetDock(sidebar, Dock.Right);
+            root.Children.Add(sidebar);
+            sidebar.Children.Add(new TextBlock { Text = "会话设置", FontSize = 18, FontWeight = FontWeights.SemiBold });
+            sound.Margin = sync.Margin = new Thickness(0, 16, 0, 0);
+            sidebar.Children.Add(sound);
+            sidebar.Children.Add(sync);
+            settings.Checked += delegate { sidebar.Visibility = Visibility.Visible; };
+            settings.Unchecked += delegate { sidebar.Visibility = Visibility.Collapsed; };
             var content = new Grid();
             content.Children.Add(browser);
             form.Children.Add(new TextBlock { Text = "设备 ID 或邀请链接" });
@@ -262,6 +274,7 @@ namespace Romate.Desktop
                 case "video":
                     if (!sharing) {
                         sharing = true; browser.Visibility = Visibility.Visible; browser.Focus();
+                        settings.IsEnabled = true;
                         trafficStatus.Text = traffic.Summary();
                         trafficStatus.Visibility = Visibility.Visible;
                         if (ConnectedDevice != null) ConnectedDevice(targetCode);
@@ -374,6 +387,7 @@ namespace Romate.Desktop
                     catch (SystemException) { } finally { current.Dispose(); } });
             }
             sharing = false;
+            settings.IsChecked = false; settings.IsEnabled = false;
             SetClipboardEpoch("");
             sound.IsChecked = false; sound.IsEnabled = false;
             browser.Visibility = Visibility.Hidden;

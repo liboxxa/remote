@@ -41,7 +41,9 @@ window.receiverFilePicker = function (id, open) {
 
 window.setReceiverAudio = function (id, enabled) {
     const receiver = session;
-    if (receiver?.id !== id || !receiver.audioReady || receiver.playAudio === enabled) return;
+    if (receiver?.id !== id || !receiver.audioReady) return;
+    receiver.autoRouteAudio = false;
+    if (receiver.playAudio === enabled) return;
     receiver.playAudio = enabled;
     updateVideoDelay(receiver);
     receiver.audioLogged = false;

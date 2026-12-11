@@ -60,6 +60,11 @@ namespace Romate.Desktop
                 ((CheckBox)window.FindName("EnableAudio")).IsEnabled = true;
                 var target = (FrameworkElement)window.Content;
                 Capture(target, Path.Combine(arguments[0], "ready.png"));
+                var connectWindows = (Button)window.FindName("ConnectWindows");
+                var saved = (ScrollViewer)window.FindName("SavedDevices");
+                if (saved.IsAncestorOf(connectWindows) || connectWindows.ActualWidth == 0 ||
+                    connectWindows.Content.ToString() != "控制另一台 Windows")
+                    throw new InvalidOperationException("The Windows controller must be reachable from the home header.");
 
                 var request = new Dictionary<string, object> {
                     { "type", "request" }, { "text", "测试控制端" }, { "code", "cafe1234" },
@@ -352,7 +357,7 @@ namespace Romate.Desktop
                         Encoding.UTF8.GetBytes(setting), null, DataProtectionScope.CurrentUser));
                 }
                 var view = DesktopHost.LoadWindow();
-                var controller = new DesktopHost(view, true, profile);
+                var controller = new DesktopHost(view, true, profile, false);
                 try
                 {
                     controller.Receive(new Dictionary<string, object> { { "type", "online" } });
@@ -383,6 +388,14 @@ namespace Romate.Desktop
                     var lowerEdge = button.TranslatePoint(new Point(0, button.ActualHeight), scroll);
                     if (lowerEdge.Y > scroll.ViewportHeight + 1)
                         throw new InvalidOperationException("Scrolling could not reveal the entire keyboard and mouse control button.");
+                    if (setting == null) {
+                        ((TextBox)view.FindName("SignalAddress")).Text = "https://127.0.0.1";
+                        view.Show();
+                        ((Button)view.FindName("ConnectWindows")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        if (view.OwnedWindows.Count != 1 || !(view.OwnedWindows[0] is ControllerWindow))
+                            throw new InvalidOperationException("The home action did not open the Windows connection form.");
+                        view.OwnedWindows[0].Close();
+                    }
                 }
                 finally { controller.Exit(); }
             }

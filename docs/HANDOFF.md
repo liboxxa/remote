@@ -1,5 +1,7 @@
 # 交接
 
+0.1.42 的 Windows 首页入口在顶栏「控制另一台 Windows」，复用原有的设备 ID、密码和人工批准流程。Android 的「关闭声音／开启声音」在会话侧栏顶部，Windows 控制窗口在「会话设置」中勾选或取消「播放远端声音」。制品目录为 `out/release/0.1.42`，Android versionCode 为 44。
+
 0.1.41 的 MSI、APK 和签名清单位于 `out/release/0.1.41`，Android versionCode 为 43。双端升级并重连后，控制端按接收统计和声音开关选择视频播放延迟。Windows 在实际协商的 RTP 扩展 ID 上附加提示。复测时分别记录 Windows 光标响应和 Android 读回画面的耗时，保持画质设置相同。 [性能数据](PERFORMANCE.md) · [媒体链路](MEDIA_PIPELINE.md)
 
 0.1.40 的制品位于 `out/release/0.1.40`，Android versionCode 为 42。更新 Windows 和控制端后重连。排查光标拖尾时可分别测量 Windows 收到移动和视频反馈到 Android 的时间，两者的起点与统计方法见[性能基线](PERFORMANCE.md)。Android 输入桥同时只提交一个悬停调用，并保留最新待提交坐标。共享接收端负责移动限速，Windows 编码器负责短暂停手时的帧率。

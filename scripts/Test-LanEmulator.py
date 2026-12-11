@@ -211,7 +211,7 @@ def audio_processes(host, executable):
 
 def verify_audio(adb, find_node, tap, host, executable, resumed=False, legacy=False, auto=False, original_mute=None):
     from fixtures.endpoint_mute import default_endpoint_muted
-    label = "静音" if auto else "开启声音"
+    label = "关闭声音" if auto else "开启声音"
     play = find_node(lambda item: item.get("text") == label and item.get("enabled") == "true", 20)
     pid = adb("shell", "pidof", "org.romate.probe").strip()
     if not pid.isdecimal():
@@ -255,7 +255,7 @@ def verify_audio(adb, find_node, tap, host, executable, resumed=False, legacy=Fa
                     if time.monotonic() >= deadline:
                         raise RuntimeError("Android did not report decoded non-silent system audio")
                     time.sleep(0.25)
-                tap(find_node(lambda item: item.get("text") == "静音"))
+                tap(find_node(lambda item: item.get("text") == "关闭声音"))
                 find_node(lambda item: item.get("text") == "开启声音")
                 if legacy:
                     print("A mixed-version session played and muted system audio.", flush=True)
@@ -1299,6 +1299,7 @@ def main():
                     raise RuntimeError("Android exposed file transfer without a separate Windows grant")
                 print("Android displayed video with file approval withheld.", flush=True)
             if args.withhold_audio:
+                find_node(lambda n: n.get("text") == "远端声音不可用" and n.get("enabled") == "false")
                 if any(n.attrib.get("text") == "开启声音" for n in nodes()) or audio_processes(host, args.audio_capture):
                     raise RuntimeError("Android exposed audio for a viewing-only approval")
                 print("Android displayed video with system audio withheld by Windows.", flush=True)
@@ -1434,7 +1435,7 @@ def main():
                 verify_diagnostics(find_node, tap, diagnostic_route, current=True, recovered=bool(args.loss_seconds))
             if args.routed_audio and not args.withhold_audio:
                 tap(find_node(lambda n: n.get("text") == "开启声音"))
-                find_node(lambda n: n.get("text") == "静音")
+                find_node(lambda n: n.get("text") == "关闭声音")
                 if not audio_processes(host, args.audio_capture) or not default_endpoint_muted():
                     raise RuntimeError("The audio route was not active before disconnect")
             if args.stop_on_host:

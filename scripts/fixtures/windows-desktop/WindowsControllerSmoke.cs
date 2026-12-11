@@ -63,6 +63,11 @@ namespace Romate.Desktop
                     Console.WriteLine("Windows decoded video and showed the authorized scope and ICE route.");
                     if (values.ContainsKey("audio") && (bool)values["audio"]) {
                         var sound = Field<CheckBox>(controller, "sound");
+                        var settings = Field<System.Windows.Controls.Primitives.ToggleButton>(controller, "settings");
+                        settings.IsChecked = true;
+                        controller.UpdateLayout();
+                        if (!settings.IsEnabled || !sound.IsVisible)
+                            throw new InvalidOperationException("Session settings did not expose the playback switch.");
                         bool shouldPlay = !viewing && !values.ContainsKey("mute");
                         if (sound.IsEnabled == viewing || (sound.IsChecked == true) != shouldPlay)
                             throw new InvalidOperationException("Unexpected Windows audio grant or switch state.");
@@ -70,7 +75,15 @@ namespace Romate.Desktop
                             "(() => { const v = document.querySelector('video'); return !v.muted && !v.paused; })()");
                         if ((playing == "true") != shouldPlay)
                             throw new InvalidOperationException("Windows player did not apply the audio preference.");
-                        if (shouldPlay) sound.IsChecked = false;
+                        if (shouldPlay) {
+                            sound.IsChecked = false;
+                            for (int i = 0; i < 20 && await browser.ExecuteScriptAsync("document.querySelector('video').muted") != "true"; i++)
+                                await System.Threading.Tasks.Task.Delay(50);
+                            if (await browser.ExecuteScriptAsync("document.querySelector('video').muted") != "true")
+                                throw new InvalidOperationException("Disabling playback in the sidebar did not mute the receiver.");
+                        }
+                        settings.IsChecked = false;
+                        controller.UpdateLayout();
                         Console.WriteLine("Windows receiver applied the approved playback preference.");
                     }
                     if (inputExpected && values.ContainsKey("x")) {
@@ -106,6 +119,14 @@ namespace Romate.Desktop
 
         private static async Task VerifyInput(WebView2 browser, int x, int y, int width, int height, string events)
         {
+            // WebView2 applies dock layout changes asynchronously. Wait for its viewport and input grant together.
+            string ready = String.Format(CultureInfo.InvariantCulture,
+                "session.input.active && Math.abs(window.innerWidth - {0}) < 2", browser.ActualWidth);
+            for (int i = 0; i < 80; i++) {
+                if (await browser.ExecuteScriptAsync(ready) == "true") break;
+                if (i == 79) throw new InvalidOperationException("Input or the WebView2 viewport did not resume after closing settings.");
+                await Task.Delay(100);
+            }
             string expression = String.Format(CultureInfo.InvariantCulture, @"(() => {{
                 const v = document.querySelector('video'), b = v.getBoundingClientRect();
                 const s = Math.min(b.width / v.videoWidth,b.height / v.videoHeight);

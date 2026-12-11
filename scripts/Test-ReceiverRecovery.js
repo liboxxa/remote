@@ -60,6 +60,21 @@ for (const patch of [{ path: 'relay' }, { protocol: 'tcp' }, { rttMs: null }, { 
 }
 assert.equal(delayMessages.length, 3, 'relay, TCP, unknown RTT and high jitter keep adaptive playout');
 
+vm.runInContext(`(() => {
+    const previous = session;
+    try {
+        session = { id: 11, audioReady: true, audioOnDemand: true, autoRouteAudio: true, playAudio: true,
+            audioSequence: 0, control: { readyState: 'open', bufferedAmount: 0, send() {} } };
+        window.setReceiverAudio(11, false);
+        handleAudioMessage(session, 'audio/route/1');
+        if (!screenVideo.muted || session.playAudio || session.audioSequence !== 1) {
+            throw new Error('A delayed routing announcement overrode the sidebar mute');
+        }
+    } finally {
+        session = previous;
+    }
+})()`, context);
+
 vm.runInContext("session.peer.connectionState = 'disconnected'; session.lastProbe = 5000;", context);
 window.receiverPathChanged(7);
 assert.deepEqual(reports, [[7, 'recovering'], [7, 'restart-pending'], [7, 1]],
