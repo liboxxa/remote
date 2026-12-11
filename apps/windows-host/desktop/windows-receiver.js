@@ -23,9 +23,12 @@
         keyboardRequested() {},
         updateDisplays() {},
         switchingDisplay() { send('status', '正在切换显示器…'); },
-        updateResolution() {},
+        updateResolution(_, mode) { send('resolution', mode); },
         updateQuality(_, mode, applied) { appliedQuality = rates[applied] || ''; },
-        updateVideoSettings(_, rate, fps, applied) { appliedQuality = rates[applied] || ''; },
+        updateVideoSettings(_, rate, fps, applied, appliedFps, tiers) {
+            appliedQuality = rates[applied] || '';
+            send('video-settings', rate, { fps, tiers });
+        },
         updateTraffic(_, bytes, relayBytes) { if (running) send('traffic', '', { bytes, relayBytes }); },
         updateVideo(_, frames, width, height, path, protocol, rtt, fps) {
             if (!running || frames <= 0) return;
@@ -70,6 +73,8 @@
             case 'clipboard-preference': window.setReceiverClipboardPreference(1, data); break;
             case 'clipboard-send': window.sendReceiverClipboard(1, data.epoch, data.text); break;
             case 'audio': window.setReceiverAudio(1, data); break;
+            case 'rate': case 'fps': window.setReceiverVideoSetting(1, type, data); break;
+            case 'resolution': window.setReceiverResolution(1, data); break;
             case 'stop': running = false; window.stopReceiver(); break;
         }
     });

@@ -15,6 +15,9 @@ def capture(encoder, window, points, software):
     env.update(ROMATE_VIDEO_CURSOR="1", ROMATE_VIDEO_FHD="1", ROMATE_VIDEO_SETTINGS="1")
     if software:
         env["ROMATE_VIDEO_SOFTWARE"] = "1"
+    if not ctypes.windll.user32.SetPhysicalCursorPos(*points[0]):
+        raise RuntimeError("unable to place the native pointer before session startup")
+    window.update()
     with subprocess.Popen([encoder, "--stream"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env) as child:
         watchdog = threading.Timer(12, child.kill)
         watchdog.start()
@@ -24,8 +27,8 @@ def capture(encoder, window, points, software):
                 raise RuntimeError("capture did not start with the expected settings")
             frames = []
             for index in range(45):
-                if index in (0, 22):
-                    if not ctypes.windll.user32.SetPhysicalCursorPos(*points[index // 22]):
+                if index == 22:
+                    if not ctypes.windll.user32.SetPhysicalCursorPos(*points[1]):
                         raise RuntimeError("unable to move the native pointer")
                 window.update()
                 length, _, _, _ = struct.unpack("<4I", child.stdout.read(16))

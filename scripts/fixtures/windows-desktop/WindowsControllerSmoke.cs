@@ -33,6 +33,7 @@ namespace Romate.Desktop
             var traffic = Field<TextBlock>(controller, "trafficStatus");
             string profile = (string)values["profile"];
             var browser = Field<WebView2>(controller, "browser");
+            var settings = Field<System.Windows.Controls.Primitives.ToggleButton>(controller, "settings");
             Exception failure = null;
             var deadline = DateTime.UtcNow.AddSeconds(45);
             var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
@@ -63,7 +64,6 @@ namespace Romate.Desktop
                     Console.WriteLine("Windows decoded video and showed the authorized scope and ICE route.");
                     if (values.ContainsKey("audio") && (bool)values["audio"]) {
                         var sound = Field<CheckBox>(controller, "sound");
-                        var settings = Field<System.Windows.Controls.Primitives.ToggleButton>(controller, "settings");
                         settings.IsChecked = true;
                         controller.UpdateLayout();
                         if (!settings.IsEnabled || !sound.IsVisible)
@@ -87,6 +87,27 @@ namespace Romate.Desktop
                         Console.WriteLine("Windows receiver applied the approved playback preference.");
                     }
                     if (inputExpected && values.ContainsKey("x")) {
+                        settings.IsChecked = true;
+                        var fps = Field<ComboBox>(controller, "fpsChoice");
+                        var rate = Field<ComboBox>(controller, "rateChoice");
+                        var size = Field<ComboBox>(controller, "resolutionChoice");
+                        if (!fps.IsEnabled || !rate.IsEnabled || !size.IsEnabled)
+                            throw new InvalidOperationException("Session settings did not expose the negotiated video choices.");
+                        bool supports60 = await browser.ExecuteScriptAsync("session.qualityTiers.includes('4')") == "true";
+                        string fpsMode = supports60 ? "4" : "2";
+                        size.SelectedValue = "2";
+                        rate.SelectedValue = "2";
+                        fps.SelectedValue = fpsMode;
+                        string selected = "session.videoSettings?.fps === '" + fpsMode +
+                            "' && session.videoSettings?.rate === '2' && session.resolutionMode === '2'";
+                        for (int i = 0; i < 60 && await browser.ExecuteScriptAsync(selected) != "true"; i++)
+                            await Task.Delay(100);
+                        if (await browser.ExecuteScriptAsync(selected) != "true")
+                            throw new InvalidOperationException("Windows sidebar choices were not acknowledged: " +
+                                await browser.ExecuteScriptAsync("[session.qualityTiers,session.videoSettings,session.resolutionMode,session.pendingQuality,session.pendingResolution]"));
+                        Console.WriteLine("Windows sidebar selected the highest resolution, clear quality and {0} FPS.", supports60 ? 60 : 30);
+                        settings.IsChecked = false;
+                        controller.UpdateLayout();
                         int x = Convert.ToInt32(values["x"], CultureInfo.InvariantCulture);
                         int y = Convert.ToInt32(values["y"], CultureInfo.InvariantCulture);
                         int width = Convert.ToInt32(values["width"], CultureInfo.InvariantCulture);
@@ -134,6 +155,7 @@ namespace Romate.Desktop
                 return [b.left+(b.width-w)/2+({0}/{2})*w,b.top+(b.height-h)/2+({1}/{3})*h];
             }})()", x, y, width, height);
             var local = Json.Deserialize<double[]>(await browser.ExecuteScriptAsync(expression));
+            await VerifyVideoCursor(browser, local, x, y, width, height);
             foreach (string type in new[] { "mouseMoved", "mousePressed", "mouseReleased" }) {
                 await browser.CoreWebView2.CallDevToolsProtocolMethodAsync("Input.dispatchMouseEvent",
                     Json.Serialize(new { type, x = local[0], y = local[1], button = type == "mouseMoved" ? "none" : "left", clickCount = 1 }));
@@ -146,6 +168,49 @@ namespace Romate.Desktop
             } ");
             await AwaitEvent(events, "expected-text");
         }
+
+        private static async Task VerifyVideoCursor(WebView2 browser, double[] local, int x, int y, int width, int height)
+        {
+            // Both locations are inside the empty target editor. Sample the decoded video, excluding local UI cursors.
+            double scale = Json.Deserialize<double>(await browser.ExecuteScriptAsync(String.Format(CultureInfo.InvariantCulture,
+                "Math.min(screenVideo.clientWidth / screenVideo.videoWidth, screenVideo.clientHeight / screenVideo.videoHeight) * screenVideo.videoWidth / {0}", width)));
+            string sample = String.Format(CultureInfo.InvariantCulture, @"(() => {{
+                const video = document.querySelector('video'), c = document.createElement('canvas');
+                c.width = c.height = 40;
+                const ctx = c.getContext('2d', {{willReadFrequently:true}});
+                return [0, 96].map(dx => {{
+                    ctx.drawImage(video, Math.round(({0}+dx)*video.videoWidth/{2})-18,
+                        Math.round({1}*video.videoHeight/{3})-18,40,40,0,0,40,40);
+                    const p = ctx.getImageData(0,0,40,40).data;
+                    let low=255, high=0;
+                    for (let i=0; i<p.length; i+=4) {{ low=Math.min(low,p[i]); high=Math.max(high,p[i]); }}
+                    return high-low;
+                }});
+            }})()", x, y, width, height);
+            for (int point = 0; point < 2; point++) {
+                await browser.CoreWebView2.CallDevToolsProtocolMethodAsync("Input.dispatchMouseEvent",
+                    Json.Serialize(new { type = "mouseMoved", x = local[0] + point * 96 * scale, y = local[1] }));
+                var until = DateTime.UtcNow.AddSeconds(5);
+                while (true) {
+                    var contrast = Json.Deserialize<int[]>(await browser.ExecuteScriptAsync(sample));
+                    if (contrast[point] >= 80 && contrast[1-point] <= 40) break;
+                    if (DateTime.UtcNow >= until) {
+                        NativePoint pos;
+                        GetPhysicalCursorPos(out pos);
+                        throw new InvalidOperationException("Missing or stale remote Windows cursor in WebView2: " +
+                            String.Join(",", contrast) + "; native=" + pos.X + "," + pos.Y + "; expected=" + (x+point*96) + "," + y +
+                            "; extra layer hidden=" + await browser.ExecuteScriptAsync("document.querySelector('#remote-cursor').hidden"));
+                    }
+                    await Task.Delay(100);
+                }
+            }
+            Console.WriteLine("WebView2 decoded the moving Windows cursor and cleared its previous location.");
+        }
+
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        private struct NativePoint { public int X, Y; }
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool GetPhysicalCursorPos(out NativePoint point);
 
         private static async Task AwaitEvent(string file, string wanted)
         {

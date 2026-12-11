@@ -4,6 +4,8 @@
 #include <wmcodecdsp.h>
 
 #include <algorithm>
+#include <emmintrin.h>
+#include <cstring>
 #include <stdexcept>
 #include <string>
 
@@ -70,20 +72,54 @@ ComPtr<IMFSample> makeSample(IMFMediaBuffer* buffer) {
     return sample;
 }
 
-// CPU 只回读 GPU 已缩至最多 720p 的 BGRA 纹理。用 2×2 色度采样转换为限幅 BT.601 NV12。
+// SSE2 is part of the Windows x64 baseline. Sum B,G,R products for two pixels at a time.
+__m128i dotTwoPixels(__m128i pixels, __m128i weights) {
+    const auto pairs = _mm_madd_epi16(pixels, weights);
+    const auto sums = _mm_add_epi32(pairs, _mm_shuffle_epi32(pairs, _MM_SHUFFLE(2, 3, 0, 1)));
+    return _mm_shuffle_epi32(sums, _MM_SHUFFLE(2, 0, 2, 0));
+}
+
+__m128i writeLuma(const BYTE* src, BYTE* dst) {
+    const auto bgra = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src));
+    const auto lo = _mm_unpacklo_epi8(bgra, _mm_setzero_si128());
+    const auto hi = _mm_unpackhi_epi8(bgra, _mm_setzero_si128());
+    const auto weights = _mm_setr_epi16(25, 129, 66, 0, 25, 129, 66, 0);
+    const auto y = _mm_unpacklo_epi64(dotTwoPixels(lo, weights), dotTwoPixels(hi, weights));
+    const auto rounded = _mm_srli_epi32(_mm_add_epi32(y, _mm_set1_epi32(16 * 256 + 128)), 8);
+    const auto words = _mm_packs_epi32(rounded, rounded);
+    const int packed = _mm_cvtsi128_si32(_mm_packus_epi16(words, words));
+    std::memcpy(dst, &packed, sizeof(packed));
+    return _mm_unpacklo_epi64(_mm_add_epi16(lo, _mm_srli_si128(lo, 8)), _mm_add_epi16(hi, _mm_srli_si128(hi, 8)));
+}
+
+// 用 2×2 色度采样将缩放后的 BGRA 纹理转换为限幅 BT.601 NV12。
 void convertNV12(const D3D11_MAPPED_SUBRESOURCE& texture, BYTE* nv12, UINT width, UINT height) {
     const auto* bgra = static_cast<const BYTE*>(texture.pData);
     BYTE* chroma = nv12 + width * height;
     for (UINT y = 0; y < height; y += 2) {
-        for (UINT x = 0; x < width; x += 2) {
+        const auto* row = bgra + size_t(y) * texture.RowPitch;
+        auto* luma = nv12 + size_t(y) * width;
+        UINT x = 0;
+        for (; x + 4 <= width; x += 4) {
+            const auto top = writeLuma(row + x * 4, luma + x);
+            const auto bottom = writeLuma(row + texture.RowPitch + x * 4, luma + width + x);
+            const auto sums = _mm_add_epi16(top, bottom);
+            const auto u = dotTwoPixels(sums, _mm_setr_epi16(112, -74, -38, 0, 112, -74, -38, 0));
+            const auto v = dotTwoPixels(sums, _mm_setr_epi16(-18, -94, 112, 0, -18, -94, 112, 0));
+            const auto uv = _mm_unpacklo_epi32(u, v);
+            const auto rounded = _mm_srli_epi32(_mm_add_epi32(uv, _mm_set1_epi32(131584)), 10);
+            const auto words = _mm_packs_epi32(rounded, rounded);
+            const int packed = _mm_cvtsi128_si32(_mm_packus_epi16(words, words));
+            std::memcpy(chroma + x, &packed, sizeof(packed));
+        }
+        // Even-sized images can have one last pair of pixels.
+        if (x < width) {
             int red = 0, green = 0, blue = 0;
             for (UINT dy = 0; dy < 2; ++dy) {
-                const auto* row = bgra + (y + dy) * texture.RowPitch;
-                auto* luma = nv12 + (y + dy) * width;
                 for (UINT dx = 0; dx < 2; ++dx) {
-                    const auto* pixel = row + (x + dx) * 4;
+                    const auto* pixel = row + dy * texture.RowPitch + (x + dx) * 4;
                     const int r = pixel[2], g = pixel[1], b = pixel[0];
-                    luma[x + dx] = static_cast<BYTE>((66 * r + 129 * g + 25 * b + 128) / 256 + 16);
+                    luma[dy * width + x + dx] = static_cast<BYTE>((66 * r + 129 * g + 25 * b + 128) / 256 + 16);
                     red += r;
                     green += g;
                     blue += b;
@@ -104,7 +140,7 @@ struct AnnexBInfo {
     bool constrained = false;
 };
 
-AnnexBInfo scanAnnexB(const BYTE* data, DWORD size) {
+AnnexBInfo scanAnnexB(const BYTE* data, DWORD size, unsigned maxLevel) {
     AnnexBInfo info;
     for (DWORD i = 0; i + 3 < size; ++i) {
         if (data[i] != 0 || data[i + 1] != 0 || data[i + 2] != 1) continue;
@@ -114,8 +150,7 @@ AnnexBInfo scanAnnexB(const BYTE* data, DWORD size) {
         info.pps |= type == 8;
         if (type == 7) {
             info.sps = true;
-            // Constrained Baseline 与 WebRTC 的 42e01f 协商兼容。
-            info.constrained = i + 6 < size && data[i + 4] == 66 && (data[i + 5] & 0x40) && data[i + 6] <= 31;
+            info.constrained = i + 6 < size && data[i + 4] == 66 && (data[i + 5] & 0x40) && data[i + 6] <= maxLevel;
         }
     }
     return info;
@@ -141,8 +176,8 @@ SoftwareH264::Runtime::~Runtime() {
     CoUninitialize();
 }
 
-SoftwareH264::SoftwareH264(ID3D11Device* device, UINT width, UINT height, unsigned bitrate, unsigned fps)
-    : width_(width), height_(height), bitrate_(bitrate), fps_(fps) {
+SoftwareH264::SoftwareH264(ID3D11Device* device, UINT width, UINT height, unsigned bitrate, unsigned fps, unsigned maxLevel)
+    : width_(width), height_(height), bitrate_(bitrate), fps_(fps), maxLevel_(maxLevel) {
     check(CoCreateInstance(__uuidof(CMSH264EncoderMFT), nullptr, CLSCTX_INPROC_SERVER,
                            IID_PPV_ARGS(&transform_)), "create Windows software H.264 encoder");
     check(transform_.As(&options_), "query H.264 encoder controls");
@@ -154,12 +189,14 @@ SoftwareH264::SoftwareH264(ID3D11Device* device, UINT width, UINT height, unsign
     check(options_->SetValue(&CODECAPI_AVEncCommonRateControlMode, &mode), "enable constant bitrate");
     auto speed = number(25);
     check(options_->SetValue(&CODECAPI_AVEncCommonQualityVsSpeed, &speed), "set software encoder complexity");
-    auto output = videoType(MFVideoFormat_H264, width, height, fps);
+    // Negotiate the top cadence once. Individual samples carry the selected frame duration.
+    const unsigned mediaFps = maxLevel == 42 ? 60 : fps;
+    auto output = videoType(MFVideoFormat_H264, width, height, mediaFps);
     check(output->SetUINT32(MF_MT_AVG_BITRATE, bitrate), "set output bitrate");
     check(output->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_ConstrainedBase), "set constrained baseline");
-    check(output->SetUINT32(MF_MT_MPEG2_LEVEL, 31), "set H.264 level 3.1");
+    check(output->SetUINT32(MF_MT_MPEG2_LEVEL, maxLevel_), "set negotiated H.264 level");
     check(transform_->SetOutputType(0, output.Get(), 0), "configure software H.264 output");
-    auto input = videoType(MFVideoFormat_NV12, width, height, fps);
+    auto input = videoType(MFVideoFormat_NV12, width, height, mediaFps);
     check(input->SetUINT32(MF_MT_DEFAULT_STRIDE, width), "set NV12 stride");
     check(transform_->SetInputType(0, input.Get(), 0), "configure NV12 input");
     check(transform_->GetOutputStreamInfo(0, &output_), "get H.264 stream information");
@@ -179,6 +216,18 @@ SoftwareH264::SoftwareH264(ID3D11Device* device, UINT width, UINT height, unsign
     check(device->CreateTexture2D(&desc, nullptr, &staging_), "create scaled-frame readback texture");
 }
 
+void SoftwareH264::verifyOutput(ID3D11Device* device, ID3D11DeviceContext* context) {
+    // Some transforms accept the media type before allocating their encoder on the first sample.
+    D3D11_TEXTURE2D_DESC desc{};
+    staging_->GetDesc(&desc);
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.CPUAccessFlags = 0;
+    ComPtr<ID3D11Texture2D> texture;
+    check(device->CreateTexture2D(&desc, nullptr, &texture), "create software encoder probe texture");
+    encode(context, texture.Get(), true, true);
+    lastPixels_.Reset();
+}
+
 bool SoftwareH264::changeRate(unsigned bitrate, unsigned fps) {
     if (bitrate != bitrate_) {
         auto rate = number(bitrate);
@@ -189,18 +238,21 @@ bool SoftwareH264::changeRate(unsigned bitrate, unsigned fps) {
     return true;
 }
 
-SoftwareH264Packet SoftwareH264::encode(ID3D11DeviceContext* context, ID3D11Texture2D* texture, bool forceIdr) {
-    const DWORD bytes = width_ * height_ * 3 / 2;
-    ComPtr<IMFMediaBuffer> frame;
-    check(MFCreateMemoryBuffer(bytes, &frame), "allocate NV12 frame");
-    context->CopyResource(staging_.Get(), texture);
-    {
-        const TextureLock pixels(context, staging_.Get());
-        const BufferLock nv12(frame.Get());
-        convertNV12(pixels.pixels, nv12.data, width_, height_);
+SoftwareH264Packet SoftwareH264::encode(ID3D11DeviceContext* context, ID3D11Texture2D* texture, bool forceIdr, bool changed) {
+    if (changed || !lastPixels_) {
+        const DWORD bytes = width_ * height_ * 3 / 2;
+        ComPtr<IMFMediaBuffer> frame;
+        check(MFCreateMemoryBuffer(bytes, &frame), "allocate NV12 frame");
+        context->CopyResource(staging_.Get(), texture);
+        {
+            const TextureLock pixels(context, staging_.Get());
+            const BufferLock nv12(frame.Get());
+            convertNV12(pixels.pixels, nv12.data, width_, height_);
+        }
+        check(frame->SetCurrentLength(bytes), "set NV12 frame length");
+        lastPixels_ = std::move(frame);
     }
-    check(frame->SetCurrentLength(bytes), "set NV12 frame length");
-    auto input = makeSample(frame.Get());
+    auto input = makeSample(lastPixels_.Get());
     const LONGLONG duration = 10'000'000 / fps_;
     check(input->SetSampleTime(timestamp_), "set encoder timestamp");
     check(input->SetSampleDuration(duration), "set encoder frame duration");
@@ -232,7 +284,7 @@ SoftwareH264Packet SoftwareH264::encode(ID3D11DeviceContext* context, ID3D11Text
     check(sample->ConvertToContiguousBuffer(&packet), "read H.264 access unit");
     const BufferLock data(packet.Get());
     if (data.length < 4 || data.length > 1024 * 1024) throw std::runtime_error("Invalid software H.264 access unit length");
-    const auto info = scanAnnexB(data.data, data.length);
+    const auto info = scanAnnexB(data.data, data.length, maxLevel_);
     if (!info.picture || (forceIdr && !info.idr)) {
         throw std::runtime_error("Software H.264 encoder did not return the requested picture");
     }
@@ -246,7 +298,7 @@ SoftwareH264Packet SoftwareH264::encode(ID3D11DeviceContext* context, ID3D11Text
         if (size > 1024) throw std::runtime_error("Oversized H.264 sequence header");
         result.bytes.resize(size);
         check(type->GetBlob(MF_MT_MPEG_SEQUENCE_HEADER, result.bytes.data(), size, nullptr), "read H.264 SPS/PPS");
-        const auto header = scanAnnexB(result.bytes.data(), size);
+        const auto header = scanAnnexB(result.bytes.data(), size, maxLevel_);
         if (!header.constrained || !header.pps) throw std::runtime_error("Invalid software H.264 sequence header");
     } else if (info.idr && !(info.sps && info.pps)) {
         throw std::runtime_error("Incomplete sequence header on software H.264 IDR");

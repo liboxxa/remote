@@ -5,6 +5,7 @@
 #include <wrl/client.h>
 #include <cstdint>
 #include <vector>
+#include "system_pointer.h"
 
 // DXGI reports the top-left of a separate hardware pointer in display coordinates.
 class DesktopPointer {
@@ -58,4 +59,5 @@ public:
     DXGI_OUTDUPL_POINTER_POSITION position{};
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> shape;
     bool masked = false;
+    SystemPointer system;
 };

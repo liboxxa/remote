@@ -12,6 +12,11 @@
 区分构建、测试输入、播放、真实硬件端到端测试。未执行的项目保留待验收状态。
 
 
+## 非 NVIDIA 全高清与无鼠标被控端
+
+- `Test-NvencStream.py --encoder <编码器> --software` 覆盖 1080p60 高清码率档、三档动态尺寸与关键帧，以及未协商 Full HD 的 Level 3.1 路径。以 `ROMATE_VIDEO_SOFTWARE=1` 运行 `Test-LanEmulator.py --listen <局域网地址:端口> --desktop --desktop-events --full-hd60 --expect-path direct`，记录控制端实际解码帧率。
+- 单独构建 CMake 目标 `romate-mouseless-fixture`。该测试编码器模拟无鼠标、隐藏指针、无形状句柄和无 DXGI 指针数据。运行 `Test-EncodedCursor.py --encoder <测试编码器> --ffmpeg <FFmpeg> --software` 核对连接前已静止的指针以及随后移动的新旧位置。将其作为隔离自检目录的 `romate-nvenc-probe.exe` 运行 `Test-WindowsController.py`，核对 WebView2 解码像素和鼠标点击。标准发行包只包含生产编码器。
+
 ## 公网切档与软件编码
 
 - 在 Windows 交互桌面运行 `Test-NvencStream.py --encoder <编码器> --independent --resolution`。确认相邻码率和帧率切换后首帧仍为预测帧，分辨率切换后首帧包含 IDR、SPS 和 PPS。追加 `--software` 覆盖系统 H.264 三档与旧版固定尺寸协议。

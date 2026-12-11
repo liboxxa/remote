@@ -709,6 +709,20 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
             modes |= fullHDMode;
         }
     }
+    std::unique_ptr<SoftwareH264> fallback;
+    if (software && fullHDRequested && supports60Hz) {
+        const auto picture = fitStream(desktopSize, fullHDSize);
+        const auto quality = streamQuality(fullHDMode, defaultQuality, defaultQuality);
+        try {
+            auto candidate = std::make_unique<SoftwareH264>(device.Get(), picture.width, picture.height,
+                                                            quality.bitrate, quality.fps, 42);
+            candidate->verifyOutput(device.Get(), context.Get());
+            fallback = std::move(candidate);
+            modes = fullHDMode;
+        } catch (const std::exception& e) {
+            std::cerr << "Software Full HD unavailable, using compatibility mode: " << e.what() << '\n';
+        }
+    }
     const FrameSize limit = modes & ultraHDMode ? ultraHDSize : modes & quadHDMode ? quadLimit :
         modes ? fullHDSize : FrameSize{1280, 720};
     const FrameSize size = streaming ? fitStream(desktopSize, limit) : desktopSize;
@@ -736,10 +750,11 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
         desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         checkWin(device->CreateTexture2D(&desc, nullptr, &desktopCopy), "create full-size GPU texture");
     }
-    std::unique_ptr<SoftwareH264> fallback;
     if (software) {
-        const auto quality = qualities[defaultQuality];
-        fallback = std::make_unique<SoftwareH264>(device.Get(), size.width, size.height, quality.bitrate, quality.fps);
+        if (!fallback) {
+            const auto quality = qualities[defaultQuality];
+            fallback = std::make_unique<SoftwareH264>(device.Get(), size.width, size.height, quality.bitrate, quality.fps, 31);
+        }
     } else {
         initializeEncoder(session, size, streaming, modes, resize);
         createBitstream(session);
@@ -802,7 +817,7 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
                     } else if (changeSize) {
                         try {
                             fallback = std::make_unique<SoftwareH264>(device.Get(), target.width, target.height,
-                                                                      quality.bitrate, quality.fps);
+                                                                      quality.bitrate, quality.fps, modes & fullHDMode ? 42 : 31);
                             accepted = true;
                         } catch (const std::exception& e) {
                             std::cerr << "Software encoder kept previous resolution: " << e.what() << '\n';
@@ -827,6 +842,10 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
         if (desktop) {
             updated = copyDesktopFrame(duplication.Get(), context.Get(), desktopCopy.Get(),
                                        captureSize, streaming ? 0 : 100, device.Get(), videoCursor ? &pointer : nullptr);
+            if (videoCursor && (haveDesktop || updated)) {
+                updated |= pointer.system.update(device.Get(), display->description.DesktopCoordinates,
+                                                 pointer.position.Visible != FALSE, pointer.shape.Get() != nullptr);
+            }
             if ((updated || (resized && haveDesktop)) && surface.scaler) {
                 surface.scaler->draw(context.Get(), pointer);
             }
@@ -872,7 +891,7 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
         const auto rateTier = independent ? std::optional{applied.rate} : std::nullopt;
         PacketResult packet;
         if (software) {
-            const auto frame = fallback->encode(context.Get(), surface.texture.Get(), forceIdr);
+            const auto frame = fallback->encode(context.Get(), surface.texture.Get(), forceIdr, updated || resized);
             const auto length = static_cast<std::uint32_t>(frame.bytes.size());
             writeAccessUnit(frame.bytes.data(), length, fpsTier, idleGapMicros, rateTier,
                             resize ? std::optional{applied.resolution} : std::nullopt, surface.size);

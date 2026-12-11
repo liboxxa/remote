@@ -812,8 +812,9 @@ def verify_60_fps(find_node, tap, resolution):
             raise RuntimeError(f"Expected the {limit_width}x{limit_height} capture tier, received {width}x{height}")
         return frames, time.monotonic(), (width, height)
 
-    if resolution != (1920, 1080):
-        tap(button("分辨率"))
+    spatial = find_node(lambda node: node.get("text") == "分辨率")
+    if spatial.get("enabled") == "true":
+        tap(spatial)
         tap(button("最高"))
     choose("帧率", "60 FPS")
     choose("画质", "流畅")

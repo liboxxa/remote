@@ -53,11 +53,15 @@ public:
         context->PSSetShaderResources(0, 1, &source);
         context->PSSetSamplers(0, 1, &sampler);
         if (pointerConstants_) {
-            const int coordinates[4]{pointer.position.Position.x, pointer.position.Position.y,
-                pointer.position.Visible && pointer.shape ? (pointer.masked ? 2 : 1) : 0, 0};
+            const bool system = pointer.system.visible;
+            const auto position = system ? pointer.system.position : pointer.position.Position;
+            const auto& shape = system ? pointer.system.shape : pointer.shape;
+            const bool visible = system || pointer.position.Visible;
+            const bool masked = system ? pointer.system.masked : pointer.masked;
+            const int coordinates[4]{position.x, position.y, visible && shape ? (masked ? 2 : 1) : 0, 0};
             context->UpdateSubresource(pointerConstants_.Get(), 0, nullptr, coordinates, 0, 0);
             context->PSSetConstantBuffers(0, 1, pointerConstants_.GetAddressOf());
-            context->PSSetShaderResources(1, 1, pointer.shape.GetAddressOf());
+            context->PSSetShaderResources(1, 1, shape.GetAddressOf());
         }
         context->Draw(3, 0);
         source = nullptr;

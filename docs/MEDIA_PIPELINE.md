@@ -13,7 +13,7 @@ Windows 探针已验证 DXGI 桌面纹理通过 D3D11 GPU 内复制进入 NVENC 
 
 Windows 使用 DXGI 获得选中显示器的纹理。D3D11 在 GPU 上按原始比例缩放。普通会话上限为 1280×720，NVENC 使用 H.264 Constrained Baseline Level 3.1。全高清会话上限为 1920×1080，60 FPS 用 Level 4.2，支持 120 FPS 的会话用 Level 5.1。Windows 的 Pion 进程通过本地管道逐帧读取 Annex B，封装为加密 WebRTC 视频。Android WebView 报告实际尺寸、解码帧数和近一秒的解码帧率。
 
-软件编码仍用 D3D11 缩放，回读缩放后尺寸的纹理并转换为 NV12，再使用 Media Foundation 的同步 H.264 MFT。输出为 Constrained Baseline Level 3.1，最高 1280×720，提供 15、24 和 30 FPS，支持独立码率、按请求生成关键帧和静止降帧。支持 RMA7 的接收端可以在 50%、约 67% 和最高分辨率间切换。软件路径先按新尺寸建立系统编码器，成功后替换原实例，保持同一 WebRTC 视频轨。仅修改码率或帧率时沿用当前编码器。DXGI 暂时不可用仍按原捕获恢复路径处理。 [Microsoft H.264 编码器文档](https://learn.microsoft.com/en-us/windows/win32/medfound/h-264-video-encoder)
+软件编码仍用 D3D11 缩放，回读缩放后尺寸的纹理并转换为 NV12，再使用 Media Foundation 的同步 H.264 MFT。0.1.44 在控制端协商 Full HD、被控屏幕刷新率至少 59 Hz 时先用系统编码器试编一帧并校验码流，再启用 Constrained Baseline Level 4.2，最高 1920×1080、60 FPS。按原比例缩放，清晰档目标 11 Mbps、高清档 16 Mbps。协商或试编条件不满足时沿用 Level 3.1、最高 720p30。x64 SSE2 进行与标量公式一致的 NV12 转换，画面未变时复用该帧的只读像素。支持 RMA7 的接收端可以在 50%、约 67% 和最高分辨率间切换。软件路径先按新尺寸建立系统编码器，成功后替换原实例，保持同一 WebRTC 视频轨。仅修改码率或帧率时沿用当前编码器。DXGI 暂时不可用仍按原捕获恢复路径处理。 [Microsoft H.264 编码器文档](https://learn.microsoft.com/en-us/windows/win32/medfound/h-264-video-encoder)
 
 Android 的画质菜单提供自动、流畅、均衡和清晰。三个手动档的编码目标分别为 1.0 Mbps / 15 FPS、2.2 Mbps / 24 FPS 和 4.0 Mbps / 30 FPS。切换时 NVENC 在同一编码会话重设目标，并生成 IDR。主机根据实际生效档更新 RTP 时间戳节拍并回报给 Android。 [NVENC 编程指南](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.0/nvenc-video-encoder-api-prog-guide/) · [画质协议](PROTOCOL.md#会话内画质)
 
@@ -34,6 +34,8 @@ Android 和 Windows 控制端只在链路健康且键鼠控制生效时请求最
 独立设置中的清晰档在 1080p、1440p 和 4K NVENC 路径的目标码率分别为 11、22、36 Mbps，可用的高清档分别为 16、32、50 Mbps，符合高刷新协商的 1080p 超清档为 26 Mbps。支持时间自适应量化的 NVENC 硬件将更多码率用于可在连续帧利用的细节。流畅和均衡档维持原预算，自动模式可根据弱网反馈降档。最高分辨率保持源画面比例，受显示器、编码器和控制端解码能力共同约束。 [文字画质实测](PERFORMANCE.md#2026-12-11--高清和超清文字)
 
 接收端失去解码所需的画面时可通过 RTCP PLI 请求新关键帧。主机为当前视频轨合并请求，最多每秒触发一次 NVENC IDR，并随帧附带 SPS 和 PPS。 [RTCP PLI](https://www.rfc-editor.org/rfc/rfc4585.html#section-6.3.1)
+
+在无鼠标设备、Win32 隐藏或抑制指针且 DXGI 没有提供可见指针图像时，0.1.44 按 Windows 物理坐标合成当前系统指针。系统未返回形状句柄时使用 Windows 系统箭头。仅指针移动也会更新画面，坐标限制在所共享的显示器内。DXGI 报告独立指针可见但缺少形状时同样可取系统形状。 [DXGI 指针语义](https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/desktop-dup-api#updating-the-desktop-pointer)
 
 ## 显示器切换
 

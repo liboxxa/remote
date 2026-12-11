@@ -73,7 +73,8 @@ def editor_geometry(events):
                     break
                 point = Point((rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2)
                 if win.GetAncestor(c.c_void_p(win.WindowFromPoint(point)), 2) != handle:
-                    raise RuntimeError("the dedicated Windows input editor is obscured")
+                    time.sleep(.1)
+                    continue
                 return dict(x=point.x, y=point.y, width=width, height=height, events=str(events))
         time.sleep(.1)
     raise RuntimeError("the dedicated Windows input editor did not open")

@@ -61,6 +61,8 @@ namespace Romate.Desktop
         private readonly CheckBox sound = new CheckBox { Content = "播放远端声音", IsEnabled = false, VerticalAlignment = VerticalAlignment.Center };
         private readonly ToggleButton settings = new ToggleButton {
             Content = "会话设置", IsEnabled = false, Padding = new Thickness(12, 5, 12, 5) };
+        private readonly ComboBox rateChoice = new ComboBox(), fpsChoice = new ComboBox(), resolutionChoice = new ComboBox();
+        private bool syncingVideoSettings;
         private readonly TaskCompletionSource<bool> pageReady = new TaskCompletionSource<bool>();
         private readonly DispatcherTimer clipboard = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
         private Process worker;
@@ -109,6 +111,9 @@ namespace Romate.Desktop
             sound.Margin = sync.Margin = new Thickness(0, 16, 0, 0);
             sidebar.Children.Add(sound);
             sidebar.Children.Add(sync);
+            AddVideoChoice(sidebar, rateChoice, "画质", "rate", "a01243", new[] { "自动", "流畅", "均衡", "清晰", "高清", "超清" });
+            AddVideoChoice(sidebar, fpsChoice, "帧率", "fps", "a01243", new[] { "自动", "15 FPS", "24 FPS", "30 FPS", "60 FPS", "120 FPS" });
+            AddVideoChoice(sidebar, resolutionChoice, "分辨率", "resolution", "a012", new[] { "自动", "50%（省流）", "67%（均衡）", "最高" });
             settings.Checked += delegate { sidebar.Visibility = Visibility.Visible; };
             settings.Unchecked += delegate { sidebar.Visibility = Visibility.Collapsed; };
             var content = new Grid();
@@ -258,6 +263,34 @@ namespace Romate.Desktop
             }
         }
 
+        private void AddVideoChoice(Panel panel, ComboBox choice, string label, string command, string keys, string[] names)
+        {
+            panel.Children.Add(new TextBlock { Text = label, Margin = new Thickness(0, 8, 0, 2) });
+            System.Windows.Automation.AutomationProperties.SetName(choice, label);
+            choice.SelectedValuePath = "Tag";
+            for (int i = 0; i < keys.Length; i++)
+                choice.Items.Add(new ComboBoxItem { Content = names[i], Tag = keys[i].ToString() });
+            choice.IsEnabled = false;
+            choice.SelectionChanged += delegate(object sender, SelectionChangedEventArgs args) {
+                if (!syncingVideoSettings && choice.IsEnabled && args.AddedItems.Count == 1)
+                    Post(command, (string)((ComboBoxItem)args.AddedItems[0]).Tag);
+            };
+            panel.Children.Add(choice);
+        }
+
+        private void SyncVideoChoice(ComboBox choice, string value, string allowed)
+        {
+            syncingVideoSettings = true;
+            try {
+                foreach (ComboBoxItem item in choice.Items) {
+                    item.IsEnabled = allowed.Contains((string)item.Tag);
+                    item.Visibility = item.IsEnabled ? Visibility.Visible : Visibility.Collapsed;
+                }
+                choice.IsEnabled = value.Length == 1 && allowed.Contains(value);
+                choice.SelectedValue = choice.IsEnabled ? value : null;
+            } finally { syncingVideoSettings = false; }
+        }
+
         private void ReceiveBrowser(object sender, CoreWebView2WebMessageReceivedEventArgs args)
         {
             if (args.Source != Page || worker == null || ended) return;
@@ -266,6 +299,13 @@ namespace Romate.Desktop
             string kind = Text(message, "type");
             string value = Text(message, "value");
             switch (kind) {
+                case "video-settings":
+                    var tiers = Text(message, "tiers");
+                    if (!Regex.IsMatch(tiers, @"\A3?4?\z")) break;
+                    SyncVideoChoice(rateChoice, value, "a012" + tiers);
+                    SyncVideoChoice(fpsChoice, Text(message, "fps"), "a012" + tiers);
+                    break;
+                case "resolution": SyncVideoChoice(resolutionChoice, value, "a012"); break;
                 case "offer": case "restart-key": case "restart-candidates": case "restart":
                     object round;
                     message.TryGetValue("round", out round);
@@ -388,6 +428,8 @@ namespace Romate.Desktop
             }
             sharing = false;
             settings.IsChecked = false; settings.IsEnabled = false;
+            foreach (var choice in new[] { rateChoice, fpsChoice, resolutionChoice })
+                SyncVideoChoice(choice, "", "");
             SetClipboardEpoch("");
             sound.IsChecked = false; sound.IsEnabled = false;
             browser.Visibility = Visibility.Hidden;

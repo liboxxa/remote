@@ -88,8 +88,8 @@ def verify_software(encoder):
         watchdog = threading.Timer(15, child.terminate)
         watchdog.start()
         try:
-            if child.stdout.read(16) != struct.pack("<4sIII", b"RMA6", 1280, 720, 0):
-                raise RuntimeError("The software encoder did not advertise its 720p limit")
+            if child.stdout.read(16) != struct.pack("<4sIII", b"RMA6", 1920, 1080, 1):
+                raise RuntimeError("The software encoder did not negotiate Full HD")
 
             def read_frame():
                 header = child.stdout.read(16)
@@ -105,7 +105,7 @@ def verify_software(encoder):
 
             def keyframe(data):
                 nals = {match[1][0] & 31 for match in re.finditer(rb"\x00\x00(?:\x00)?\x01(.)", data, re.S)}
-                return {5, 7, 8} <= nals and baseline_h264_size(data, level=31) == (1280, 720)
+                return {5, 7, 8} <= nals and baseline_h264_size(data, level=42) == (1920, 1080)
 
             fps, rate, data = read_frame()
             if (fps, rate) != (2, 2) or not keyframe(data):
@@ -117,7 +117,7 @@ def verify_software(encoder):
             for _ in range(8):
                 fps, rate, data = read_frame()
                 if (fps, rate) == (0, 0) and keyframe(data):
-                    print("Software H.264 delivered 720p with SPS/PPS and changed to 15 FPS and 1 Mbps on the same stream.")
+                    print("Software H.264 delivered 1080p with SPS/PPS and changed to 15 FPS and 1 Mbps on the same stream.")
                     return
             raise RuntimeError("Software H.264 did not acknowledge the requested quality with an IDR")
         finally:
@@ -125,7 +125,7 @@ def verify_software(encoder):
             child.terminate()
 
 
-def verify_full_resolution(encoder, high_refresh, independent=False):
+def verify_full_resolution(encoder, high_refresh, independent=False, software=False):
     fps = 120 if high_refresh else 60
     selected = 3 if high_refresh else 4
     level = 0x33 if high_refresh else 0x2a
@@ -133,7 +133,7 @@ def verify_full_resolution(encoder, high_refresh, independent=False):
     environment = {**os.environ, "ROMATE_VIDEO_HFR": str(int(high_refresh)),
                    "ROMATE_VIDEO_FHD": str(int(not high_refresh)),
                    "ROMATE_VIDEO_QHD": str(int(high_refresh and independent)),
-                   "ROMATE_VIDEO_SETTINGS": str(int(independent))}
+                   "ROMATE_VIDEO_SETTINGS": str(int(independent)), "ROMATE_VIDEO_SOFTWARE": str(int(software))}
     with subprocess.Popen([str(encoder), "--stream-test-pattern"], env=environment,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         watchdog = threading.Timer(15, child.terminate)
@@ -143,7 +143,7 @@ def verify_full_resolution(encoder, high_refresh, independent=False):
                 header_size = 16 if independent else 8
                 header = child.stdout.read(header_size)
                 if len(header) != header_size:
-                    raise RuntimeError("NVENC stream ended while reading a frame header")
+                    raise RuntimeError("Full HD stream ended while reading a frame header")
                 length, tier = struct.unpack_from("<II", header)
                 rate = struct.unpack_from("<I", header, 12)[0] if independent else tier
                 if not 0 < length <= 1024 * 1024:
@@ -159,29 +159,30 @@ def verify_full_resolution(encoder, high_refresh, independent=False):
             sps = re.search(rb"\x00\x00(?:\x00)?\x01\x67\x42(.)(.)", data, re.S)
             if tier != 2 or sps is None or sps[2][0] != level:
                 raise RuntimeError("The full-resolution stream did not start at the expected H.264 Baseline level")
-            child.stdin.write(bytes((ord('A'), ord('F') + selected)) if independent else str(selected).encode("ascii"))
+            rate_tier = 4 if software else 0
+            child.stdin.write(bytes((ord('A') + rate_tier, ord('F') + selected)) if independent else str(selected).encode("ascii"))
             child.stdin.flush()
             for _ in range(8):
                 applied, rate, _ = frame()
-                if applied == selected and (not independent or rate == 0):
+                if applied == selected and (not independent or rate == rate_tier):
                     break
             else:
                 raise RuntimeError(f"The encoder did not apply {fps} FPS")
             started = time.monotonic()
             for _ in range(fps * 3):
                 applied, rate, _ = frame()
-                if applied != selected or (independent and rate != 0):
+                if applied != selected or (independent and rate != rate_tier):
                     raise RuntimeError(f"The encoder dropped the {fps} FPS setting")
             measured = fps * 3 / (time.monotonic() - started)
-            settings = ", 1 Mbps selected independently" if independent else ""
-            print(f"1920x1080 NVENC test pattern paced at {measured:.1f} FPS (requested {fps}{settings}).")
+            settings = f", bitrate tier {rate_tier}" if independent else ""
+            print(f"1920x1080 {'software' if software else 'NVENC'} test pattern paced at {measured:.1f} FPS (requested {fps}{settings}).")
             if not fps * 0.92 <= measured <= fps * 1.04:
                 raise RuntimeError(f"Full-resolution output fell outside the expected range: {measured:.1f} FPS")
             child.stdin.write(b"H" if independent else b"2")
             child.stdin.flush()
             for _ in range(8):
                 applied, rate, _ = frame()
-                if applied == 2 and (not independent or rate == 0):
+                if applied == 2 and (not independent or rate == rate_tier):
                     return
             raise RuntimeError("The encoder did not return to 30 FPS in the same stream")
         finally:
@@ -339,16 +340,21 @@ def verify_uhd(encoder):
             child.terminate()
 
 
-def verify_resolution_switch(encoder, software=False):
+def verify_resolution_switch(encoder, software=False, full_hd=False):
     environment = {**os.environ, "ROMATE_VIDEO_SETTINGS": "1", "ROMATE_VIDEO_RESOLUTION": "1",
-                   "ROMATE_VIDEO_UHD": "1", "ROMATE_VIDEO_SOFTWARE": str(int(software))}
+                   "ROMATE_VIDEO_UHD": "1", "ROMATE_VIDEO_SOFTWARE": str(int(software)), "ROMATE_VIDEO_FHD": str(int(full_hd))}
     with subprocess.Popen([str(encoder), "--stream-test-pattern"], env=environment,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         watchdog = threading.Timer(15, child.terminate)
         watchdog.start()
         try:
-            sizes = [(640, 360), (852, 480), (1280, 720)] if software else [(1920, 1080), (2560, 1440), (3840, 2160)]
-            if child.stdout.read(16) != struct.pack("<4sIII", b"RMA7", *sizes[2], 0 if software else 8):
+            if full_hd:
+                sizes, level, flags = [(960, 540), (1280, 720), (1920, 1080)], 42, 1
+            elif software:
+                sizes, level, flags = [(640, 360), (852, 480), (1280, 720)], 31, 0
+            else:
+                sizes, level, flags = [(1920, 1080), (2560, 1440), (3840, 2160)], 51, 8
+            if child.stdout.read(16) != struct.pack("<4sIII", b"RMA7", *sizes[2], flags):
                 raise RuntimeError("The encoder did not advertise the expected live resolution tiers")
 
             def await_tier(wanted, expected_rate):
@@ -359,7 +365,7 @@ def verify_resolution_switch(encoder, software=False):
                     frame = child.stdout.read(length)
                     if (tier, rate) != (wanted, expected_rate):
                         continue
-                    if (width, height) != sizes[tier] or baseline_h264_size(frame, 31 if software else 51) != sizes[tier]:
+                    if (width, height) != sizes[tier] or baseline_h264_size(frame, level) != sizes[tier]:
                         raise RuntimeError("The first frame at the selected resolution has incorrect dimensions")
                     nals = {nal[0] & 31 for nal in re.split(rb"\x00\x00(?:\x00)?\x01", frame) if nal}
                     if not {5, 7, 8} <= nals:
@@ -445,6 +451,8 @@ if __name__ == "__main__":
     encoder = args.encoder.resolve(strict=True)
     if args.software:
         verify_software(encoder)
+        verify_full_resolution(encoder, high_refresh=False, independent=True, software=True)
+        verify_resolution_switch(encoder, software=True, full_hd=True)
         verify_resolution_switch(encoder, software=True)
     else:
         verify(encoder)
