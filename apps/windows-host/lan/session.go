@@ -76,7 +76,8 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 		recovery.audio = newSessionAudio(onDemand, captureOpus(audio, sources.audio))
 	}
 	peer.OnConnectionStateChange(recovery.state)
-	bindSessionChannels(peer, stop, ready, controls, recovery, factory != nil)
+	videoModes := receiverVideoModes(offerSDP)
+	bindSessionChannels(peer, stop, ready, controls, recovery, factory != nil, videoModes&videoEmbeddedCursor != 0)
 	var firstVideo sync.Once
 	writeVideo := func(sample media.Sample) (uint32, error) {
 		stamp, err := track.write(sample)
@@ -132,7 +133,6 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 			defer startTrafficReport(peer, recovery)()
 		}
 		video := sources.video
-		videoModes := receiverVideoModes(offerSDP)
 		status := func(message string) bool {
 			return session.ReadyState() == webrtc.DataChannelStateOpen && session.BufferedAmount() < 1024 &&
 				session.SendText(message) == nil
@@ -241,7 +241,7 @@ func reportVideoError(ctx context.Context, err error, report hostEvents) {
 }
 
 func bindSessionChannels(peer *webrtc.PeerConnection, stop context.CancelFunc,
-	ready chan<- *webrtc.DataChannel, controls chan<- *webrtc.DataChannel, recovery *sessionRecovery, canControl bool) {
+	ready chan<- *webrtc.DataChannel, controls chan<- *webrtc.DataChannel, recovery *sessionRecovery, canControl, embeddedCursor bool) {
 	var hasSession, hasHealth, hasInput, hasMotion, hasClipboard, hasFiles, hasCursor atomic.Bool
 	peer.OnDataChannel(func(channel *webrtc.DataChannel) {
 		reliable := channel.Ordered() && channel.MaxRetransmits() == nil && channel.MaxPacketLifeTime() == nil
@@ -284,7 +284,7 @@ func bindSessionChannels(peer *webrtc.PeerConnection, stop context.CancelFunc,
 				return
 			}
 		case cursorShapeChannel:
-			if recovery.display != nil && reliable && recovery.cursorShape.CompareAndSwap(nil, channel) {
+			if !embeddedCursor && recovery.display != nil && reliable && recovery.cursorShape.CompareAndSwap(nil, channel) {
 				return
 			}
 		case fileChannel:

@@ -2,8 +2,38 @@ package main
 
 import (
 	"bytes"
+	"runtime"
 	"testing"
+	"unsafe"
 )
+
+func TestPhysicalCursorUsesMonitorPixels(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	previous, _, _ := threadDPI.Call(^uintptr(3))
+	if previous == 0 {
+		t.Skip("per-monitor DPI context unavailable")
+	}
+	defer threadDPI.Call(previous)
+	var point struct{ x, y int32 }
+	if ok, _, _ := getPhysicalCursor.Call(uintptr(unsafe.Pointer(&point))); ok == 0 {
+		t.Skip("interactive pointer unavailable")
+	}
+	threadDPI.Call(^uintptr(0)) // DPI_AWARENESS_CONTEXT_UNAWARE, like a host worker.
+	x, y, _, visible := physicalCursor()
+	if !visible {
+		t.Skip("a visible desktop pointer is required")
+	}
+	threadDPI.Call(^uintptr(3))
+	var after struct{ x, y int32 }
+	getPhysicalCursor.Call(uintptr(unsafe.Pointer(&after)))
+	if point != after {
+		t.Skip("local pointer moved during sampling")
+	}
+	if x != point.x || y != point.y {
+		t.Fatalf("cursor returned (%d,%d), monitor pixels are (%d,%d)", x, y, point.x, point.y)
+	}
+}
 
 func TestWindowsCursorShapeUsesNativeIconAndHotspot(t *testing.T) {
 	if !defaultInputDesktop() {

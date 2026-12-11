@@ -343,7 +343,8 @@ struct DesktopFrame {
 };
 
 bool copyDesktopFrame(IDXGIOutputDuplication* duplication, ID3D11DeviceContext* context,
-                      ID3D11Texture2D* destination, FrameSize size, UINT timeoutMs) {
+                      ID3D11Texture2D* destination, FrameSize size, UINT timeoutMs,
+                      ID3D11Device* device, DesktopPointer* pointer) {
     DXGI_OUTDUPL_FRAME_INFO info{};
     ComPtr<IDXGIResource> resource;
     const auto status = duplication->AcquireNextFrame(timeoutMs, &info, &resource);
@@ -352,7 +353,8 @@ bool copyDesktopFrame(IDXGIOutputDuplication* duplication, ID3D11DeviceContext* 
     }
     checkCapture(status, "AcquireNextFrame");
     const DesktopFrame frame{duplication};
-    if (info.LastPresentTime.QuadPart == 0) {
+    if (pointer) pointer->update(device, duplication, info);
+    if (info.LastPresentTime.QuadPart == 0 && !pointer) {
         return false;
     }
     ComPtr<ID3D11Texture2D> texture;
@@ -398,9 +400,9 @@ void applyRate(NV_ENC_CONFIG& config, Quality quality) {
 }
 
 Quality streamQuality(unsigned modes, unsigned rate, unsigned fps) {
-    constexpr std::array ultraHDBitrate{4'000'000u, 9'000'000u, 28'000'000u, 0u, 50'000'000u};
-    constexpr std::array quadHDBitrate{3'000'000u, 6'000'000u, 18'000'000u, 0u, 32'000'000u};
-    constexpr std::array fullHDBitrate{1'000'000u, 2'200'000u, 8'000'000u, 26'000'000u, 16'000'000u};
+    constexpr std::array ultraHDBitrate{4'000'000u, 9'000'000u, 36'000'000u, 0u, 50'000'000u};
+    constexpr std::array quadHDBitrate{3'000'000u, 6'000'000u, 22'000'000u, 0u, 32'000'000u};
+    constexpr std::array fullHDBitrate{1'000'000u, 2'200'000u, 11'000'000u, 26'000'000u, 16'000'000u};
     if (modes & ultraHDMode) return {ultraHDBitrate[rate], qualities[fps].fps};
     if (modes & quadHDMode) return {quadHDBitrate[rate], qualities[fps].fps};
     if (modes) return {fullHDBitrate[rate], qualities[fps].fps};
@@ -716,7 +718,9 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
     desc.SampleDesc.Count = 1;
     desc.Usage = D3D11_USAGE_DEFAULT;
     desc.BindFlags = D3D11_BIND_RENDER_TARGET;
-    if (desktop && (rotation || size != desktopSize || resize)) {
+    const bool videoCursor = desktop && streaming && enabled(L"ROMATE_VIDEO_CURSOR");
+    DesktopPointer pointer;
+    if (desktop && (videoCursor || rotation || size != desktopSize || resize)) {
         desc.Width = captureSize.width;
         desc.Height = captureSize.height;
         desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
@@ -738,7 +742,7 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
         desc.BindFlags = D3D11_BIND_RENDER_TARGET;
         checkWin(device->CreateTexture2D(&desc, nullptr, &target.texture), "create encode texture");
         if (desktopCopy) {
-            target.scaler.emplace(device.Get(), desktopCopy.Get(), target.texture.Get(), rotation);
+            target.scaler.emplace(device.Get(), desktopCopy.Get(), target.texture.Get(), rotation, videoCursor);
         } else if (!desktop) {
             checkWin(device->CreateRenderTargetView(target.texture.Get(), nullptr, &target.view), "create pattern target");
         }
@@ -795,9 +799,9 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
         bool updated = true;
         if (desktop) {
             updated = copyDesktopFrame(duplication.Get(), context.Get(), desktopCopy.Get(),
-                                       captureSize, streaming ? 0 : 100);
+                                       captureSize, streaming ? 0 : 100, device.Get(), videoCursor ? &pointer : nullptr);
             if ((updated || (resized && haveDesktop)) && surface.scaler) {
-                surface.scaler->draw(context.Get());
+                surface.scaler->draw(context.Get(), pointer);
             }
             haveDesktop |= updated;
             if (!updated && (!streaming || !haveDesktop)) {

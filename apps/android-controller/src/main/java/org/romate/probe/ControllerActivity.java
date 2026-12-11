@@ -167,7 +167,13 @@ public class ControllerActivity extends Activity {
             getActionBar().hide();
         }
         var appearance = new SessionAppearance(this);
-        var root = new FrameLayout(this);
+        var root = new FrameLayout(this) {
+            @Override
+            public PointerIcon onResolvePointerIcon(MotionEvent event, int pointerIndex) {
+                return desktopShown ? PointerIcon.getSystemIcon(getContext(), PointerIcon.TYPE_NULL)
+                        : super.onResolvePointerIcon(event, pointerIndex);
+            }
+        };
         root.addView(appearance.backdrop(), new FrameLayout.LayoutParams(-1, -1));
         var layout = new LinearLayout(this);
         sessionLayout = layout;
@@ -341,11 +347,45 @@ public class ControllerActivity extends Activity {
         stage.addView(landing, new FrameLayout.LayoutParams(-1, -1));
 
         receiver = new WebView(this) {
-            @Override
-            public PointerIcon onResolvePointerIcon(MotionEvent event, int pointerIndex) {
-                return desktopShown ? PointerIcon.getSystemIcon(getContext(), PointerIcon.TYPE_NULL)
-                        : super.onResolvePointerIcon(event, pointerIndex);
+            private float hoverX, hoverY;
+            private int hoverGeneration;
+            private boolean hoverQueued;
+            private final Runnable sendHover = () -> {
+                hoverQueued = false;
+                if (generation != hoverGeneration || !controlAvailable() || !desktopShown) return;
+                evaluateJavascript("window.receiverMouseHover(" + generation + "," + hoverX + "," + hoverY + ")", null);
+            };
+
+            private void cancelHover() {
+                removeCallbacks(sendHover);
+                hoverQueued = false;
             }
+
+            @Override
+            public boolean onHoverEvent(MotionEvent event) {
+                if (event.getActionMasked() == MotionEvent.ACTION_HOVER_MOVE &&
+                        event.isFromSource(InputDevice.SOURCE_MOUSE) && desktopShown && controlAvailable() &&
+                        getWidth() > 0 && getHeight() > 0) {
+                    detectPhysicalMouse(event);
+                    hoverX = event.getX() / getWidth();
+                    hoverY = event.getY() / getHeight();
+                    hoverGeneration = generation;
+                    if (!hoverQueued) {
+                        hoverQueued = true;
+                        postOnAnimation(sendHover);
+                    }
+                    return true;
+                }
+                cancelHover();
+                return super.onHoverEvent(event);
+            }
+
+            @Override
+            public boolean onTouchEvent(MotionEvent event) {
+                cancelHover();
+                return super.onTouchEvent(event);
+            }
+
         };
         receiver.setHapticFeedbackEnabled(false);
         receiver.setBackgroundColor(0xff171a20);

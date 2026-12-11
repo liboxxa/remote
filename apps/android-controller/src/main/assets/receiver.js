@@ -55,6 +55,10 @@ window.receiverPhysicalMouse = function (id) {
     if (session?.id === id) session.input.physicalMouse();
 };
 
+window.receiverMouseHover = function (id, x, y) {
+    if (session?.id === id) session.input.mouseHover(x, y);
+};
+
 window.setReceiverLocalControl = function (id, enabled) {
     if (session?.id === id && typeof enabled === 'boolean') session.input.useLocalControl(enabled);
 };
@@ -631,7 +635,7 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
         const offer = await localOffer(peer, iceServers.length ? 15000 : 8000);
         if (session?.id === id) {
             const description = describeReceiver(offer.sdp, receiver)
-                .replace(/^m=/m, 'a=x-romate-audio-control:1\r\na=x-romate-video-settings:1\r\na=x-romate-saved-access:1\r\n' +
+                .replace(/^m=/m, 'a=x-romate-video-cursor:1\r\na=x-romate-audio-control:1\r\na=x-romate-video-settings:1\r\na=x-romate-saved-access:1\r\n' +
                     (typeof screenVideo.requestVideoFrameCallback === 'function' ? 'a=x-romate-resolution:1\r\n' : '') +
                     (ultraHD ? 'a=x-romate-uhd:1\r\n' : '') +
                     (ultraHD60 ? 'a=x-romate-uhd60:1\r\n' : '') +

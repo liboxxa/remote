@@ -32,6 +32,7 @@ func receiverVideoModes(offer string) videoModes {
 	quadHD, _ := description.Attribute("x-romate-qhd")
 	fastDisplay, _ := description.Attribute("x-romate-high-refresh")
 	resolution, _ := description.Attribute("x-romate-resolution")
+	embeddedCursor, _ := description.Attribute("x-romate-video-cursor")
 	var modes videoModes
 	for _, track := range description.MediaDescriptions {
 		if track.MediaName.Media != "video" || track.MediaName.Port.Value == 0 {
@@ -55,6 +56,9 @@ func receiverVideoModes(offer string) videoModes {
 				slices.Contains(parameters, "packetization-mode=1") &&
 				slices.Contains(parameters, "level-asymmetry-allowed=1") &&
 				slices.Contains(parameters, "profile-level-id=42e01f") {
+				if embeddedCursor == "1" {
+					modes |= videoEmbeddedCursor
+				}
 				level52 := slices.Contains(parameters, "max-recv-level=e034")
 				level51 := level52 || slices.Contains(parameters, "max-recv-level=e033")
 				legacyHighRefresh := ultraHD == "" && quadHD == "" && ultraHD60 == ""

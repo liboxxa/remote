@@ -732,6 +732,18 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
             return false;
         },
         physicalMouse: () => setPhysicalMouse(true),
+        mouseHover(x, y) {
+            if (!active || !Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x > 1 || y > 1) return;
+            const point = { clientX: x * window.innerWidth, clientY: y * window.innerHeight };
+            if (document.elementFromPoint(point.clientX, point.clientY) !== desktop) return;
+            setPhysicalMouse(true);
+            if (drag) return;
+            const position = coordinates(point, false);
+            if (position) {
+                moveCursor(position);
+                sendMotion(position);
+            }
+        },
         useLocalControl(enabled) {
             if (localEnabled === enabled) return;
             localEnabled = enabled;

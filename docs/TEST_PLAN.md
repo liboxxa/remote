@@ -205,6 +205,8 @@ python scripts/Test-LanEmulator.py --listen 192.168.1.30:8443 --desktop --deskto
 
 ## 外接鼠标与远端光标
 
+0.1.36 在主显示器上运行 `Test-EncodedCursor.py --encoder <编码器> --ffmpeg <FFmpeg>`。该用例移动真实 Windows 系统箭头，检查静止测试窗口的 H.264 解码像素，两次采样应分别仅在当前位置出现光标。附加 `--software` 可验证 Media Foundation 路径，`--text-cursor` 可检查浅色背景上的文本指针。Windows 在 150% 缩放的桌面执行 `go test ./apps/windows-host/lan -run TestPhysicalCursorUsesMonitorPixels -count=1 -v`，应读到物理像素坐标。API 35 隔离模拟器的 `Test-LanEmulator.py --desktop --mouse-hover` 用蓝牙总线虚拟鼠标的相对移动报告验证仅观看，追加 `--control` 验证无按键悬停控制及原有输入释放流程。
+
 `go test ./apps/windows-host/lan -run TestWindowsCursorShape` 检查 Windows 系统箭头和文本指针的不同位图及热点。Node 用例检查实际形状数据、反色掩码、畸形数据边界、实体鼠标下的远端位置与 Windows 隐藏光标。模拟器用蓝牙总线输入设备和临时配对式弹窗覆盖打开的桌面，回到应用后确认原会话继续解码且键鼠可用。真机验收需覆盖实际蓝牙配对界面和各厂商指针渲染。
 
 用 `node scripts/Test-DesktopInput.js` 在活动手势和抬手后发送最新的 Windows 位置，核对位置立即可见、乱序帧不替换较新位置、缺少原生位图时没有光标。新版帧在相邻轮次重复旧位置时不能确认输入起点，当前轮次回传的实际落点用于下一次相对触控。外接鼠标点击后切换触屏的用例核对早前采样不会覆盖新起点。手势用例核对适应窗口和已放大画面的双指水平平移、返回和仅观看限制。

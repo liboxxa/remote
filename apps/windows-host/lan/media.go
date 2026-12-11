@@ -144,6 +144,11 @@ func processMedia(executable string, diagnostics io.Writer, commands bool, modes
 				fullHD = "1"
 			}
 			process.Env = append(process.Environ(), "ROMATE_VIDEO_HFR="+highRefresh, "ROMATE_VIDEO_FHD="+fullHD, "ROMATE_VIDEO_IDLE=1")
+			if modes&videoEmbeddedCursor != 0 {
+				process.Env = append(process.Env, "ROMATE_VIDEO_CURSOR=1")
+			} else {
+				process.Env = append(process.Env, "ROMATE_VIDEO_CURSOR=0")
+			}
 			if modes&videoIndependent != 0 {
 				process.Env = append(process.Env, "ROMATE_VIDEO_SETTINGS=1")
 			} else {

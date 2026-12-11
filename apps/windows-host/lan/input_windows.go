@@ -153,8 +153,7 @@ func defaultInputDesktop() bool {
 }
 
 func physicalCursor() (int32, int32, uintptr, bool) {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
+	defer enterMonitorPixelContext()()
 	if !defaultInputDesktop() {
 		return 0, 0, 0, false
 	}
@@ -262,15 +261,23 @@ func (w *windowsInput) moveOnDisplay(x, y uint16) error {
 	return err
 }
 
-func displayPoint(display captureDisplay, x, y uint16) (nativeMouse, error) {
+// Both input targets and cursor feedback use the captured display's physical pixels.
+func enterMonitorPixelContext() func() {
 	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
 	// DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 is the signed pseudo-handle -4.
 	if threadDPI.Find() == nil {
 		if previous, _, _ := threadDPI.Call(^uintptr(3)); previous != 0 {
-			defer threadDPI.Call(previous)
+			return func() {
+				threadDPI.Call(previous)
+				runtime.UnlockOSThread()
+			}
 		}
 	}
+	return runtime.UnlockOSThread
+}
+
+func displayPoint(display captureDisplay, x, y uint16) (nativeMouse, error) {
+	defer enterMonitorPixelContext()()
 	bounds := display.bounds
 	target := winRect{bounds.left, bounds.top, bounds.left + bounds.width, bounds.top + bounds.height}
 	monitor, _, _ := monitorAt.Call(uintptr(unsafe.Pointer(&target)), 0)

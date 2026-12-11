@@ -263,6 +263,48 @@ def verify_audio(adb, find_node, tap, host, executable, resumed=False, legacy=Fa
                     player.terminate()
 
 
+def verify_mouse_hover(adb_command, allow_control):
+    from ctypes import byref, windll, wintypes
+    win = windll.user32
+
+    def position():
+        point = wintypes.POINT()
+        if not win.GetPhysicalCursorPos(byref(point)):
+            raise RuntimeError("the Windows cursor is unavailable")
+        return point.x, point.y
+
+    original = position()
+    device = {"command": "register", "id": 1, "name": "Romate hover test mouse", "vid": 6353, "pid": 514,
+              "bus": "bluetooth", "configuration": [{"type": 100, "data": [1, 2]},
+              {"type": 101, "data": [272, 273]}, {"type": 102, "data": [0, 1]}]}
+    with subprocess.Popen([*adb_command, "shell", "su", "0", "uinput", "-"], stdin=subprocess.PIPE, text=True) as mouse:
+        def send(event):
+            mouse.stdin.write(json.dumps(event) + "\n")
+            mouse.stdin.flush()
+
+        try:
+            send(device)
+            time.sleep(1.5)
+            def move(dx):
+                send({"id": 1, "command": "inject", "events": [2, 0, dx, 0, 0, 0]})
+                time.sleep(.5)
+                return position()
+
+            move(2)  # Wake the new Android pointer device before measuring.
+            left = move(-5)
+            right = move(10)
+            returned = move(-10)
+            if allow_control:
+                if not (left[0] < right[0] and returned[0] < right[0] and left[1] == right[1] == returned[1]):
+                    raise RuntimeError(f"button-free mouse hover did not move the Windows cursor: {left}, {right}, {returned}")
+            elif any(point != original for point in (left, right, returned)):
+                raise RuntimeError("mouse hover moved the Windows cursor during view-only approval")
+            print(f"Bluetooth mouse hover, control={allow_control}: {left}, {right}, {returned}", flush=True)
+        finally:
+            mouse.stdin.close()
+            win.SetPhysicalCursorPos(*original)
+
+
 def verify_control(adb, find_node, tap, host, dimensions, virtual_input=False):
     # 只把可复验的测试文字和鼠标动作发送到受控的本地测试窗口。
     from ctypes import Structure, byref, c_long, c_void_p, windll
@@ -813,6 +855,7 @@ def main():
     parser.add_argument("--deny-session", action="store_true", help="verify the local window's refusal path")
     parser.add_argument("--stop-on-host", action="store_true", help="verify the local window's stop action")
     parser.add_argument("--control", action="store_true", help="test control with a dedicated Windows window")
+    parser.add_argument("--mouse-hover", action="store_true", help="check button-free Bluetooth mouse movement on the isolated emulator")
     parser.add_argument("--virtual-input", action="store_true", help="test keyboard on double-tap and mapped virtual mouse")
     parser.add_argument("--expect-path", choices=("direct", "relay"))
     parser.add_argument("--quality", action="store_true", help="verify live NVENC quality changes and Android decode pacing")
@@ -839,6 +882,8 @@ def main():
         parser.error("--control requires --desktop")
     if args.diagnostics and (args.control or args.deny_session or args.expect_revoked or (args.loss_seconds or 0) >= 25):
         parser.error("--diagnostics requires a regular connected session and clean disconnect")
+    if args.mouse_hover and not args.desktop:
+        parser.error("--mouse-hover requires --desktop")
     if args.virtual_input and not args.control:
         parser.error("--virtual-input requires --control")
     if args.clipboard_sync and not args.clipboard:
@@ -1101,6 +1146,8 @@ def main():
                 raise RuntimeError("Android did not negotiate a 4K decode path")
             if args.expect_path:
                 print(f"Android confirmed the {args.expect_path} WebRTC path.", flush=True)
+            if args.mouse_hover:
+                verify_mouse_hover([args.adb, "-s", args.serial], allow_control)
             drawer_required = (args.resolution or args.quality or args.full_hd60 or args.qhd60 or args.uhd60
                                or args.displays or args.clipboard
                                or args.files or args.audio_capture)

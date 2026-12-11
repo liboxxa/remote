@@ -1,4 +1,5 @@
 #pragma once
+#include "desktop_pointer.h"
 
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -11,9 +12,16 @@
 // 双线性采样发生在同一 D3D11 设备，供无 CPU 回读的 720p 编码路径复用。
 class DesktopScaler {
 public:
-    DesktopScaler(ID3D11Device* device, ID3D11Texture2D* source, ID3D11Texture2D* target, unsigned rotation) {
+    DesktopScaler(ID3D11Device* device, ID3D11Texture2D* source, ID3D11Texture2D* target, unsigned rotation,
+                  bool compositePointer) {
         auto vertexCode = compile("vertexMain", "vs_4_0", rotation);
-        auto pixelCode = compile("pixelMain", "ps_4_0", rotation);
+        auto pixelCode = compile("pixelMain", "ps_4_0", rotation, compositePointer);
+        if (compositePointer) {
+            D3D11_BUFFER_DESC desc{};
+            desc.ByteWidth = 16;
+            desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+            require(device->CreateBuffer(&desc, nullptr, &pointerConstants_), "create pointer constants");
+        }
         require(device->CreateVertexShader(vertexCode->GetBufferPointer(), vertexCode->GetBufferSize(),
                                            nullptr, &vertex_), "create vertex shader");
         require(device->CreatePixelShader(pixelCode->GetBufferPointer(), pixelCode->GetBufferSize(),
@@ -33,7 +41,7 @@ public:
         viewport_ = {0, 0, static_cast<float>(desc.Width), static_cast<float>(desc.Height), 0, 1};
     }
 
-    void draw(ID3D11DeviceContext* context) const {
+    void draw(ID3D11DeviceContext* context, const DesktopPointer& pointer) const {
         auto* target = target_.Get();
         auto* source = source_.Get();
         auto* sampler = sampler_.Get();
@@ -44,8 +52,16 @@ public:
         context->PSSetShader(pixel_.Get(), nullptr, 0);
         context->PSSetShaderResources(0, 1, &source);
         context->PSSetSamplers(0, 1, &sampler);
+        if (pointerConstants_) {
+            const int coordinates[4]{pointer.position.Position.x, pointer.position.Position.y,
+                pointer.position.Visible && pointer.shape ? (pointer.masked ? 2 : 1) : 0, 0};
+            context->UpdateSubresource(pointerConstants_.Get(), 0, nullptr, coordinates, 0, 0);
+            context->PSSetConstantBuffers(0, 1, pointerConstants_.GetAddressOf());
+            context->PSSetShaderResources(1, 1, pointer.shape.GetAddressOf());
+        }
         context->Draw(3, 0);
         source = nullptr;
+        if (pointerConstants_) context->PSSetShaderResources(1, 1, &source);
         context->PSSetShaderResources(0, 1, &source);
         context->OMSetRenderTargets(0, nullptr, nullptr);
     }
@@ -60,9 +76,11 @@ private:
         }
     }
 
-    static Blob compile(const char* entry, const char* profile, unsigned rotation) {
+    static Blob compile(const char* entry, const char* profile, unsigned rotation, bool compositePointer = false) {
         constexpr std::string_view shader = R"(
 Texture2D inputTexture : register(t0);
+Texture2D pointerTexture : register(t1);
+cbuffer Pointer : register(b0) { int2 pointerOrigin; int pointerMode; int unused; };
 SamplerState filterSampler : register(s0);
 struct Vertex {
     float4 position : SV_Position;
@@ -83,13 +101,34 @@ float4 pixelMain(Vertex vertex) : SV_Target {
 #elif ROTATION == 3
     uv = float2(1 - uv.y, uv.x);
 #endif
-    return inputTexture.Sample(filterSampler, uv);
+    float4 desktop = inputTexture.Sample(filterSampler, uv);
+#if COMPOSITE_POINTER
+    if (pointerMode != 0) {
+        uint w, h, pw, ph;
+        inputTexture.GetDimensions(w, h);
+        pointerTexture.GetDimensions(pw, ph);
+#if ROTATION == 1 || ROTATION == 3
+        int2 displaySize = int2(h, w);
+#else
+        int2 displaySize = int2(w, h);
+#endif
+        int2 p = int2(vertex.uv * displaySize) - pointerOrigin;
+        if (all(p >= 0) && all(p < int2(pw, ph))) {
+            float4 pointer = pointerTexture.Load(int3(p, 0));
+            if (pointerMode == 1) desktop.rgb = lerp(desktop.rgb, pointer.rgb, pointer.a);
+            else if (pointer.a == 0) desktop.rgb = pointer.rgb;
+            else desktop.rgb = (uint3(round(desktop.rgb * 255)) ^ uint3(round(pointer.rgb * 255))) / 255.0;
+        }
+    }
+#endif
+    return desktop;
 }
 )";
         Blob code;
         Blob errors;
         const auto rotationText = std::to_string(rotation);
-        const D3D_SHADER_MACRO defines[]{{"ROTATION", rotationText.c_str()}, {nullptr, nullptr}};
+        const D3D_SHADER_MACRO defines[]{{"ROTATION", rotationText.c_str()},
+            {"COMPOSITE_POINTER", compositePointer ? "1" : "0"}, {nullptr, nullptr}};
         const auto result = D3DCompile(shader.data(), shader.size(), nullptr, defines, nullptr,
                                        entry, profile, D3DCOMPILE_ENABLE_STRICTNESS, 0,
                                        &code, &errors);
@@ -106,4 +145,5 @@ float4 pixelMain(Vertex vertex) : SV_Target {
     Microsoft::WRL::ComPtr<ID3D11RenderTargetView> target_;
     Microsoft::WRL::ComPtr<ID3D11SamplerState> sampler_;
     D3D11_VIEWPORT viewport_{};
+    Microsoft::WRL::ComPtr<ID3D11Buffer> pointerConstants_;
 };
