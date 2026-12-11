@@ -226,7 +226,7 @@ namespace Romate.Desktop
             var release = updater.Check();
             if (release.Version <= updater.InstalledVersion ||
                 (expectedVersion != "reject-package" && release.Version.ToString(3) != expectedVersion) ||
-                !release.Notes.Contains("Romate"))
+                string.IsNullOrWhiteSpace(release.Notes))
                 throw new InvalidOperationException("Windows did not obtain the expected newer release.");
             if (expectedVersion == "reject-package")
             {
@@ -242,10 +242,10 @@ namespace Romate.Desktop
             if (!File.Exists(path)) throw new InvalidOperationException("The verified MSI was not staged.");
             File.Delete(path);
             Console.WriteLine("Windows validated the manifest, MSI digest, product family and version.");
-            TestReleaseDialog(updater.InstalledVersion.ToString(3), expectedVersion);
+            TestReleaseDialog(updater.InstalledVersion.ToString(3), expectedVersion, release.Notes);
         }
 
-        private static void TestReleaseDialog(string current, string latest)
+        private static void TestReleaseDialog(string current, string latest, string signedNotes)
         {
             var application = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             var window = DesktopHost.LoadWindow();
@@ -266,6 +266,7 @@ namespace Romate.Desktop
                         ((Button)actions.Children[0]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     }
                     verified = versions.Text.Contains("当前版本  " + current) && versions.Text.Contains("最新版本  " + latest) &&
+                        ((TextBlock)((ScrollViewer)panel.Children[2]).Content).Text == signedNotes &&
                         ((Button)actions.Children[1]).Visibility == Visibility.Visible;
                     if (verified || DateTime.UtcNow >= deadline) candidate.Close();
                     break;
