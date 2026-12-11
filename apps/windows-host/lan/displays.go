@@ -68,17 +68,25 @@ func readDisplays(output string) []captureDisplay {
 	return displays
 }
 
+type displayChannel interface {
+	ReadyState() webrtc.DataChannelState
+	BufferedAmount() uint64
+	SendText(string) error
+}
+
 // The session lock protects the capture cursor and the rendered-frame acknowledgement.
 type displayState struct {
 	displays    []captureDisplay
 	list        func(context.Context) []captureDisplay
-	client      *webrtc.DataChannel
+	client      displayChannel
+	outbox      []string
 	stopCapture context.CancelFunc
 	active      int
 	pending     int
 	ready       bool
 	started     time.Time
 	marker      string
+	presented   bool
 	reopening   bool
 }
 
@@ -95,8 +103,30 @@ func (d *displayState) catalog() bool {
 }
 
 func (d *displayState) send(message string) bool {
-	return d.client != nil && d.client.ReadyState() == webrtc.DataChannelStateOpen &&
-		d.client.BufferedAmount() < 2048 && d.client.SendText(message) == nil
+	// A new transition supersedes any unsent marker and catalog for the previous picture.
+	if message == "display/wait" || message == "display/resize" {
+		d.outbox = nil
+	}
+	if n := len(d.outbox); n == 0 || d.outbox[n-1] != message {
+		if n >= 4 {
+			return false
+		}
+		d.outbox = append(d.outbox, message)
+	}
+	return d.flush()
+}
+
+func (d *displayState) flush() bool {
+	if d.client == nil || d.client.ReadyState() != webrtc.DataChannelStateOpen {
+		return false
+	}
+	for len(d.outbox) > 0 && d.client.BufferedAmount() < 2048 {
+		if err := d.client.SendText(d.outbox[0]); err != nil {
+			return false
+		}
+		d.outbox = d.outbox[1:]
+	}
+	return true
 }
 
 func (s *sessionRecovery) displayMessage(channel *webrtc.DataChannel, command string, now time.Time) {
@@ -115,15 +145,13 @@ func (s *sessionRecovery) displayMessage(channel *webrtc.DataChannel, command st
 		return
 	}
 	if marker, ok := strings.CutPrefix(command, "seen/"); ok {
-		if d.marker != "" && d.marker == marker {
+		if d.marker != "" && d.marker == marker && !d.presented {
 			if !d.catalog() {
 				s.stop()
 				return
 			}
-			d.marker, d.started, d.reopening = "", time.Time{}, false
-			if s.suspended.IsZero() && s.connected {
-				s.syncInput()
-			}
+			d.presented = true
+			s.finishPresentation()
 		}
 		return
 	}
@@ -240,11 +268,21 @@ func (s *sessionRecovery) pauseDisplay(message string, now time.Time) bool {
 	if s.controls != nil {
 		s.send(s.controls, "paused")
 	}
-	s.pendingSync, d.marker, d.ready = "", "", false
+	s.pendingSync, d.marker, d.ready, d.presented = "", "", false, false
 	if d.started.IsZero() {
 		d.started = now
 	}
 	return true
+}
+
+func (s *sessionRecovery) finishPresentation() {
+	d := s.display
+	if d.presented && len(d.outbox) == 0 {
+		d.marker, d.started, d.reopening, d.presented = "", time.Time{}, false, false
+		if s.suspended.IsZero() && s.connected {
+			s.syncInput()
+		}
+	}
 }
 
 func (s *sessionRecovery) reopenCapture() bool {
@@ -272,7 +310,7 @@ func (s *sessionRecovery) reopenCapture() bool {
 		}
 	}
 	s.pendingSync = ""
-	d.marker, d.ready, d.reopening = "", false, true
+	d.marker, d.ready, d.reopening, d.presented = "", false, true, false
 	return true
 }
 

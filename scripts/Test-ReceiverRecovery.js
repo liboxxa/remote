@@ -26,10 +26,36 @@ session = { id: 7, canRestart: true, metrics: 1, recovering: 0, restartRound: 0,
 window.receiverPathChanged(7);
 assert.deepEqual(reports, [], 'address changes alone must preserve a healthy session');
 
+context.RomateLink.switchingDisplay = () => {};
+context.displaySent = [];
+vm.runInContext(`
+    session.input.display = () => {};
+    session.control = { readyState: 'open', bufferedAmount: 400, send: msg => displaySent.push(msg) };
+    let scheduledFrame;
+    screenVideo.requestVideoFrameCallback = callback => { scheduledFrame = callback; return 1; };
+    screenVideo.cancelVideoFrameCallback = () => {};
+    handleDisplayMessage(session, 'display/resize');
+    handleDisplayMessage(session, 'display/frame/fffffffe');
+    const staleFrame = scheduledFrame;
+    handleDisplayMessage(session, 'display/resize');
+    handleDisplayMessage(session, 'display/frame/ffffffff');
+    staleFrame(0, {rtpTimestamp: 1});
+    scheduledFrame(0, {rtpTimestamp: 0xfffffffe});
+    retryDisplaySeen(session);
+`, context);
+assert.deepEqual(context.displaySent, [], 'superseded and older frames cannot acknowledge a resize');
+vm.runInContext(`
+    scheduledFrame(0, {rtpTimestamp: 1});
+    session.control.bufferedAmount = 0;
+    retryDisplaySeen(session);
+    retryDisplaySeen(session);
+`, context);
+assert.deepEqual(context.displaySent, ['display/seen/ffffffff'], 'retry a rendered boundary once without needing another frame');
+
 const receivers = [{ jitterBufferTarget: null }, { playoutDelayHint: null }, {}];
 context.playoutSession = { peer: { getReceivers: () => receivers }, input: { active: true } };
 vm.runInContext('updatePlayout(playoutSession)', context);
-assert.deepEqual(receivers, [{ jitterBufferTarget: 0 }, { playoutDelayHint: 0 }, {}]);
+assert.deepEqual(receivers, [{ jitterBufferTarget: null }, { playoutDelayHint: null }, {}]);
 context.playoutSession.input.active = false;
 vm.runInContext('updatePlayout(playoutSession)', context);
 assert.deepEqual(receivers, [{ jitterBufferTarget: null }, { playoutDelayHint: null }, {}]);
@@ -38,12 +64,13 @@ const delaySession = context.playoutSession;
 const delayMessages = [];
 delaySession.control = { readyState: 'open', bufferedAmount: 0, send: value => delayMessages.push(value) };
 delaySession.playoutSample = { path: 'direct', protocol: 'udp', rttMs: 8, jitterMs: 3, lossPercent: 0 };
-function updateDelay() { vm.runInContext('updateVideoDelay(playoutSession)', context); }
+function updateDelay() { vm.runInContext('updatePlayout(playoutSession)', context); }
 updateDelay();
 assert.deepEqual(delayMessages, [], 'viewers retain adaptive playout');
 delaySession.input.active = true;
 delaySession.control.bufferedAmount = 512;
 updateDelay();
+assert.deepEqual(receivers, [{ jitterBufferTarget: 0 }, { playoutDelayHint: 0 }, {}]);
 assert.deepEqual(delayMessages, [], 'retry after the reliable channel drains');
 delaySession.control.bufferedAmount = 0;
 updateDelay();
@@ -52,8 +79,10 @@ delaySession.playAudio = true;
 updateDelay();
 delaySession.playoutSample.lossPercent = 2;
 updateDelay();
+assert.deepEqual(receivers, [{ jitterBufferTarget: null }, { playoutDelayHint: null }, {}]);
 assert.deepEqual(delayMessages, ['playout/fast', 'playout/av', 'playout/auto']);
-for (const patch of [{ path: 'relay' }, { protocol: 'tcp' }, { rttMs: null }, { jitterMs: 30 }]) {
+for (const patch of [{ path: 'relay' }, { protocol: 'tcp' }, { rttMs: null }, { jitterMs: 30 },
+    { nacksPerSecond: 32, bufferMs: 60 }]) {
     const good = { path: 'direct', protocol: 'udp', rttMs: 8, jitterMs: 3, lossPercent: 0 };
     delaySession.playoutSample = { ...good, ...patch };
     updateDelay();
@@ -64,7 +93,7 @@ vm.runInContext(`(() => {
     const previous = session;
     try {
         session = { id: 11, audioReady: true, audioOnDemand: true, autoRouteAudio: true, playAudio: true,
-            audioSequence: 0, control: { readyState: 'open', bufferedAmount: 0, send() {} } };
+            audioSequence: 0, peer: { getReceivers: () => [] }, control: { readyState: 'open', bufferedAmount: 0, send() {} } };
         window.setReceiverAudio(11, false);
         handleAudioMessage(session, 'audio/route/1');
         if (!screenVideo.muted || session.playAudio || session.audioSequence !== 1) {

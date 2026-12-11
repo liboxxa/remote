@@ -214,7 +214,9 @@ func (q *videoQuality) command(command string, now time.Time) {
 }
 
 func (q *videoQuality) adjustIndependent(loss, rtt, buffer, nacks, dropped int, automaticResolution bool) {
-	network := loss >= 35 || (nacks >= 6 && loss >= 12) || buffer >= 180 || (rtt >= 350 && buffer >= 75)
+	// Timely retransmissions can hide nearly all packet loss in the receiver's cumulative counter.
+	repairPressure := nacks >= 20 && buffer >= 30
+	network := repairPressure || loss >= 35 || (nacks >= 6 && loss >= 12) || buffer >= 180 || (rtt >= 350 && buffer >= 75)
 	healthy := loss <= 8 && nacks <= 1 && rtt >= 0 && rtt < 200 && buffer >= 0 && buffer <= 100
 	high := qualityHigh
 	if q.modes.supports(quality60) {
@@ -225,9 +227,9 @@ func (q *videoQuality) adjustIndependent(loss, rtt, buffer, nacks, dropped int, 
 	q.target, q.poor, q.good = rate.tier, rate.poor, rate.good
 	q.fpsTarget.observe(network || dropped >= 40, healthy && dropped <= 10, 2, 8, high)
 	if automaticResolution {
-		severe := loss >= 55 || buffer >= 220 || (loss >= 25 && nacks >= 12)
+		severe := repairPressure || loss >= 55 || buffer >= 220 || (loss >= 25 && nacks >= 12)
 		decoderLimited := dropped >= 65 && (q.fpsChoice != 'a' || q.fpsTarget.tier == qualityLow)
-		recovered := loss <= 8 && rtt >= 0 && rtt < 250 && buffer >= 0 && buffer < 190 && dropped < 40
+		recovered := loss <= 8 && nacks < 12 && rtt >= 0 && rtt < 250 && buffer >= 0 && buffer < 190 && dropped < 40
 		q.adjustResolution(severe || decoderLimited, recovered)
 	}
 }

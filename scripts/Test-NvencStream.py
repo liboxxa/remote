@@ -51,9 +51,38 @@ def verify(encoder):
             child.terminate()
 
 
+def verify_rate_change(encoder):
+    env = {**os.environ, "ROMATE_VIDEO_FHD": "1", "ROMATE_VIDEO_HFR": "0", "ROMATE_VIDEO_SETTINGS": "1",
+           "ROMATE_VIDEO_RESOLUTION": "0", "ROMATE_VIDEO_UHD": "0", "ROMATE_VIDEO_QHD": "0"}
+    with subprocess.Popen([str(encoder), "--stream-test-text"], env=env,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+        watchdog = threading.Timer(12, child.terminate)
+        watchdog.start()
+        try:
+            if child.stdout.read(16) != struct.pack("<4sIII", b"RMA6", 1920, 1080, 1):
+                raise RuntimeError("Expected the independent 1080p stream")
+            observed = {}
+            for i in range(22):
+                if i in (8, 15):
+                    child.stdin.write(b"B" if i == 8 else b"G")
+                    child.stdin.flush()
+                length, fps, _, rate = struct.unpack("<4I", child.stdout.read(16))
+                frame = child.stdout.read(length)
+                if (rate, fps) in ((1, 2), (1, 1)) and (rate, fps) not in observed:
+                    observed[rate, fps] = length
+                    if any(nal[0] & 31 == 5 for nal in re.split(rb"\x00\x00(?:\x00)?\x01", frame) if nal):
+                        raise RuntimeError(f"Rate-only or FPS-only change forced a {length}-byte IDR")
+            if len(observed) != 2:
+                raise RuntimeError("Both rate and FPS changes must take effect")
+            print(f"First frames after bitrate and FPS changes: {list(observed.values())} bytes, both inter-coded.")
+        finally:
+            watchdog.cancel()
+            child.terminate()
+
+
 def verify_software(encoder):
     environment = {**os.environ, "ROMATE_VIDEO_SOFTWARE": "1", "ROMATE_VIDEO_FHD": "1",
-                   "ROMATE_VIDEO_SETTINGS": "1", "ROMATE_VIDEO_RESOLUTION": "1"}
+                   "ROMATE_VIDEO_SETTINGS": "1", "ROMATE_VIDEO_RESOLUTION": "0"}
     with subprocess.Popen([str(encoder), "--stream-test-pattern"], env=environment,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         watchdog = threading.Timer(15, child.terminate)
@@ -310,17 +339,17 @@ def verify_uhd(encoder):
             child.terminate()
 
 
-def verify_resolution_switch(encoder):
+def verify_resolution_switch(encoder, software=False):
     environment = {**os.environ, "ROMATE_VIDEO_SETTINGS": "1", "ROMATE_VIDEO_RESOLUTION": "1",
-                   "ROMATE_VIDEO_UHD": "1"}
+                   "ROMATE_VIDEO_UHD": "1", "ROMATE_VIDEO_SOFTWARE": str(int(software))}
     with subprocess.Popen([str(encoder), "--stream-test-pattern"], env=environment,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         watchdog = threading.Timer(15, child.terminate)
         watchdog.start()
         try:
-            sizes = [(1920, 1080), (2560, 1440), (3840, 2160)]
-            if child.stdout.read(16) != struct.pack("<4sIII", b"RMA7", *sizes[2], 8):
-                raise RuntimeError("The encoder did not advertise live 4K resolution switching")
+            sizes = [(640, 360), (852, 480), (1280, 720)] if software else [(1920, 1080), (2560, 1440), (3840, 2160)]
+            if child.stdout.read(16) != struct.pack("<4sIII", b"RMA7", *sizes[2], 0 if software else 8):
+                raise RuntimeError("The encoder did not advertise the expected live resolution tiers")
 
             def await_tier(wanted, expected_rate):
                 for _ in range(15):
@@ -330,7 +359,7 @@ def verify_resolution_switch(encoder):
                     frame = child.stdout.read(length)
                     if (tier, rate) != (wanted, expected_rate):
                         continue
-                    if (width, height) != sizes[tier] or baseline_h264_size(frame) != sizes[tier]:
+                    if (width, height) != sizes[tier] or baseline_h264_size(frame, 31 if software else 51) != sizes[tier]:
                         raise RuntimeError("The first frame at the selected resolution has incorrect dimensions")
                     nals = {nal[0] & 31 for nal in re.split(rb"\x00\x00(?:\x00)?\x01", frame) if nal}
                     if not {5, 7, 8} <= nals:
@@ -346,7 +375,7 @@ def verify_resolution_switch(encoder):
                 child.stdin.flush()
                 await_tier(tier, 0)
                 longest = max(longest, time.monotonic() - started)
-            print(f"NVENC switched through 1920x1080, 2560x1440 and 3840x2160 at 30 FPS, "
+            print(f"{'Software H.264' if software else 'NVENC'} switched through {sizes} at 30 FPS, "
                   f"retaining the selected bitrate tier. Slowest first IDR: {longest * 1000:.1f} ms.")
         finally:
             watchdog.cancel()
@@ -377,13 +406,13 @@ def verify_large_60(encoder, uhd, tall=False):
             initial, data = frame()
             if initial != 2 or baseline_h264_size(data, level) != (width, height):
                 raise RuntimeError("Initial H.264 dimensions or level did not match the negotiated profile")
-            child.stdin.write(b"JI")  # Request 60 FPS, then attempt an unsupported 120 FPS in the same profile.
+            child.stdin.write(b"JIi")  # Request 60 FPS, attempt unsupported 120 FPS, then request an IDR.
             child.stdin.flush()
             for _ in range(12):
                 applied, data = frame()
                 if applied == 4:
                     if baseline_h264_size(data, level) != (width, height):
-                        raise RuntimeError("The 60 FPS keyframe changed dimensions")
+                        raise RuntimeError("The requested 60 FPS keyframe changed dimensions")
                     break
             else:
                 raise RuntimeError("The requested 60 FPS did not take effect")
@@ -416,6 +445,7 @@ if __name__ == "__main__":
     encoder = args.encoder.resolve(strict=True)
     if args.software:
         verify_software(encoder)
+        verify_resolution_switch(encoder, software=True)
     else:
         verify(encoder)
     if args.full_hd60:
@@ -425,6 +455,7 @@ if __name__ == "__main__":
     if args.idle:
         verify_idle(encoder)
     if args.independent:
+        verify_rate_change(encoder)
         verify_full_resolution(encoder, high_refresh=True, independent=True)
     if args.uhd:
         verify_uhd(encoder)

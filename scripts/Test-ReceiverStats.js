@@ -7,7 +7,7 @@ const source = readFileSync(resolve(__dirname, '../apps/android-controller/src/m
 const stats = vm.runInNewContext(source + '\nnew ReceiverStats();');
 const initial = {
     id: 'video', timestamp: 1000, packetsReceived: 2000, packetsLost: -5, bytesReceived: 200_000,
-    framesDecoded: 80, framesRendered: 77, framesDropped: 3, totalDecodeTime: 0.15,
+    framesDecoded: 80, framesRendered: 77, framesDropped: 3, totalDecodeTime: 0.15, nackCount: 10,
     jitterBufferEmittedCount: 80, jitterBufferDelay: 0.3, jitter: 0.007, freezeCount: 1, totalFreezesDuration: 0.3
 };
 const audio = { id: 'audio', timestamp: 1000, bytesReceived: 12_000 };
@@ -18,17 +18,19 @@ const remote = { candidateType: 'host', protocol: 'udp', address: '192.0.2.2' };
 let report = stats.sample(initial, audio, transport, pair, local, remote);
 assert.equal(report.videoKbps, null, 'first sample must not report zero bitrate');
 assert.equal(report.lossPercent, null);
+assert.equal(report.nacksPerSecond, null);
 assert.equal(report.rttMs, 23);
 assert.equal(report.family, 4);
 assert.equal(report.freezeSeconds, 0.3);
 
 const next = {
     ...initial, timestamp: 2000, packetsReceived: 2095, packetsLost: 0, bytesReceived: 325_000,
-    framesDecoded: 110, framesRendered: 105, totalDecodeTime: 0.21,
+    framesDecoded: 110, framesRendered: 105, totalDecodeTime: 0.21, nackCount: 37,
     jitterBufferEmittedCount: 110, jitterBufferDelay: 0.45
 };
 report = stats.sample(next, { ...audio, timestamp: 2000, bytesReceived: 20_000 }, transport, pair, local, remote);
 assert.equal(report.videoKbps, 1000);
+assert.equal(report.nacksPerSecond, 27);
 assert.equal(report.audioKbps, 64);
 assert.equal(report.decodedFps, 30);
 assert.equal(report.renderedFps, 28);

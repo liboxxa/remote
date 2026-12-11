@@ -221,3 +221,20 @@ func TestDecoderPressurePreservesBitrate(t *testing.T) {
 		t.Fatalf("decoder pressure yielded bitrate tier %d and FPS tier %d", rate, fps)
 	}
 }
+
+func TestResolutionWithRecoveredPacketLoss(t *testing.T) {
+	q := newVideoQuality()
+	now := time.Unix(100, 0)
+	q.settingsFrame(2, 2, videoIndependent|videoResize)
+	q.command("settings/2/2", now)
+	for i, sample := range []string{"0/7/65/28", "0/7/63/35", "0/16/61/25", "2/16/64/43", "17/14/61/35"} {
+		q.command("net/"+sample+"/0", now.Add(time.Duration(i)*time.Second))
+	}
+	if _, target := q.resolutionFrame(videoFrameInfo{}); target != 1 {
+		t.Fatal("sustained retransmissions and playout delay did not lower automatic resolution")
+	}
+	_, rate, fps, _, _ := q.settingsFrame(2, 2, videoIndependent|videoResize)
+	if rate != 2 || fps != 2 {
+		t.Fatal("network adaptation overrode manual settings")
+	}
+}

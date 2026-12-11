@@ -419,8 +419,8 @@ bool reconfigure(NvSession& session, Quality quality, FrameSize size) {
     params.reInitEncodeParams.encodeHeight = params.reInitEncodeParams.darHeight = size.height;
     params.reInitEncodeParams.frameRateNum = quality.fps;
     params.reInitEncodeParams.encodeConfig = &config;
-    params.forceIDR = 1;
     params.resetEncoder = session.init.encodeWidth != size.width || session.init.encodeHeight != size.height;
+    params.forceIDR = params.resetEncoder;
     const auto status = session.api.nvEncReconfigureEncoder(session.encoder, &params);
     if (status != NV_ENC_SUCCESS) {
         std::cerr << "NVENC kept previous video quality, NVENCSTATUS=" << status << '\n';
@@ -713,9 +713,10 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
         modes ? fullHDSize : FrameSize{1280, 720};
     const FrameSize size = streaming ? fitStream(desktopSize, limit) : desktopSize;
     const auto smallest = scaledStream(size, 0);
-    const bool resize = !software && resizeRequested && encoderCap(session, NV_ENC_CAPS_SUPPORT_DYN_RES_CHANGE) != 0 &&
+    const bool resize = resizeRequested && (software ? smallest.width >= 64 && smallest.height >= 64 :
+        encoderCap(session, NV_ENC_CAPS_SUPPORT_DYN_RES_CHANGE) != 0 &&
         smallest.width >= static_cast<UINT>(std::max(2, encoderCap(session, NV_ENC_CAPS_WIDTH_MIN))) &&
-        smallest.height >= static_cast<UINT>(std::max(2, encoderCap(session, NV_ENC_CAPS_HEIGHT_MIN)));
+        smallest.height >= static_cast<UINT>(std::max(2, encoderCap(session, NV_ENC_CAPS_HEIGHT_MIN))));
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width = size.width;
     desc.Height = size.height;
@@ -735,10 +736,10 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
         desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         checkWin(device->CreateTexture2D(&desc, nullptr, &desktopCopy), "create full-size GPU texture");
     }
-    std::optional<SoftwareH264> fallback;
+    std::unique_ptr<SoftwareH264> fallback;
     if (software) {
         const auto quality = qualities[defaultQuality];
-        fallback.emplace(device.Get(), size.width, size.height, quality.bitrate, quality.fps);
+        fallback = std::make_unique<SoftwareH264>(device.Get(), size.width, size.height, quality.bitrate, quality.fps);
     } else {
         initializeEncoder(session, size, streaming, modes, resize);
         createBitstream(session);
@@ -792,11 +793,28 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
             if (requested != attempted) {
                 attempted = requested;
                 const Quality quality = streamQuality(modes, requested.rate, requested.fps);
-                if (requested != applied && (software ? fallback->changeRate(quality.bitrate, quality.fps) :
-                    reconfigure(session, quality, surfaces[requested.resolution].size))) {
-                    resized = requested.resolution != applied.resolution;
+                const auto target = surfaces[requested.resolution].size;
+                const bool changeSize = requested.resolution != applied.resolution;
+                bool accepted = false;
+                if (requested != applied) {
+                    if (!software) {
+                        accepted = reconfigure(session, quality, target);
+                    } else if (changeSize) {
+                        try {
+                            fallback = std::make_unique<SoftwareH264>(device.Get(), target.width, target.height,
+                                                                      quality.bitrate, quality.fps);
+                            accepted = true;
+                        } catch (const std::exception& e) {
+                            std::cerr << "Software encoder kept previous resolution: " << e.what() << '\n';
+                        }
+                    } else {
+                        accepted = fallback->changeRate(quality.bitrate, quality.fps);
+                    }
+                }
+                if (accepted) {
+                    resized = changeSize;
                     applied = requested;
-                    forceIdr = true;
+                    forceIdr |= resized;
                 }
             }
         }
@@ -856,7 +874,8 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
         if (software) {
             const auto frame = fallback->encode(context.Get(), surface.texture.Get(), forceIdr);
             const auto length = static_cast<std::uint32_t>(frame.bytes.size());
-            writeAccessUnit(frame.bytes.data(), length, fpsTier, idleGapMicros, rateTier, std::nullopt, surface.size);
+            writeAccessUnit(frame.bytes.data(), length, fpsTier, idleGapMicros, rateTier,
+                            resize ? std::optional{applied.resolution} : std::nullopt, surface.size);
             packet = {length, frame.idr};
         } else {
             context->Flush();

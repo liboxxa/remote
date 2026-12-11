@@ -9,6 +9,7 @@ window.stopReceiver = function () {
     const previous = session;
     session = null;
     if (previous) {
+        clearDisplayBoundary(previous);
         previous.input.close();
         previous.files.close();
         clearInterval(previous.metrics);
@@ -45,7 +46,7 @@ window.setReceiverAudio = function (id, enabled) {
     receiver.autoRouteAudio = false;
     if (receiver.playAudio === enabled) return;
     receiver.playAudio = enabled;
-    updateVideoDelay(receiver);
+    updatePlayout(receiver);
     receiver.audioLogged = false;
     screenVideo.muted = !enabled || Boolean(receiver.recovering);
     if (receiver.audioOnDemand) {
@@ -69,22 +70,19 @@ window.setReceiverLocalControl = function (id, enabled) {
 };
 
 function updatePlayout(receiver) {
-    updateVideoDelay(receiver);
-    const target = receiver.input.active ? 0 : null;
-    for (const track of receiver.peer.getReceivers()) {
-        // Older Chromium versions expose the same preference in seconds. Zero and null work in either unit.
-        const property = 'jitterBufferTarget' in track ? 'jitterBufferTarget' : 'playoutDelayHint';
-        if (property in track && track[property] !== target) track[property] = target;
-    }
-}
-
-function updateVideoDelay(receiver) {
     const sample = receiver.playoutSample;
     const healthy = sample?.path === 'direct' && sample.protocol === 'udp' &&
         sample.rttMs !== null && sample.rttMs <= 80 && sample.jitterMs !== null && sample.jitterMs <= 20 &&
-        sample.lossPercent !== null && sample.lossPercent <= 0.5;
+        sample.lossPercent !== null && sample.lossPercent <= 0.5 &&
+        !(sample.nacksPerSecond >= 20 && sample.bufferMs >= 30);
     let mode = 'auto';
     if (healthy && receiver.input.active && !receiver.recovering) mode = receiver.playAudio ? 'av' : 'fast';
+    const target = mode === 'auto' ? null : 0;
+    for (const track of receiver.peer.getReceivers()) {
+        // Older Chromium versions expose the preference in seconds. Both accept zero and null.
+        const property = 'jitterBufferTarget' in track ? 'jitterBufferTarget' : 'playoutDelayHint';
+        if (property in track && track[property] !== target) track[property] = target;
+    }
     if (mode !== (receiver.playoutMode ?? 'auto') && sendSession(receiver.control, 'playout/' + mode)) {
         receiver.playoutMode = mode;
     }
@@ -133,8 +131,22 @@ window.selectReceiverDisplay = function (id, name) {
     }
 };
 
+function retryDisplaySeen(receiver) {
+    if (receiver.presentedBoundary && sendSession(receiver.control, 'display/seen/' + receiver.presentedBoundary)) {
+        receiver.presentedBoundary = null;
+    }
+}
+
+function clearDisplayBoundary(receiver) {
+    if (receiver.frameCallback != null) screenVideo.cancelVideoFrameCallback(receiver.frameCallback);
+    receiver.frameCallback = null;
+    receiver.displayBoundary = null;
+    receiver.presentedBoundary = null;
+}
+
 function handleDisplayMessage(receiver, data) {
     if (['display/wait', 'display/recover', 'display/resize'].includes(data)) {
+        clearDisplayBoundary(receiver);
         receiver.displayWaiting = true;
         receiver.input.display(false);
         RomateLink.switchingDisplay(receiver.id, data.slice('display/'.length));
@@ -146,6 +158,7 @@ function handleDisplayMessage(receiver, data) {
             rows.some(row => !/^DISPLAY[0-9]{1,4},[0-9]{1,5},[0-9]{1,5},(?:true|false)$/.test(row))) return;
         const devices = rows.map(row => row.split(',')[0]);
         if (!devices.includes(active)) return;
+        clearDisplayBoundary(receiver);
         receiver.displays = devices;
         receiver.displayActive = active;
         receiver.displayWaiting = false;
@@ -155,15 +168,21 @@ function handleDisplayMessage(receiver, data) {
     }
     const frame = /^display\/frame\/([a-f0-9]{8})$/.exec(data);
     if (!frame || !receiver.displayWaiting) return;
+    clearDisplayBoundary(receiver);
+    receiver.displayBoundary = frame[1];
     const boundary = Number.parseInt(frame[1], 16);
     const waitForFrame = (_, metadata) => {
-        if (session !== receiver || !receiver.displayWaiting) return;
+        if (session !== receiver || receiver.displayBoundary !== frame[1]) return;
         const timestamp = metadata.rtpTimestamp;
-        if (Number.isInteger(timestamp) && ((timestamp - boundary) >>> 0) < 0x80000000 &&
-            sendSession(receiver.control, 'display/seen/' + frame[1])) return;
-        screenVideo.requestVideoFrameCallback(waitForFrame);
+        if (Number.isInteger(timestamp) && ((timestamp - boundary) >>> 0) < 0x80000000) {
+            receiver.frameCallback = null;
+            receiver.presentedBoundary = frame[1];
+            retryDisplaySeen(receiver);
+            return;
+        }
+        receiver.frameCallback = screenVideo.requestVideoFrameCallback(waitForFrame);
     };
-    screenVideo.requestVideoFrameCallback(waitForFrame);
+    receiver.frameCallback = screenVideo.requestVideoFrameCallback(waitForFrame);
 }
 
 function sendQualityRequest(receiver) {
@@ -391,7 +410,7 @@ async function reportStats(receiver) {
                 report.totalSamplesReceived > 0);
             const sample = receiver.stats.sample(inbound, audio, transport, pair, local, remote);
             receiver.playoutSample = sample;
-            updateVideoDelay(receiver);
+            updatePlayout(receiver);
             announceClipboardPreference(receiver);
             RomateLink.updateVideo(receiver.id, inbound.framesDecoded,
                 screenVideo.videoWidth, screenVideo.videoHeight, sample.path, sample.protocol,
@@ -626,6 +645,7 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
             if (session !== receiver) return;
             if (receiver.audioOnDemand) sendAudioRequest(receiver);
             announceClipboardPreference(receiver);
+            retryDisplaySeen(receiver);
             sendQualityRequest(receiver);
             if (!receiver.supported) return;
             const now = performance.now();

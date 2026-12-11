@@ -13,7 +13,7 @@ Windows 探针已验证 DXGI 桌面纹理通过 D3D11 GPU 内复制进入 NVENC 
 
 Windows 使用 DXGI 获得选中显示器的纹理。D3D11 在 GPU 上按原始比例缩放。普通会话上限为 1280×720，NVENC 使用 H.264 Constrained Baseline Level 3.1。全高清会话上限为 1920×1080，60 FPS 用 Level 4.2，支持 120 FPS 的会话用 Level 5.1。Windows 的 Pion 进程通过本地管道逐帧读取 Annex B，封装为加密 WebRTC 视频。Android WebView 报告实际尺寸、解码帧数和近一秒的解码帧率。
 
-软件编码仍用 D3D11 缩放，回读缩放后尺寸的纹理并转换为 NV12，再使用 Media Foundation 的同步 H.264 MFT。输出为 Constrained Baseline Level 3.1，最高 1280×720，提供 15、24 和 30 FPS，支持独立码率、按请求生成关键帧和静止降帧。每次启动桌面编码进程时选定编码器，管道写出流头后保持原编码器与协商参数。DXGI 暂时不可用仍按原捕获恢复路径处理。 [Microsoft H.264 编码器文档](https://learn.microsoft.com/en-us/windows/win32/medfound/h-264-video-encoder)
+软件编码仍用 D3D11 缩放，回读缩放后尺寸的纹理并转换为 NV12，再使用 Media Foundation 的同步 H.264 MFT。输出为 Constrained Baseline Level 3.1，最高 1280×720，提供 15、24 和 30 FPS，支持独立码率、按请求生成关键帧和静止降帧。支持 RMA7 的接收端可以在 50%、约 67% 和最高分辨率间切换。软件路径先按新尺寸建立系统编码器，成功后替换原实例，保持同一 WebRTC 视频轨。仅修改码率或帧率时沿用当前编码器。DXGI 暂时不可用仍按原捕获恢复路径处理。 [Microsoft H.264 编码器文档](https://learn.microsoft.com/en-us/windows/win32/medfound/h-264-video-encoder)
 
 Android 的画质菜单提供自动、流畅、均衡和清晰。三个手动档的编码目标分别为 1.0 Mbps / 15 FPS、2.2 Mbps / 24 FPS 和 4.0 Mbps / 30 FPS。切换时 NVENC 在同一编码会话重设目标，并生成 IDR。主机根据实际生效档更新 RTP 时间戳节拍并回报给 Android。 [NVENC 编程指南](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.0/nvenc-video-encoder-api-prog-guide/) · [画质协议](PROTOCOL.md#会话内画质)
 
@@ -23,9 +23,9 @@ Android 的画质菜单提供自动、流畅、均衡和清晰。三个手动档
 
 在具备原生 4K 尺寸的横向 Windows 显示器、GPU 和接收端均支持时，可输出最高 3840×2160、60 FPS，使用 H.264 Level 5.2。60 FPS 资格不足时，已支持 4K 的设备继续使用 4K30。分辨率低于原生 4K 时，具备条件的 1080p120 会话优先保留高刷新模式。Android 首页「连接时优先分辨率（最高 60 FPS）」开启后，下次连接不申请 120 FPS。2K 档按源比例选择能比 1080p 多保留像素的尺寸。通常上限为 2560×1440，0.1.37 双端确认 1600p60 能力后上限为 2560×1600，沿用 Level 5.1 及同档码率。2560×1600 源屏在这两种条件下分别发送 2304×1440 或原生 2560×1600。 [独立设置协议](PROTOCOL.md#会话内画质) · [Android 编解码能力](https://developer.android.com/reference/android/media/MediaCodecInfo.VideoCapabilities)
 
-自动画质在桌面静止时复用最近一次纹理，以约 4 FPS 编码和发送。光标合成进视频时，进入静止档前等待 1 秒，避免移动鼠标时的短暂停顿反复触发降帧。其余路径等待 200 毫秒。采集和读取编码命令仍按当前档位检查，桌面变化、新档位或关键帧请求可以提前触发编码。主机将跳过的时间计入视频 RTP 时钟，避免静止期间与 Opus 时钟的累计偏移。手动档维持选定帧率。 [DXGI 帧信息](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_2/ns-dxgi1_2-dxgi_outdupl_frame_info) · [RTP 时间戳](https://www.rfc-editor.org/rfc/rfc3550.html#section-5.1)
+自动画质在桌面静止时复用最近一次纹理，以约 4 FPS 编码和发送。光标合成进视频时，进入静止档前等待 1 秒，避免移动鼠标时的短暂停顿反复触发降帧。其余路径等待 200 毫秒。采集和读取编码命令仍按当前档位检查，桌面变化、新分辨率或关键帧请求可以提前触发编码。主机将跳过的时间计入视频 RTP 时钟，避免静止期间与 Opus 时钟的累计偏移。手动档维持选定帧率。 [DXGI 帧信息](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_2/ns-dxgi1_2-dxgi_outdupl_frame_info) · [RTP 时间戳](https://www.rfc-editor.org/rfc/rfc3550.html#section-5.1)
 
-Android 和 Windows 控制端在键鼠控制生效时请求 WebRTC 使用最低可用播放缓冲目标，退出控制时恢复默认。实际缓冲和解码耗时由接收设备与网络决定。 [WebRTC 接收端缓冲目标](https://developer.mozilla.org/en-US/docs/Web/API/RTCRtpReceiver/jitterBufferTarget)
+Android 和 Windows 控制端只在链路健康且键鼠控制生效时请求最低播放缓冲。0.1.43 在统计不足、持续重传并积累播放缓冲、链路恢复或退出控制时恢复接收端自适应缓冲。实际缓冲和解码耗时由接收设备与网络决定。 [WebRTC 接收端缓冲目标](https://developer.mozilla.org/en-US/docs/Web/API/RTCRtpReceiver/jitterBufferTarget)
 
 0.1.41 在可用的直连 UDP 控制会话上为视频帧附加播放延迟提示。最近一次采样需要满足 RTT ≤ 80 ms、抖动 ≤ 20 ms、丢包率 ≤ 0.5%。未播放远端声音时请求立即呈现，播放声音时允许接收端在 0–100 ms 内安排视频。仅观看、链路恢复、统计不足或超出上述范围时使用自适应播放。扩展位于 RTP 包头，Windows 原生光标仍由桌面视频承载。 [WebRTC 播放延迟扩展](https://webrtc.googlesource.com/src/+/main/docs/native-code/rtp-hdrext/playout-delay/README.md)
 
@@ -37,7 +37,7 @@ Android 和 Windows 控制端在键鼠控制生效时请求 WebRTC 使用最低�
 
 ## 显示器切换
 
-Windows 列出由 NVIDIA 适配器驱动的活动 DXGI 输出，优先共享可用主屏。Android 在拥有多块可用显示器的会话顶部显示「显示器」。切换时 Windows 回收原编码进程并启动选中显示器的采集，在同一 WebRTC 视频轨发送新 IDR。D3D11 在 GPU 上处理缩放及 DXGI 纹理旋转。Android 确认呈现新画面后才恢复已获准的键鼠控制。Windows 将指针坐标映射至选中显示器在虚拟桌面中的物理区域，包括负坐标。检测到目标显示器的名称或位置变化时停止注入。 [DXGI 纹理旋转](https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/desktop-dup-api) · [切换协议](PROTOCOL.md#会话内显示器切换)
+Windows 列出可用硬件适配器驱动的活动 DXGI 输出，优先共享可用主屏。Android 在拥有多块可用显示器的会话顶部显示「显示器」。切换时 Windows 回收原编码进程并启动选中显示器的采集，在同一 WebRTC 视频轨发送新 IDR。D3D11 在 GPU 上处理缩放及 DXGI 纹理旋转。Android 确认呈现新画面后才恢复已获准的键鼠控制。Windows 将指针坐标映射至选中显示器在虚拟桌面中的物理区域，包括负坐标。检测到目标显示器的名称或位置变化时停止注入。 [DXGI 纹理旋转](https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/desktop-dup-api) · [切换协议](PROTOCOL.md#会话内显示器切换)
 
 ## Windows 系统音频
 

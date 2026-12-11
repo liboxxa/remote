@@ -33,6 +33,7 @@ class ReceiverStats {
             family,
             rttMs: statsNumber(pair?.currentRoundTripTime * 1000),
             jitterMs: statsNumber(video.jitter * 1000),
+            nacksPerSecond: statsNumber(1000 * videoDelta.read('nackCount') / videoDelta.elapsed),
             lossPercent: samePair && received >= 0 && lost >= 0 && received + lost > 0
                 ? statsNumber(100 * lost / (received + lost)) : null,
             decodedFps: statsNumber(1000 * decoded / videoDelta.elapsed),

@@ -727,18 +727,30 @@ def verify_resolution(adb, find_node, tap, base_size, loss_host):
                 "--probability", "0.08", "-m", "comment", "--comment", token, "-j", "DROP")
         adb("shell", "su", "0", "iptables", "-I", *rule)
         try:
-            width, height, frames = wait_size({half, balanced}, 28)
+            frames = previous
+            for label, expected in (("50%（省流）", half), ("最高", base_size)):
+                choose("分辨率", label)
+                width, height, count = wait_size({expected})
+                if count <= frames:
+                    raise RuntimeError("manual resolution change under loss stalled the decoder")
+                frames = count
+                print(f"Manual switch under loss rendered {width}x{height} at decoded frame {count}.", flush=True)
             rules = adb("shell", "su", "0", "iptables", "-L", "INPUT", "-n", "-v", "-x")
             dropped = next(int(line.split()[0]) for line in rules.splitlines() if token in line)
             if dropped <= 0:
                 raise RuntimeError("no UDP packet matched the emulator loss rule")
-            print(f"Automatic resolution dropped to {width}x{height} under configured 8% loss "
-                  f"({dropped} UDP packets dropped).", flush=True)
+            print(f"Emulator dropped {dropped} UDP packets during manual switching.", flush=True)
+            choose("分辨率", "自动")
+            width, height, frames = wait_size({half, balanced}, 40)
+            print(f"Automatic resolution dropped to {width}x{height} under configured 8% loss.", flush=True)
         finally:
             adb("shell", "su", "0", "iptables", "-D", *rule)
-        if wait_size({base_size}, 40)[2] <= frames:
+        # Two upward steps each need ten healthy feedback windows. Measure from rule removal.
+        recovery_started = time.monotonic()
+        if wait_size({base_size}, 65)[2] <= frames:
             raise RuntimeError("recovery did not advance the original video stream")
-        print(f"Automatic resolution recovered to {base_size[0]}x{base_size[1]}.", flush=True)
+        print(f"Automatic resolution recovered to {base_size[0]}x{base_size[1]} "
+              f"after {time.monotonic() - recovery_started:.1f} seconds.", flush=True)
     tap(button("画质"))
     button("当前画质 · 清晰")
     tap(button("关闭"))

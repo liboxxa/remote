@@ -12,6 +12,12 @@
 区分构建、测试输入、播放、真实硬件端到端测试。未执行的项目保留待验收状态。
 
 
+## 公网切档与软件编码
+
+- 在 Windows 交互桌面运行 `Test-NvencStream.py --encoder <编码器> --independent --resolution`。确认相邻码率和帧率切换后首帧仍为预测帧，分辨率切换后首帧包含 IDR、SPS 和 PPS。追加 `--software` 覆盖系统 H.264 三档与旧版固定尺寸协议。
+- `go test ./apps/windows-host/lan` 和 `node scripts/Test-ReceiverRecovery.js` 验证控制通道积压、新标记覆盖旧标记、时间戳回绕及呈现确认重试。
+- 在隔离 API 35 模拟器运行 `Test-LanEmulator.py --listen <局域网地址:端口> --desktop --desktop-events --resolution --resolution-loss --expect-path direct`。设置 `ROMATE_VIDEO_SOFTWARE=1` 可测试软件编码。核对手动切档后解码帧号增长、8% 随机 UDP 丢包时仍能切换，以及撤销丢包后自动回到初始分辨率。
+
 ## Phase 0 复现顺序
 
 1. 在 Windows 运行 Release 构建和 MP4 编解码测试。用正常交互会话运行 DXGI 采集，并记录 GPU、驱动、分辨率和工作负载。

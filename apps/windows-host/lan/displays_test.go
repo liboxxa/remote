@@ -11,6 +11,66 @@ import (
 	"github.com/pion/webrtc/v4/pkg/media"
 )
 
+type bufferedDisplay struct {
+	state  webrtc.DataChannelState
+	buffer uint64
+	sent   []string
+}
+
+func (b *bufferedDisplay) ReadyState() webrtc.DataChannelState { return b.state }
+func (b *bufferedDisplay) BufferedAmount() uint64              { return b.buffer }
+func (b *bufferedDisplay) SendText(message string) error {
+	b.sent = append(b.sent, message)
+	return nil
+}
+
+func TestCongestedPresentation(t *testing.T) {
+	client := &bufferedDisplay{state: webrtc.DataChannelStateOpen, buffer: 4096}
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	d := &displayState{client: client}
+	s := &sessionRecovery{display: d, stop: stop, input: newRemoteInput(ctx)}
+	s.input.start(&testInput{})
+	s.input.enable()
+	start := time.Now()
+	for i, marker := range []string{"00000001", "00000002"} {
+		if !s.pauseDisplay("display/resize", start.Add(time.Duration(i)*time.Millisecond)) || !d.send("display/frame/"+marker) {
+			t.Fatal("temporary congestion aborted a display transition")
+		}
+	}
+	s.tick(start)
+	if ctx.Err() != nil || len(client.sent) > 0 || d.started != start || s.input.enabled {
+		t.Fatal("congested transition closed or resumed early")
+	}
+	client.buffer = 0
+	s.tick(start.Add(time.Second))
+	if !reflect.DeepEqual(client.sent, []string{"display/resize", "display/frame/00000002"}) || d.started.IsZero() {
+		t.Fatalf("did not preserve the latest presentation barrier: %v", client.sent)
+	}
+	client.buffer = 4096
+	d.presented = true
+	d.send("display/list/DISPLAY1/DISPLAY1,1280,720,true")
+	s.finishPresentation()
+	if d.started.IsZero() {
+		t.Fatal("resumed before the catalog was sent")
+	}
+	client.buffer = 0
+	s.tick(start.Add(2 * time.Second))
+	if !d.started.IsZero() || d.presented {
+		t.Fatal("rendered transition did not resume after draining")
+	}
+	client.state = webrtc.DataChannelStateClosed
+	if d.send("display/resize") {
+		t.Fatal("closed display channel accepted a transition")
+	}
+	client.state, client.buffer = webrtc.DataChannelStateOpen, 4096
+	s.pauseDisplay("display/resize", start)
+	s.tick(start.Add(displaySwitchLimit))
+	if ctx.Err() == nil {
+		t.Fatal("an unconfirmed display transition outlived its deadline")
+	}
+}
+
 func TestDisplayCatalog(t *testing.T) {
 	displays := readDisplays("DISPLAY1 0 0 2560 1600 1\r\nDISPLAY8 -1080 -420 1080 1920 0\r\n")
 	if len(displays) != 2 || !displays[0].primary || displays[1].primary ||

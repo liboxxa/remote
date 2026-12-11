@@ -198,6 +198,13 @@ func (s *sessionRecovery) tick(now time.Time) {
 		s.stop()
 		return
 	}
+	if d := s.display; d != nil && len(d.outbox) > 0 {
+		if !d.flush() {
+			s.stop()
+			return
+		}
+		s.finishPresentation()
+	}
 	if !s.supported {
 		return
 	}

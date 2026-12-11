@@ -1,5 +1,9 @@
 # 交接
 
+高码率固定「清晰」时，要分别核对手动切到最高档与自动升档。0.1.43 的 1600p 模拟器弱网回归中手动切档持续解码，撤销人工丢包后仍有频繁重传，自动档未在 65 秒内回到最高档。复测时同时记录 NACK 速率、抖动缓冲和实际解码尺寸。 [实测](PERFORMANCE.md)
+
+0.1.43 的 MSI、APK 和签名清单位于 `out/release/0.1.43`，Android versionCode 为 45。被控 Windows 与控制端均升级后重连。弱网排障时记录路径、RTT、丢包、实际编码尺寸，以及是否仍能收到画面确认。独立码率和帧率切换、软件编码与弱网调档复测见[测试计划](TEST_PLAN.md#公网切档与软件编码)。
+
 0.1.42 的 Windows 首页入口在顶栏「控制另一台 Windows」，复用原有的设备 ID、密码和人工批准流程。Android 的「关闭声音／开启声音」在会话侧栏顶部，Windows 控制窗口在「会话设置」中勾选或取消「播放远端声音」。制品目录为 `out/release/0.1.42`，Android versionCode 为 44。
 
 0.1.41 的 MSI、APK 和签名清单位于 `out/release/0.1.41`，Android versionCode 为 43。双端升级并重连后，控制端按接收统计和声音开关选择视频播放延迟。Windows 在实际协商的 RTP 扩展 ID 上附加提示。复测时分别记录 Windows 光标响应和 Android 读回画面的耗时，保持画质设置相同。 [性能数据](PERFORMANCE.md) · [媒体链路](MEDIA_PIPELINE.md)
