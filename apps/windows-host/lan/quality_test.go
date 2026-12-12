@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -193,7 +194,7 @@ func TestAutoResolutionSurvivesBriefPressure(t *testing.T) {
 	quality.command("settings/2/2", now)
 	check := func(want int) {
 		t.Helper()
-		if _, target := quality.resolutionFrame(videoFrameInfo{}); target != want {
+		if _, target := quality.resolutionFrame(videoFrameInfo{}, frameDuration); target != want {
 			t.Fatalf("resolution tier %d, wanted %d", target, want)
 		}
 	}
@@ -244,7 +245,7 @@ func TestStartupQualityRequiresDecodedFeedback(t *testing.T) {
 			want = qualityLow
 		}
 		_, rate, fps, _, _ := q.settingsFrame(0, 0, modes)
-		if _, size := q.resolutionFrame(videoFrameInfo{}); size != want || rate != want || fps != want {
+		if _, size := q.resolutionFrame(videoFrameInfo{}, frameDuration); size != want || rate != want || fps != want {
 			t.Fatalf("congested=%t: selected rate=%d fps=%d size=%d", congested, rate, fps, size)
 		}
 	}
@@ -276,7 +277,7 @@ func TestFirstFrameRescueKeepsManualChoices(t *testing.T) {
 	q.command("settings/a/3", time.Now())
 	q.command("startup", time.Now())
 	_, rate, fps, _, _ := q.settingsFrame(2, 2, modes)
-	if _, size := q.resolutionFrame(videoFrameInfo{}); rate != 0 || fps != quality120 || size != 0 {
+	if _, size := q.resolutionFrame(videoFrameInfo{}, frameDuration); rate != 0 || fps != quality120 || size != 0 {
 		t.Fatalf("first-frame rescue selected rate=%d fps=%d size=%d", rate, fps, size)
 	}
 }
@@ -289,7 +290,7 @@ func TestResolutionWithRecoveredPacketLoss(t *testing.T) {
 	for i, sample := range []string{"0/7/65/28", "0/7/63/35", "0/16/61/25", "2/16/64/43", "17/14/61/35"} {
 		q.command("net/"+sample+"/0", now.Add(time.Duration(i)*time.Second))
 	}
-	if _, target := q.resolutionFrame(videoFrameInfo{}); target != 1 {
+	if _, target := q.resolutionFrame(videoFrameInfo{}, frameDuration); target != 1 {
 		t.Fatal("sustained retransmissions and playout delay did not lower automatic resolution")
 	}
 	_, rate, fps, _, _ := q.settingsFrame(2, 2, videoIndependent|videoResize)
@@ -309,7 +310,7 @@ func TestPinnedQualityRecoversAfterDecoderStall(t *testing.T) {
 	check := func(want int) {
 		t.Helper()
 		status, rate, fps, _, _ := q.settingsFrame(2, 2, modes)
-		_, size := q.resolutionFrame(videoFrameInfo{})
+		_, size := q.resolutionFrame(videoFrameInfo{}, frameDuration)
 		if rate != want || fps != want || size != 2 || !strings.HasPrefix(status, "quality/settings/4/4/") {
 			t.Fatalf("selected=%s effective=%d/%d size=%d wanted=%d", status, rate, fps, size, want)
 		}
@@ -345,9 +346,205 @@ func TestStableLongRTTCanRestoreDesktopDetail(t *testing.T) {
 			}
 		}
 	}
-	_, size := q.resolutionFrame(videoFrameInfo{})
+	_, size := q.resolutionFrame(videoFrameInfo{}, frameDuration)
 	_, rate, _, _, _ := q.settingsFrame(0, 0, modes)
 	if size != qualityHigh || rate == qualityLow {
 		t.Fatalf("stable decoding on a long path stayed at size %d rate %d", size, rate)
+	}
+}
+
+func TestAutoFullHDUsesOnlyNegotiatedCadences(t *testing.T) {
+	for _, tc := range []struct {
+		flags          videoModes
+		peak, fallback int
+	}{
+		{videoFullHD | videoHighRefresh, quality120, quality60},
+		{videoFullHD, quality60, qualityHigh},
+		{videoHighRefresh, qualityHigh, 1}, // no negotiated 60 FPS step
+	} {
+		q := newVideoQuality()
+		modes := videoIndependent | tc.flags
+		q.settingsFrame(2, 2, modes)
+		for i := range 18 {
+			sample := "net/0/10/15/0/0"
+			if i >= 16 {
+				sample = "net/60/140/220/30/0"
+			}
+			q.command(sample, time.Unix(100+int64(i), 0))
+			_, rate, fps, _, _ := q.settingsFrame(2, 2, modes)
+			if !modes.supports(uint32(fps)) || rate != fps ||
+				i == 15 && fps != tc.peak || i == 17 && fps != tc.fallback {
+				t.Fatalf("modes=%d window=%d rate=%d fps=%d", modes, i, rate, fps)
+			}
+		}
+	}
+}
+
+func TestStartupBufferSpikeDoesNotDisableFastRamp(t *testing.T) {
+	const modes = videoIndependent | videoResize | videoQuadHD
+	q := newVideoQuality()
+	q.startConservatively()
+	q.settingsFrame(0, 0, modes)
+	// Actual LAN startup samples. A long initial jitter buffer drained without loss.
+	for i, sample := range []string{"0/3/189/0/0", "0/3/113/0/0", "0/3/69/0/0", "0/1/58/0/0",
+		"0/1/32/0/0", "0/3/16/0/0", "0/3/26/0/0", "0/7/29/0/0", "0/7/16/0/0"} {
+		q.command("net/"+sample, time.Unix(100+int64(i), 0))
+	}
+	_, rate, fps, _, _ := q.settingsFrame(0, 0, modes)
+	if _, size := q.resolutionFrame(videoFrameInfo{}, frameDuration); rate != 2 || fps != 2 || size != 2 {
+		t.Fatalf("clean LAN remained at rate=%d fps=%d size=%d", rate, fps, size)
+	}
+}
+
+func TestRecoverDetailBeforeRetryingLargeBitrate(t *testing.T) {
+	const modes = videoIndependent | videoResize | videoQuadHD
+	q := newVideoQuality()
+	q.settingsFrame(2, 2, modes)
+	now := time.Unix(100, 0)
+	q.command("settings/2/2", now)
+	q.command("stalled/1", now)
+	// The 6 -> 22 Mbps jump on a recovering QHD link can swamp a resize IDR.
+	for i := 1; i <= 14; i++ {
+		q.command("net/0/10/48/0/0", now.Add(time.Duration(i)*time.Second))
+		_, rate, fps, _, _ := q.settingsFrame(0, 0, modes)
+		_, size := q.resolutionFrame(videoFrameInfo{}, frameDuration)
+		if rate != fps || (i <= 10 && rate > 1) || (i == 10 && size != 2) || (i == 14 && rate != 2) {
+			t.Fatalf("window=%d rate=%d fps=%d size=%d", i, rate, fps, size)
+		}
+	}
+}
+
+func TestHighRefreshRescueAvoidsClearBitrateAtHalfCadence(t *testing.T) {
+	const modes = videoIndependent | videoResize | videoQuadHD
+	q := newVideoQuality()
+	now := time.Unix(100, 0)
+	q.settingsFrame(2, 2, modes)
+	q.command("resolution/2", now)
+	q.command("settings/2/4", now)
+	q.command("stalled/1", now)
+	for _, want := range [][2]int{{1, 1}, {1, 2}, {2, 4}} {
+		for range 4 {
+			now = now.Add(time.Second)
+			q.command("net/0/8/60/0/0", now)
+		}
+		_, rate, fps, _, _ := q.settingsFrame(0, 0, modes)
+		if [2]int{rate, fps} != want {
+			t.Fatalf("rescue applied rate=%d fps=%d, want %v", rate, fps, want)
+		}
+	}
+}
+
+func TestRepeatedStallBacksOffBeforeRetryingHighRefresh(t *testing.T) {
+	const modes = videoIndependent | videoResize | videoQuadHD
+	q := newVideoQuality()
+	q.settingsFrame(2, 2, modes)
+	now := time.Unix(100, 0)
+	q.command("resolution/2", now)
+	q.command("settings/2/4", now)
+	q.command("stalled/1", now)
+	for i := 1; i <= 65; i++ {
+		now = now.Add(time.Second)
+		q.command("net/0/4/40/0/0", now)
+		if i == 20 {
+			q.command("stalled/1", now)
+		}
+		_, rate, fps, _, _ := q.settingsFrame(0, 0, modes)
+		switch {
+		case i == 19 || i == 65:
+			if rate != 2 || fps != 4 {
+				t.Fatalf("high refresh failed to resume at %d: %d/%d", i, rate, fps)
+			}
+		case i >= 28 && i < 60:
+			if rate != 1 || fps != 2 {
+				t.Fatalf("repeated freeze recovery at %d: %d/%d", i, rate, fps)
+			}
+		}
+	}
+}
+
+func TestRecoveryResizeDoesNotRaiseRescueCapOnSameFrame(t *testing.T) {
+	const modes = videoIndependent | videoResize | videoQuadHD
+	q := newVideoQuality()
+	q.settingsFrame(2, 2, modes)
+	now := time.Unix(100, 0)
+	q.command("settings/2/2", now)
+	q.command("stalled/1", now)
+	// Replay the end of an emulator loss run. Four clean windows after
+	// two repaired ones previously raised the size and rescue cap together.
+	for _, nacks := range []int{7, 4, 0, 0, 0, 0} {
+		now = now.Add(time.Second)
+		q.command("net/0/4/30/"+strconv.Itoa(nacks)+"/0", now)
+	}
+	_, rate, fps, _, _ := q.settingsFrame(0, 0, modes)
+	_, size := q.resolutionFrame(videoFrameInfo{}, frameDuration)
+	if rate != 0 || fps != 0 || size != 1 {
+		t.Fatalf("combined resize and bitrate recovery: rate=%d fps=%d size=%d", rate, fps, size)
+	}
+}
+
+func TestIntermittentRepairsDoNotStrandOrInflateQuality(t *testing.T) {
+	const modes = videoIndependent | videoResize | videoFullHD
+	for _, interval := range []int{2, 5} {
+		q := newVideoQuality()
+		q.settingsFrame(2, 2, modes)
+		for i := range 26 {
+			sample := "net/0/55/46/0/0"
+			if i < 10 {
+				sample = "net/80/120/230/40/0"
+			} else if (i-9)%interval == 0 {
+				sample = "net/0/55/110/3/0"
+			}
+			q.command(sample, time.Unix(100+int64(i), 0))
+		}
+		_, rate, fps, _, _ := q.settingsFrame(0, 0, modes)
+		if rate != fps || (interval == 2 && rate != 0) || (interval == 5 && rate == 0) {
+			t.Fatalf("repair interval=%d rate=%d fps=%d", interval, rate, fps)
+		}
+	}
+}
+
+func TestSlowHighRefreshEncoderCanRecoverCadence(t *testing.T) {
+	const modes = videoIndependent | videoResize | videoUltraHD | videoUltraHD60 | videoUltraHD120
+	for _, mode := range []string{"a", "2"} {
+		q := newVideoQuality()
+		now := time.Unix(100, 0)
+		q.settingsFrame(2, 2, modes)
+		q.command("settings/2/3", now)
+		q.command("resolution/"+mode, now)
+		sample := func(frames int, gap time.Duration) int {
+			var size int
+			for range frames {
+				_, size = q.resolutionFrame(videoFrameInfo{encoderTimed: true, gap: gap}, time.Second/120)
+			}
+			now = now.Add(time.Second)
+			q.command("net/0/8/30/0/0", now)
+			return size
+		}
+		for range 8 {
+			if sample(4, 242*time.Millisecond) != 2 {
+				t.Fatal("idle desktop was mistaken for a slow encoder")
+			}
+		}
+		for range 5 {
+			if sample(32, 23*time.Millisecond) != 2 {
+				t.Fatal("resolution reduced before five overloaded windows")
+			}
+		}
+		want := 1
+		if mode == "2" {
+			want = 2
+		}
+		for range 21 {
+			if got := sample(120, 0); got != want {
+				t.Fatalf("resolution %s selected %d, expected %d during hold", mode, got, want)
+			}
+		}
+		for range 5 {
+			sample(120, 0)
+		}
+		_, rate, fps, _, _ := q.settingsFrame(3, 2, modes)
+		if sample(120, 0) != 2 || rate != 2 || fps != 3 {
+			t.Fatal("failed to restore full size or changed manual selections")
+		}
 	}
 }

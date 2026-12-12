@@ -57,6 +57,7 @@ type videoQuality struct {
 	startupReduced  bool
 	startingLow     bool
 	lastStallRescue time.Time
+	retryHighAfter  time.Time
 	stallCap        *autoVideoTier
 	lastFeedback    time.Time
 	rttAnchor       int
@@ -64,8 +65,32 @@ type videoQuality struct {
 	poor, good      int
 	fpsTarget       autoVideoTier
 	spatial         autoVideoTier
+	encoder         encoderWindow
+	resizeHold      int
 	lastKeyframe    time.Time
 	keyframe        bool
+}
+
+// A healthy network can still be carrying a fraction of the requested FPS.
+// Measure encoder lateness against media time, excluding intentional idle gaps.
+type encoderWindow struct {
+	elapsed, late time.Duration
+	delays        int
+}
+
+func (w *encoderWindow) frame(duration, gap time.Duration) {
+	if duration > time.Second/60 || duration+gap >= 200*time.Millisecond {
+		return
+	}
+	w.elapsed += duration + gap
+	w.late += gap
+	if gap > 0 {
+		w.delays++
+	}
+}
+
+func (w encoderWindow) limited() bool {
+	return w.elapsed >= 500*time.Millisecond && w.delays >= 3 && 4*w.late > w.elapsed
 }
 
 type autoVideoTier struct {
@@ -100,7 +125,9 @@ func (a *autoVideoTier) observe(pressure, healthy bool, down, up, high int) {
 			a.good = 0
 		}
 	default:
-		a.poor, a.good = 0, 0
+		// An inconclusive sample costs one healthy window. Alternating
+		// repairs cannot earn an upgrade, and real pressure still clears it.
+		a.poor, a.good = 0, max(0, a.good-1)
 	}
 }
 
@@ -133,6 +160,7 @@ func (q *videoQuality) command(command string, now time.Time) {
 		if q.modes&videoResize != 0 && len(choice) == 1 && strings.Contains("a012", choice) {
 			q.resolution = choice[0]
 			q.spatial.poor, q.spatial.good = 0, 0
+			q.encoder, q.resizeHold = encoderWindow{}, 0
 		}
 		return
 	}
@@ -145,8 +173,18 @@ func (q *videoQuality) command(command string, now time.Time) {
 	stalled := (command == "stalled" || command == "stalled/1") && now.Sub(q.lastStallRescue) >= 5*time.Second
 	if q.modes&videoIndependent != 0 && ((command == "startup" && !q.startupReduced) || stalled) {
 		q.startupReduced = true
+		// Don't cycle straight back into a second freeze on the same device.
+		if command == "stalled/1" && !q.lastStallRescue.IsZero() && now.Sub(q.lastStallRescue) < time.Minute {
+			q.retryHighAfter = now.Add(40 * time.Second)
+		}
 		q.lastStallRescue = now
-		if command == "stalled/1" && (q.rateChoice != 'a' || q.fpsChoice != 'a') {
+		if stalled {
+			q.startingLow = false
+		}
+		q.poor, q.good = 0, 0
+		q.stableRTTCount = 0
+		q.encoder = encoderWindow{}
+		if command == "stalled/1" && (q.rateChoice != 'a' || q.fpsChoice != 'a' || now.Before(q.retryHighAfter)) {
 			// This receiver supplies decode feedback even with manual selections.
 			q.stallCap = &autoVideoTier{tier: qualityLow}
 		}
@@ -227,6 +265,7 @@ func (q *videoQuality) command(command string, now time.Time) {
 		}
 	}
 	if now.Sub(q.lastFeedback) > 3*time.Second {
+		q.encoder = encoderWindow{}
 		q.stableRTTCount = 0
 		q.poor, q.good = 0, 0
 		q.fpsTarget.poor, q.fpsTarget.good = 0, 0
@@ -238,6 +277,7 @@ func (q *videoQuality) command(command string, now time.Time) {
 	q.lastFeedback = now
 	if q.modes&videoIndependent != 0 {
 		q.adjustIndependent(loss, rtt, buffer, nacks, dropped, automaticResolution)
+		q.encoder = encoderWindow{}
 		return
 	}
 	switch {
@@ -286,23 +326,20 @@ func (q *videoQuality) adjustIndependent(loss, rtt, buffer, nacks, dropped int, 
 	high := qualityHigh
 	if q.modes.supports(quality60) {
 		high = quality60
-	}
-	if q.modes&videoUltraHD120 != 0 {
-		high = quality120
-	}
-	if cap := q.stallCap; cap != nil {
-		ceiling := high
 		if q.modes.supports(quality120) {
-			ceiling = quality120
-		}
-		cap.observe(network || dropped >= 40, healthy && dropped <= 10, 2, 4, ceiling)
-		if cap.tier == ceiling || !q.modes.supports(uint32(cap.tier)) {
-			q.stallCap = nil
+			high = quality120
 		}
 	}
+	// In recovery a QHD encoder can jump from 6 to 22 Mbps at the clear
+	// tier. Probe the larger picture at the lower rate before that jump.
+	previous := q.spatial.tier
+	rebuilding := automaticResolution && previous < qualityHigh && !q.startingLow && q.resizeHold == 0
 	up, spatialUp := 8, 10
 	if q.startingLow {
-		if network || dropped >= 40 || q.target >= qualityHigh {
+		// The first playout buffer can be slow to drain even on a clean LAN.
+		warming := q.target == qualityLow && q.poor == 0 && rtt >= 0 && rtt <= 30 &&
+			loss == 0 && nacks == 0 && dropped == 0 && buffer < 220
+		if (network && !warming) || dropped >= 40 || q.target >= qualityHigh {
 			q.startingLow = false
 		} else if healthy && dropped <= 10 {
 			// These reports are only generated after decoding. Restore LAN quality promptly
@@ -315,19 +352,50 @@ func (q *videoQuality) adjustIndependent(loss, rtt, buffer, nacks, dropped int, 
 			}
 		}
 	}
-	rate := autoVideoTier{tier: q.target, poor: q.poor, good: q.good}
-	rate.observe(network, healthy, 2, up, high)
-	q.target, q.poor, q.good = rate.tier, rate.poor, rate.good
-	q.fpsTarget.observe(network || dropped >= 40, healthy && dropped <= 10, 2, up, high)
+	limited := automaticResolution && q.encoder.limited()
+	q.fpsTarget.observe(network || dropped >= 40 || (limited && q.spatial.tier == qualityLow),
+		healthy && dropped <= 10 && !limited, 2, up, high)
 	if automaticResolution {
 		severe := repairPressure || loss >= 55 || buffer >= 220 || (loss >= 25 && nacks >= 12)
 		decoderLimited := dropped >= 65 && (q.fpsChoice != 'a' || q.fpsTarget.tier == qualityLow)
 		recovered := loss <= 8 && nacks < 12 && rtt >= 0 && (rtt < 250 || stableLongPath) && buffer >= 0 && buffer < 190 && dropped < 40
-		q.adjustResolution(severe || decoderLimited, recovered, spatialUp)
+		// A clean recovery window counts twice. Retain the slower thresholds
+		// when retransmissions are still draining or the path is distant.
+		clean := spatialUp == 10 && healthy && rtt <= 80 && buffer <= 80 && dropped >= 0 && dropped <= 10
+		q.adjustResolution(severe || decoderLimited || limited, recovered && q.resizeHold == 0, clean, spatialUp)
+		if limited && q.spatial.tier < previous {
+			// Give a slower encoder time to sustain motion at the smaller size
+			// before probing the same expensive resolution again.
+			q.resizeHold = 20
+		} else if q.resizeHold > 0 {
+			q.resizeHold--
+		}
+	}
+	// A resize already forces an IDR. Don't lift a rescue cap or increase
+	// automatic bitrate in the same window as that large recovery picture.
+	resizing := q.spatial.tier > previous && (!q.startingLow || q.modes&(videoQuadHD|videoUltraHD) != 0)
+	if !resizing || network {
+		rate := autoVideoTier{tier: q.target, poor: q.poor, good: q.good}
+		rate.observe(network, healthy && !(rebuilding && rate.tier == 1), 2, up, high)
+		q.target, q.poor, q.good = rate.tier, rate.poor, rate.good
+	}
+	if cap := q.stallCap; cap != nil {
+		ceiling := high
+		if q.modes.supports(quality120) {
+			ceiling = quality120
+		}
+		waitForSize := rebuilding && cap.tier == 1 && q.rateChoice >= '2' && q.rateChoice <= '4'
+		waitForRetry := cap.tier == qualityHigh && q.lastFeedback.Before(q.retryHighAfter)
+		if !resizing || network || dropped >= 40 {
+			cap.observe(network || dropped >= 40, healthy && dropped <= 10 && !waitForSize && !waitForRetry, 2, 4, ceiling)
+		}
+		if (cap.tier == ceiling && !q.lastFeedback.Before(q.retryHighAfter)) || !q.modes.supports(uint32(cap.tier)) {
+			q.stallCap = nil
+		}
 	}
 }
 
-func (q *videoQuality) adjustResolution(pressure, recovered bool, up int) {
+func (q *videoQuality) adjustResolution(pressure, recovered, clean bool, up int) {
 	switch {
 	case pressure:
 		q.spatial.good, q.spatial.poor = 0, q.spatial.poor+1
@@ -337,6 +405,9 @@ func (q *videoQuality) adjustResolution(pressure, recovered bool, up int) {
 		}
 	case recovered:
 		q.spatial.poor, q.spatial.good = max(0, q.spatial.poor-2), q.spatial.good+1
+		if clean {
+			q.spatial.good++
+		}
 		if q.spatial.good >= up {
 			q.spatial.tier = min(qualityHigh, q.spatial.tier+1)
 			q.spatial.good = 0
@@ -397,8 +468,15 @@ func (q *videoQuality) settingsFrame(applied, appliedRate int, modes videoModes)
 		fps = int(q.fpsChoice - '0')
 	}
 	if cap := q.stallCap; cap != nil {
-		if qualityFPS[rate] > qualityFPS[cap.tier] {
-			rate = cap.tier
+		rateLimit := cap.tier
+		largeHighRefresh := modes&(videoQuadHD|videoUltraHD) != 0 && qualityFPS[fps] > 30
+		if cap.tier == qualityHigh && (largeHighRefresh || q.lastFeedback.Before(q.retryHighAfter)) {
+			// A QHD/4K clear frame at 30 FPS has twice the budget of one at
+			// 60 FPS. Probe 30 FPS at balanced bitrate before restoring both.
+			rateLimit = 1
+		}
+		if qualityFPS[rate] > qualityFPS[rateLimit] {
+			rate = rateLimit
 		}
 		if qualityFPS[fps] > qualityFPS[cap.tier] {
 			fps = cap.tier
@@ -415,9 +493,14 @@ func (q *videoQuality) settingsFrame(applied, appliedRate int, modes videoModes)
 	return status, rate, fps, q.revision, q.fpsChoice == 'a'
 }
 
-func (q *videoQuality) resolutionFrame(frame videoFrameInfo) (string, int) {
+func (q *videoQuality) resolutionFrame(frame videoFrameInfo, duration time.Duration) (string, int) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if !frame.encoderTimed {
+		q.encoder = encoderWindow{}
+	} else if q.resolution == 'a' && q.encoder.elapsed < 3*time.Second {
+		q.encoder.frame(duration, frame.gap)
+	}
 	target := min(q.target, 2)
 	if q.modes&videoIndependent != 0 {
 		target = q.spatial.tier

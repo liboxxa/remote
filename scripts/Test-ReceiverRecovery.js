@@ -63,7 +63,8 @@ assert.deepEqual(receivers, [{ jitterBufferTarget: null }, { playoutDelayHint: n
 const delaySession = context.playoutSession;
 const delayMessages = [];
 delaySession.control = { readyState: 'open', bufferedAmount: 0, send: value => delayMessages.push(value) };
-delaySession.playoutSample = { path: 'direct', protocol: 'udp', rttMs: 8, jitterMs: 3, lossPercent: 0 };
+const good = { path: 'direct', protocol: 'udp', rttMs: 8, jitterMs: 3, lossPercent: 0, decodedFps: 60 };
+delaySession.playoutSample = { ...good };
 function updateDelay() { vm.runInContext('updatePlayout(playoutSession)', context); }
 updateDelay();
 assert.deepEqual(delayMessages, [], 'viewers retain adaptive playout');
@@ -83,11 +84,31 @@ assert.deepEqual(receivers, [{ jitterBufferTarget: null }, { playoutDelayHint: n
 assert.deepEqual(delayMessages, ['playout/fast', 'playout/av', 'playout/auto']);
 for (const patch of [{ path: 'relay' }, { protocol: 'tcp' }, { rttMs: null }, { jitterMs: 30 },
     { nacksPerSecond: 32, bufferMs: 60 }]) {
-    const good = { path: 'direct', protocol: 'udp', rttMs: 8, jitterMs: 3, lossPercent: 0 };
     delaySession.playoutSample = { ...good, ...patch };
     updateDelay();
 }
 assert.equal(delayMessages.length, 3, 'relay, TCP, unknown RTT and high jitter keep adaptive playout');
+
+delaySession.playAudio = false;
+delaySession.playoutSample = { ...good, decodedFps: 120 };
+updateDelay();
+updateDelay();
+assert.equal(delayMessages.length, 3, 'a repeated control callback cannot count as a second healthy window');
+delaySession.playoutSample = { ...good, decodedFps: 120 };
+updateDelay();
+assert.equal(delayMessages.at(-1), 'playout/fast', 'stable decoding restores low latency');
+delaySession.playoutSample = { ...good, decodedFps: 0, nacksPerSecond: 25, bufferMs: null };
+updateDelay();
+assert.equal(delayMessages.at(-1), 'playout/auto', 'recovered packets do not imply progress at the decoder');
+assert.deepEqual(receivers, [{ jitterBufferTarget: null }, { playoutDelayHint: null }, {}]);
+for (const patch of [{}, { lossPercent: 1 }, {}, { decodedFps: null }, {}]) {
+    delaySession.playoutSample = { ...good, ...patch };
+    updateDelay();
+}
+assert.equal(delayMessages.length, 5, 'intermittent losses and missing samples interrupt playout recovery');
+delaySession.playoutSample = { ...good, decodedFps: 4 };
+updateDelay();
+assert.equal(delayMessages.at(-1), 'playout/fast', 'a static desktop can still be healthy');
 
 vm.runInContext(`(() => {
     const previous = session;
@@ -176,7 +197,52 @@ for (const [now, framesDecoded] of [[0, 1], [1400, 1], [2800, 1], [4100, 1], [59
 assert.deepEqual(context.freezeMessages, ['quality/keyframe', 'quality/stalled/1', 'quality/stalled'],
     'a live heartbeat with only the first picture requests an IDR, then a smaller automatic stream');
 
-verifyEarlyCandidates().catch(error => {
+async function verifyWindowsDecoderProbes() {
+    const controller = readFileSync(resolve(__dirname, '../apps/windows-host/desktop/windows-receiver.js'), 'utf8');
+    const offers = [];
+    function connectReceiver(id, servers, restart, hfr, fullHD, uhd, qhd, uhd60, control, tall, audio, uhd120) {
+        offers.push({ hfr, fullHD, uhd, qhd, uhd60, tall, uhd120 });
+    }
+    let receive, expire, finishProbe;
+    const webview = { addEventListener(_, callback) { receive = callback; } };
+    const supported = { supported: true, smooth: true };
+    const pending = new Promise(resolve => { finishProbe = resolve; });
+    const mediaCapabilities = {
+        decodingInfo: ({ video }) => video.width === 3840 && video.framerate === 120 ? pending : supported
+    };
+    vm.runInNewContext(controller, {
+        document: { addEventListener() {} }, navigator: { mediaCapabilities },
+        window: { chrome: { webview }, connectReceiver, stopReceiver() {} },
+        setTimeout(callback, delay) { assert.equal(delay, 1500); expire = callback; return 1; },
+        clearTimeout() { expire = null; }
+    });
+    const start = () => receive({ data: { type: 'candidates', data: { servers: [], playAudio: false } } });
+    const flush = () => new Promise(resolve => setImmediate(resolve));
+    start();
+    await flush();
+    assert.equal(offers.length, 0);
+    expire();
+    await flush();
+    assert.deepEqual(offers[0], { hfr: true, fullHD: true, uhd: true, qhd: true, uhd60: true, tall: true, uhd120: false },
+        'a slow 4K120 probe must preserve 1080p120, 1440p60, 1600p60 and 4K60');
+    finishProbe(supported);
+    await flush();
+    assert.equal(offers.length, 1, 'late probe results cannot renegotiate an active session');
+    mediaCapabilities.decodingInfo = () => { throw new Error('unsupported API'); };
+    start();
+    await flush();
+    assert.deepEqual(offers[1], { hfr: false, fullHD: true, uhd: false, qhd: false, uhd60: false, tall: false, uhd120: false },
+        'old WebView2 builds retain the Full HD fallback');
+    assert.equal(expire, null);
+    mediaCapabilities.decodingInfo = () => new Promise(() => {});
+    start();
+    receive({ data: { type: 'stop' } });
+    expire();
+    await flush();
+    assert.equal(offers.length, 2, 'stopped sessions must ignore a late probe timeout');
+}
+
+Promise.all([verifyEarlyCandidates(), verifyWindowsDecoderProbes()]).catch(error => {
     console.error(error);
     process.exitCode = 1;
 });
@@ -211,3 +277,36 @@ vm.runInContext(`
 `, context);
 assert.deepEqual(context.freezeMessages, ['quality/net/0/80/50/0/0'],
     'manual settings and a pending resize must report actual decoding progress, even without an input acknowledgement');
+
+context.freezeMessages.length = 0;
+vm.runInContext(`
+    reportQuality(session, {...sample, timestamp: 2350, framesDecoded: 30, packetsReceived: 200}, 'pair', 0.08);
+    sample.timestamp += 1350; sample.packetsReceived += 100;
+    reportQuality(session, sample, 'pair', 0.08);
+`, context);
+assert.deepEqual(context.freezeMessages, [], 'late stats must not turn a frozen window into a healthy one');
+
+function trickle(frames, lost, windows, pair = 'pair') {
+    for (let i = 0; i < windows; i++) {
+        const video = context.currentVideo;
+        video.timestamp += 1350;
+        video.packetsReceived += 100;
+        video.packetsLost += lost;
+        video.framesDecoded += frames;
+        video.jitterBufferEmittedCount += frames;
+        video.jitterBufferDelay += 0.050 * frames;
+        context.reportQuality(context.currentReceiver, video, pair, 0.03);
+    }
+}
+vm.runInContext('this.currentReceiver = session; this.currentVideo = sample; session.recovering = 0;', context);
+context.performance.now = () => 20000 + context.currentVideo.timestamp;
+const rescues = () => context.freezeMessages.filter(message => message.startsWith('quality/stalled'));
+trickle(1, 0, 5);
+trickle(5, 25, 5);
+assert.deepEqual(rescues(), [], 'sparse clean updates and idle pacing are not a decoder stall');
+trickle(1, 25, 3);
+trickle(1, 25, 4, 'new-route');
+assert.deepEqual(rescues(), [], 'a route change starts a new observation period');
+trickle(1, 25, 1, 'new-route');
+assert.deepEqual(rescues(), ['quality/stalled/1', 'quality/stalled'],
+    'sustained loss with fewer than two decoded FPS should rescue pinned settings even if individual frames arrive');

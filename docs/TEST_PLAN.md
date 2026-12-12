@@ -1,5 +1,12 @@
 # 测试计划
 
+## 跨设备编码和弱网恢复
+
+- 运行 `go test -count=1 ./...` 和 `go vet ./...`。重点检查首帧写到一半卡死、慢传输、重复计时、编码过载、起播缓冲、弱网恢复时分辨率与码率同时上升、手动高帧率救援、临时信令故障及 TURN 传输。另运行 `node scripts/Test-ReceiverRecovery.js`、`node scripts/Test-ReceiverStats.js`、`node scripts/Test-DesktopInput.js`。
+- 构建编码器和测试夹具后，分别运行 `python scripts/Test-NvencStream.py --slow-pipe --independent --qhd60 --uhd60` 和 `python scripts/Test-NvencStream.py --slow-pipe --software`。慢读管道时比较墙钟与视频时间，避免只核对帧头的目标 FPS。
+- 使用隔离环境执行 `Test-WindowsController.py --uhd120 --freeze-after-first`，仅将测试夹具放在专用目录。分别测试 NVENC、Intel/AMD 硬编及 `ROMATE_VIDEO_SOFTWARE=1`，记录实际选中的编码器、控制端解码方式、首帧恢复与实测帧率。用真实桌面和高刷新 Android 复查持续负载。
+- 在 2560×1600 显示器上，按下文步骤单独运行 `--qhd1600 --clear-60` 场景，实测清晰档的 60 和 30 FPS。另跑 `--resolution --resolution-loss`，恢复全尺寸后还要在 35 秒内看到清晰档、正解码帧率与递增帧号，再确认两个生效档。保留信令和实际媒体路径、注入前及撤销后的丢包和缓冲记录。
+
 ## 公网切画质与解码恢复
 
 - `node scripts/Test-ReceiverRecovery.js` 回放心跳已恢复但解码帧号不动、手动锁档后正在等待新尺寸确认的状态。Go 测试 `TestPinnedQualityRecoversAfterDecoderStall` 验证保持手动分辨率、临时降低发送负载和逐档恢复；`TestStableLongRTTCanRestoreDesktopDetail` 回放 320 ms 稳定 RTT。

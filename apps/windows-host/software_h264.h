@@ -23,6 +23,7 @@ public:
     ~SoftwareH264();
     void verifyOutput(ID3D11Device* device, ID3D11DeviceContext* context);
     bool changeRate(unsigned bitrate, unsigned fps);
+    void setCadence(unsigned fps) { fps_ = fps; }
     SoftwareH264Packet encode(ID3D11DeviceContext* context, ID3D11Texture2D* texture, bool forceIdr, bool changed);
 
 private:

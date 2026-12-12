@@ -745,12 +745,29 @@ def verify_resolution(adb, find_node, tap, base_size, loss_host):
             print(f"Automatic resolution dropped to {width}x{height} under configured 8% loss.", flush=True)
         finally:
             adb("shell", "su", "0", "iptables", "-D", *rule)
-        # Two upward steps each need ten healthy feedback windows. Measure from rule removal.
+        # The size can recover before the sender restores the manual bitrate.
         recovery_started = time.monotonic()
-        if wait_size({base_size}, 65)[2] <= frames:
+        resized = wait_size({base_size}, 65)[2]
+        if resized <= frames:
             raise RuntimeError("recovery did not advance the original video stream")
         print(f"Automatic resolution recovered to {base_size[0]}x{base_size[1]} "
               f"after {time.monotonic() - recovery_started:.1f} seconds.", flush=True)
+        # Check the live stream as well as the requested settings in the dialog.
+        last_sample = ""
+
+        def restored(node):
+            nonlocal last_sample
+            status = VIDEO_STATS.search(node.get("text", ""))
+            if status:
+                last_sample = node.get("visible-text", "").splitlines()[0] if node.get("visible-text") else status[0]
+            return (status and (int(status[1]), int(status[2])) == base_size and int(status[3]) > resized
+                    and re.search(r" · 清晰 · [1-9][0-9]* FPS", last_sample))
+
+        try:
+            find_node(restored, 35)
+        except RuntimeError as error:
+            raise RuntimeError(f"Clear video did not resume after resizing, last sample: {last_sample}") from error
+        print(f"Restored manual bitrate with advancing video: {last_sample}", flush=True)
     tap(button("画质"))
     button("当前画质 · 清晰")
     tap(button("关闭"))
@@ -788,7 +805,7 @@ def verify_display_switch(find_node, tap):
     print("Android rendered the selected display and returned to the initial display in one session.", flush=True)
 
 
-def verify_60_fps(find_node, tap, resolution):
+def verify_60_fps(find_node, tap, resolution, quality):
     def button(label):
         return find_node(lambda node: node.get("text") == label and node.get("enabled") == "true")
 
@@ -817,7 +834,7 @@ def verify_60_fps(find_node, tap, resolution):
         tap(spatial)
         tap(button("最高"))
     choose("帧率", "60 FPS")
-    choose("画质", "流畅")
+    choose("画质", quality)
     tap(button("帧率"))
     button("当前帧率 · 60 FPS")
     tap(button("关闭"))
@@ -826,12 +843,12 @@ def verify_60_fps(find_node, tap, resolution):
     time.sleep(5)
     after, end, _ = frame_count()
     fps = (after - before) / (end - start)
-    print(f"Android decoded {size[0]}x{size[1]} at {fps:.1f} FPS with the 60 FPS tier.", flush=True)
+    print(f"Android decoded {size[0]}x{size[1]} at {fps:.1f} FPS with the 60 FPS tier ({quality}).", flush=True)
     if not 50 <= fps <= 66:
         raise RuntimeError("Android did not sustain the negotiated 60 FPS tier")
     choose("帧率", "30 FPS")
     tap(button("画质"))
-    button("当前画质 · 流畅")
+    button("当前画质 · " + quality)
     tap(button("关闭"))
     time.sleep(2)
     before, start, _ = frame_count()
@@ -969,6 +986,7 @@ def main():
     high_resolution.add_argument("--qhd60", action="store_true", help="verify a 1440p desktop stream at 60 then 30 FPS")
     high_resolution.add_argument("--qhd1600", action="store_true", help="verify native 2560x1600 desktop capture and 60 FPS")
     high_resolution.add_argument("--uhd60", action="store_true", help="verify a 3840x2160 stream at 60 then 30 FPS")
+    parser.add_argument("--clear-60", action="store_true", help="measure the 60/30 FPS scenarios at clear quality")
     parser.add_argument("--uhd", action="store_true", help="verify a 3840x2160 test pattern at the receiver")
     parser.add_argument("--resolution", action="store_true", help="verify the receiver renders all live resolution tiers")
     parser.add_argument("--expected-max-size", type=lambda value: tuple(map(int, value.lower().split("x"))),
@@ -1001,6 +1019,8 @@ def main():
         parser.error("--clipboard-sync requires --clipboard")
     if args.full_hd60 and not args.desktop:
         parser.error("--full-hd60 requires a display at least 1920x1080 in one dimension")
+    if args.clear_60 and not (args.full_hd60 or args.qhd60 or args.qhd1600 or args.uhd60):
+        parser.error("--clear-60 requires a 60 FPS scenario")
     if (args.qhd60 or args.qhd1600) and not args.desktop:
         parser.error("--qhd60 requires a desktop with a 1440p-capable display")
     if args.session_ui and not args.desktop:
@@ -1298,12 +1318,13 @@ def main():
                 open_session_drawer(find_node, tap)
             if args.quality:
                 verify_quality(adb, find_node, tap, udp_host if args.quality_loss else None)
+            fps_quality = "清晰" if args.clear_60 else "流畅"
             if args.full_hd60:
-                verify_60_fps(find_node, tap, (1920, 1080))
+                verify_60_fps(find_node, tap, (1920, 1080), fps_quality)
             if args.qhd60 or args.qhd1600:
-                verify_60_fps(find_node, tap, (2560, 1600 if args.qhd1600 else 1440))
+                verify_60_fps(find_node, tap, (2560, 1600 if args.qhd1600 else 1440), fps_quality)
             if args.uhd60:
-                verify_60_fps(find_node, tap, (3840, 2160))
+                verify_60_fps(find_node, tap, (3840, 2160), fps_quality)
             if args.resolution:
                 verify_resolution(adb, find_node, tap, args.expected_max_size or (int(stats[1]), int(stats[2])),
                                   udp_host if args.resolution_loss else None)

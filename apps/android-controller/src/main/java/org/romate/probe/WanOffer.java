@@ -4,8 +4,12 @@ import android.content.SharedPreferences;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.EOFException;
 import java.io.IOException;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.net.URI;
+import java.net.UnknownHostException;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.concurrent.Executor;
@@ -14,6 +18,7 @@ import java.util.regex.Pattern;
 import javax.net.ssl.SSLException;
 
 final class WanOffer implements SessionOffer {
+    private static final long REQUEST_TIMEOUT = TimeUnit.SECONDS.toNanos(16);
     private static final Pattern SAVED_ACCESS = Pattern.compile("(?m)^a=x-romate-saved-access:(rg1-[A-Za-z0-9_-]{43})\\r?\\n");
     private final URI path;
     private final RendezvousCrypto crypto;
@@ -57,13 +62,39 @@ final class WanOffer implements SessionOffer {
                 throw new IOException("本机设备身份已变更，请重新绑定 Windows");
             }
         }
-        return readCandidates(16000);
+        return readCandidates(initialRequest("ice", crypto.guestToken(), null, 8192, REQUEST_TIMEOUT));
     }
 
-    private JSONArray readCandidates(int timeout) throws Exception {
-        var response = http.send(path.resolve("ice"), "GET", crypto.guestToken(), null, null, timeout, 8192);
+    private JSONArray readCandidates(SignalHttp.Reply response) throws Exception {
         if (response.status != 200) throw new IOException("获取 ICE 配置失败（HTTP " + response.status + "）");
         return new JSONObject(response.utf8()).getJSONArray("iceServers");
+    }
+
+    // 初次协商按同一份密文重发。重新签名或加密会被会合服务视为覆盖已有消息。
+    private SignalHttp.Reply initialRequest(String route, String token, byte[] box, int limit, long budgetNanos)
+            throws IOException, InterruptedException {
+        long deadline = System.nanoTime() + Math.min(REQUEST_TIMEOUT, budgetNanos);
+        URI url = path.resolve(route);
+        for (int attempt = 1; !http.cancelled(); attempt++) {
+            int remaining = (int) TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+            if (remaining <= 0) break;
+            try {
+                var reply = http.send(url, box == null ? "GET" : "PUT", token,
+                        box == null ? null : "application/octet-stream", box, remaining, limit);
+                if (http.cancelled() || System.nanoTime() >= deadline) break;
+                boolean temporary = switch (reply.status) {
+                    case 408, 500, 502, 503, 504 -> true;
+                    default -> false;
+                };
+                if (!temporary || attempt == 3) return reply;
+            } catch (EOFException | SocketException | SocketTimeoutException | UnknownHostException transientFailure) {
+                if (attempt == 3 || http.cancelled()) throw transientFailure;
+            }
+            long pause = 250L * attempt;
+            if (deadline - System.nanoTime() <= TimeUnit.MILLISECONDS.toNanos(pause)) break;
+            Thread.sleep(pause);
+        }
+        throw new IOException(http.cancelled() ? "连接已取消" : "跨网协商请求超时");
     }
 
     boolean enableRestart(String secret) {
@@ -82,7 +113,7 @@ final class WanOffer implements SessionOffer {
     }
 
     JSONArray restartCandidates() throws Exception {
-        return readCandidates(4000);
+        return readCandidates(http.send(path.resolve("ice"), "GET", crypto.guestToken(), null, null, 4000, 8192));
     }
 
     String restart(int round, String sdp) throws Exception {
@@ -144,13 +175,11 @@ final class WanOffer implements SessionOffer {
     public String exchange(String sdp) throws Exception {
         String token = crypto.guestToken();
         String message = device == null ? sdp : device.sign(mode, room, host, sdp);
-        var offer = http.send(path.resolve("offer"), "PUT", token, "application/octet-stream",
-                crypto.seal("offer", message), 16000, RendezvousCrypto.MAX_BOX);
+        var offer = initialRequest("offer", token, crypto.seal("offer", message), RendezvousCrypto.MAX_BOX, REQUEST_TIMEOUT);
         if (offer.status != 204) throw new IOException("提交跨网邀请失败（HTTP " + offer.status + "）");
         long end = System.nanoTime() + TimeUnit.MINUTES.toNanos(3);
         while (!http.cancelled() && System.nanoTime() < end) {
-            var answer = http.send(path.resolve("answer"), "GET", token, null, null,
-                    16000, RendezvousCrypto.MAX_BOX);
+            var answer = initialRequest("answer", token, null, RendezvousCrypto.MAX_BOX, end - System.nanoTime());
             if (answer.status == 200) {
                 String description = crypto.open("answer", answer.body);
                 if ("ROMATE2:DECLINED".equals(description)) {

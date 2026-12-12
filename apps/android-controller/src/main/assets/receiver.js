@@ -71,12 +71,21 @@ window.setReceiverLocalControl = function (id, enabled) {
 
 function updatePlayout(receiver) {
     const sample = receiver.playoutSample;
-    const healthy = sample?.path === 'direct' && sample.protocol === 'udp' &&
+    const healthy = sample?.path === 'direct' && sample.protocol === 'udp' && sample.decodedFps > 0 &&
         sample.rttMs !== null && sample.rttMs <= 80 && sample.jitterMs !== null && sample.jitterMs <= 20 &&
         sample.lossPercent !== null && sample.lossPercent <= 0.5 &&
         !(sample.nacksPerSecond >= 20 && sample.bufferMs >= 30);
+    // Keep fast startup on a clean LAN. After pressure, require two fresh healthy
+    // samples. Audio and input callbacks may revisit the same stats object.
+    if (!healthy && (sample?.decodedFps != null || receiver.playoutRecoveryWindows)) {
+        receiver.playoutRecoveryWindows = 2;
+    } else if (healthy && receiver.playoutRecoveryWindows && sample !== receiver.lastPlayoutSample) {
+        receiver.playoutRecoveryWindows--;
+    }
+    receiver.lastPlayoutSample = sample;
     let mode = 'auto';
-    if (healthy && receiver.input.active && !receiver.recovering) mode = receiver.playAudio ? 'av' : 'fast';
+    if (healthy && !receiver.playoutRecoveryWindows && receiver.input.active && !receiver.recovering)
+        mode = receiver.playAudio ? 'av' : 'fast';
     const target = mode === 'auto' ? null : 0;
     for (const track of receiver.peer.getReceivers()) {
         // Older Chromium versions expose the preference in seconds. Both accept zero and null.
@@ -369,6 +378,13 @@ function localOffer(peer, deadlineMs) {
     });
 }
 
+function requestStallRescue(receiver, now) {
+    // Older hosts only understand the second request. New hosts coalesce both.
+    if (now < receiver.nextRescueAt) return;
+    const sent = sendSession(receiver.control, 'quality/stalled/1');
+    if (sendSession(receiver.control, 'quality/stalled') || sent) receiver.nextRescueAt = now + 5000;
+}
+
 function watchDecodedFrames(receiver, inbound, now) {
     if (receiver.peer.connectionState !== 'connected' || (receiver.recovering &&
         (receiver.restartRound || receiver.lastProbe < receiver.recovering || now - receiver.lastProbe > heartbeatDeadline))) {
@@ -389,9 +405,7 @@ function watchDecodedFrames(receiver, inbound, now) {
     if (now - previous.since < 5500) {
         sendSession(receiver.control, 'quality/keyframe');
     } else {
-        // Older hosts only understand the second request. New hosts coalesce both.
-        sendSession(receiver.control, 'quality/stalled/1');
-        sendSession(receiver.control, 'quality/stalled');
+        requestStallRescue(receiver, now);
     }
 }
 
@@ -472,6 +486,7 @@ function reportQuality(receiver, inbound, pair, rtt) {
         return;
     }
     const previous = receiver.qualitySample;
+    if (previous && previous.id === inbound.id && inbound.timestamp <= previous.timestamp) return;
     receiver.qualitySample = {
         id: inbound.id, pair, timestamp: inbound.timestamp, received: inbound.packetsReceived,
         lost: inbound.packetsLost, delay: inbound.jitterBufferDelay, emitted: inbound.jitterBufferEmittedCount,
@@ -488,12 +503,21 @@ function reportQuality(receiver, inbound, pair, rtt) {
     const milliseconds = value => Number.isFinite(value) && value >= 0
         ? Math.min(5000, Math.round(value * 1000)) : -1;
     const decoded = inbound.framesDecoded - previous.decoded;
+    const loss = Math.round(1000 * lost / (received + lost));
+    const elapsed = inbound.timestamp - previous.timestamp;
+    // A trickle of frames keeps resetting the no-frame watchdog. Require
+    // sustained packet loss as well as a rate below the idle desktop cadence.
+    if (receiver.videoSettings && decoded >= 0 && 1000 * decoded < 2 * elapsed && loss >= 55) {
+        const slow = (previous.slowMs ?? 0) + elapsed;
+        if (slow >= 5000) requestStallRescue(receiver, performance.now());
+        else receiver.qualitySample.slowMs = slow;
+    }
     if (!(decoded > 0)) return;
     const dropped = inbound.framesDropped - previous.dropped;
     const droppedFrames = Number.isFinite(decoded + dropped) && decoded >= 0 && dropped >= 0 && decoded + dropped > 0
         ? Math.round(1000 * dropped / (decoded + dropped)) : -1;
     const decoderFeedback = receiver.qualityTiers.includes('4') || receiver.resolutionMode ? '/' + droppedFrames : '';
-    sendSession(receiver.control, 'quality/net/' + Math.round(1000 * lost / (received + lost)) +
+    sendSession(receiver.control, 'quality/net/' + loss +
         '/' + milliseconds(rtt) + '/' + milliseconds(emitted > 0 ? delay / emitted : NaN) +
         '/' + (Number.isFinite(nacks) && nacks >= 0 ? Math.min(999, Math.round(nacks)) : -1) + decoderFeedback);
 }

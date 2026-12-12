@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -174,7 +175,7 @@ func (c Client) Register(ctx context.Context, id, enrollment string, credentials
 }
 
 func (c Client) Candidates(ctx context.Context, id, token string) (Configuration, error) {
-	data, _, err := c.request(ctx, http.MethodGet, id, ICE, token, "", nil, http.StatusOK)
+	data, _, err := c.exchange(ctx, http.MethodGet, id, ICE, token, "", nil, http.StatusOK)
 	if err != nil {
 		return Configuration{}, err
 	}
@@ -184,16 +185,16 @@ func (c Client) Candidates(ctx context.Context, id, token string) (Configuration
 }
 
 func (c Client) Publish(ctx context.Context, id, direction, token string, box []byte) error {
-	_, _, err := c.request(ctx, http.MethodPut, id, direction, token, Binary, box, http.StatusNoContent)
+	_, _, err := c.exchange(ctx, http.MethodPut, id, direction, token, Binary, box, http.StatusNoContent)
 	return err
 }
 
 func (c Client) SetRestartLease(ctx context.Context, id, token string, active bool) error {
-	method := http.MethodPut
 	if !active {
-		method = http.MethodDelete
+		_, _, err := c.request(ctx, http.MethodDelete, id, RestartLease, token, "", nil, http.StatusNoContent)
+		return err
 	}
-	_, _, err := c.request(ctx, method, id, RestartLease, token, "", nil, http.StatusNoContent)
+	_, _, err := c.exchange(ctx, http.MethodPut, id, RestartLease, token, "", nil, http.StatusNoContent)
 	return err
 }
 
@@ -204,7 +205,7 @@ func (c Client) PollRestart(ctx context.Context, id, direction, token string) ([
 
 func (c Client) Await(ctx context.Context, id, direction, token string) ([]byte, error) {
 	for {
-		body, status, err := c.request(ctx, http.MethodGet, id, direction, token, "", nil,
+		body, status, err := c.exchange(ctx, http.MethodGet, id, direction, token, "", nil,
 			http.StatusOK, http.StatusNoContent)
 		if err != nil {
 			return nil, err
@@ -220,6 +221,42 @@ func (c Client) Await(ctx context.Context, id, direction, token string) ([]byte,
 		case <-timer.C:
 		}
 	}
+}
+
+// Only retry repeatable exchanges. A published SDP must reuse its exact sealed
+// bytes, otherwise the same room and round reject it as a conflicting message.
+func (c Client) exchange(ctx context.Context, method, id, suffix, token, content string, body []byte,
+	accepted ...int) ([]byte, int, error) {
+	if c.HTTP.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.HTTP.Timeout)
+		defer cancel()
+	}
+	for attempt := 1; ; attempt++ {
+		data, status, err := c.request(ctx, method, id, suffix, token, content, body, accepted...)
+		if err == nil || attempt >= 3 || !temporaryExchangeError(err) {
+			return data, status, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, 0, ctx.Err()
+		case <-time.After(time.Duration(attempt) * 250 * time.Millisecond):
+		}
+	}
+}
+
+func temporaryExchangeError(err error) bool {
+	var status *StatusError
+	if errors.As(err, &status) {
+		switch status.Code {
+		case http.StatusRequestTimeout, http.StatusInternalServerError, http.StatusBadGateway,
+			http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			return true
+		}
+		return false
+	}
+	var op *net.OpError
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &op)
 }
 
 func (c Client) request(ctx context.Context, method, id, suffix, token, content string, body []byte,

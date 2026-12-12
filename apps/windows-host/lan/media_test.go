@@ -2,14 +2,110 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"io"
+	"os"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/pion/webrtc/v4/pkg/media"
 )
+
+func TestCaptureStalledDuringFirstFrame(t *testing.T) {
+	if os.Getenv("ROMATE_TEST_PARTIAL_IDR") == "1" {
+		os.Stdout.WriteString("RMA1")
+		binary.Write(os.Stdout, binary.LittleEndian, []uint32{1280, 720, 256})
+		os.Stdout.Write([]byte{0, 0, 1, 0x65})
+		time.Sleep(30 * time.Second)
+		return
+	}
+	t.Setenv("ROMATE_TEST_PARTIAL_IDR", "1")
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	defer cancel()
+	source := processEncoder(executable, os.Stderr, "-test.run=^TestCaptureStalledDuringFirstFrame$")(0, newVideoQuality(), nil)
+	err = source(ctx, func(media.Sample) error {
+		t.Fatal("incomplete first frame was delivered")
+		return nil
+	})
+	if !errors.Is(err, errCaptureUnavailable) || ctx.Err() != nil {
+		t.Fatalf("first frame stall did not trigger capture retry: %v", err)
+	}
+}
+
+func TestCaptureTimeoutExcludesTransport(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, stop := context.WithCancelCause(t.Context())
+		defer stop(nil)
+		written := 0
+		deliver, disarm := watchCapture(ctx, stop, func(media.Sample) error {
+			time.Sleep(10 * time.Second)
+			written++
+			return nil
+		})
+		defer disarm()
+		for _, delay := range []time.Duration{7 * time.Second, 4 * time.Second} {
+			time.Sleep(delay)
+			if err := deliver(media.Sample{}); err != nil || ctx.Err() != nil {
+				t.Fatalf("capture interrupted during startup or slow send: %v, %v", err, ctx.Err())
+			}
+		}
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		if !errors.Is(context.Cause(ctx), errCaptureUnavailable) {
+			t.Fatalf("stalled capture not detected after delivery: %v", context.Cause(ctx))
+		}
+		if err := deliver(media.Sample{}); err == nil || written != 2 {
+			t.Fatal("late frame reached transport after capture timeout")
+		}
+	})
+}
+
+func TestCaptureCanceledDuringStartup(t *testing.T) {
+	ctx, stop := context.WithCancelCause(t.Context())
+	deliver, disarm := watchCapture(ctx, stop, func(media.Sample) error {
+		t.Fatal("frame delivered after cancellation")
+		return nil
+	})
+	defer disarm()
+	stop(nil)
+	if err := deliver(media.Sample{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected session cancellation, got %v", err)
+	}
+}
+
+func TestCaptureRetriesShareOneDisplayDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		session := &sessionRecovery{ctx: ctx, stop: cancel, input: newRemoteInput(ctx),
+			display: &displayState{displays: []captureDisplay{{name: "DISPLAY1"}}, pending: -1}}
+		session.start()
+		start, attempts := time.Now(), 0
+		err := session.playDisplays(ctx, func(string) mediaSource {
+			attempts++
+			return func(capture context.Context, _ func(media.Sample) error) error {
+				select {
+				case <-time.After(5 * time.Second): // DXGI returned no first frame.
+					return errCaptureUnavailable
+				case <-capture.Done():
+					return capture.Err()
+				}
+			}
+		}, nil, nil)
+		limit := 5*time.Second + displaySwitchLimit
+		if elapsed := time.Since(start); !errors.Is(err, context.Canceled) || attempts < 2 ||
+			elapsed < limit || elapsed > limit+heartbeatEvery {
+			t.Fatalf("capture retries = %d, elapsed = %v, err = %v", attempts, elapsed, err)
+		}
+	})
+}
 
 func TestDesktopIdleGapAdvancesRTPClock(t *testing.T) {
 	var stream bytes.Buffer
@@ -47,6 +143,65 @@ func TestDesktopIdleGapAdvancesRTPClock(t *testing.T) {
 	}
 	if regular := timestamps[2] - timestamps[1]; regular != 3000 {
 		t.Fatalf("RTP clock after idle = %d, want 3000 ticks", regular)
+	}
+}
+
+func TestEncoderGapCountsSlowPipeOnce(t *testing.T) {
+	for _, version := range []string{"RMA5", "RMA6", "RMA7"} {
+		t.Run(version, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				track, err := newVideoTrack()
+				if err != nil {
+					t.Fatal(err)
+				}
+				var stamps []uint32
+				read := func(gaps ...uint32) {
+					var stream bytes.Buffer
+					stream.WriteString(version)
+					words := []uint32{1280, 720, 0}
+					for _, gap := range gaps {
+						words = append(words, 4, qualityHigh, gap)
+						if version != "RMA5" {
+							words = append(words, qualityHigh)
+						}
+						if version == "RMA7" {
+							words = append(words, 2, 1280, 720)
+						}
+						words = append(words, 0x65010000)
+					}
+					if err := binary.Write(&stream, binary.LittleEndian, words); err != nil {
+						t.Fatal(err)
+					}
+					err := readVideoFrames(&stream, videoIndependent|videoResize, func(sample media.Sample, _, _ int, _ videoModes) error {
+						stamp, err := track.write(sample)
+						stamps = append(stamps, stamp)
+						if len(stamps) == 1 {
+							time.Sleep(550 * time.Millisecond) // The next picture is already in the pipe.
+						}
+						return err
+					})
+					if !errors.Is(err, io.EOF) {
+						t.Fatal(err)
+					}
+				}
+				if version == "RMA5" {
+					read(0, 0, 0)
+					if stamps[1]-stamps[0] != 49500 {
+						t.Fatal("legacy stream lost the host clock fallback")
+					}
+				} else {
+					read(0, 0, 490_000)
+					if stamps[2]-stamps[0] != 50099 {
+						t.Fatalf("slow pipe advanced RTP by %d ticks, want 50099", stamps[2]-stamps[0])
+					}
+				}
+				time.Sleep(600 * time.Millisecond)
+				read(0)
+				if stamps[3]-stamps[2] != 54000 {
+					t.Fatal("new capture did not preserve time across the restart")
+				}
+			})
+		})
 	}
 }
 

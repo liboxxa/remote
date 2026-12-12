@@ -59,6 +59,21 @@ assert.equal(report.decodedFps, null, 'do not calculate a rate across recovery')
 assert.equal(report.family, null, 'do not infer family when the address is masked');
 assert.equal(report.transportBytes, null);
 
+stats.reset();
+stats.sample(initial, audio, transport, pair, local, remote);
+const active = { ...initial, timestamp: 2350, packetsReceived: 2400, bytesReceived: 1_550_000, framesDecoded: 161 };
+const playing = { ...audio, timestamp: 2350, bytesReceived: 28_200 };
+report = stats.sample(active, playing, transport, pair, local, remote);
+assert.equal(report.decodedFps, 60);
+assert.equal(report.videoKbps, 8000);
+report = stats.sample(initial, audio, transport, pair, local, remote);
+assert.equal(report.decodedFps, null, 'a late getStats result is not a new measurement');
+report = stats.sample({ ...active, timestamp: 3700, packetsReceived: 2500, bytesReceived: 1_685_000 },
+    { ...playing, timestamp: 3700 }, transport, pair, local, remote);
+assert.equal(report.decodedFps, 0, 'a late result must not count old frames again during a stall');
+assert.equal(report.videoKbps, 800);
+assert.equal(report.audioKbps, 0);
+
 const traffic = vm.runInNewContext(source + '\nnew ReceiverTraffic();');
 const paths = new Map([
     ['local', local], ['remote', remote], ['turn1', { candidateType: 'relay' }], ['turn2', { candidateType: 'relay' }]

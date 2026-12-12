@@ -125,7 +125,7 @@ final class SignalHttp {
     HttpsURLConnection open(URI url, int timeout) throws IOException {
         var https = (HttpsURLConnection) url.toURL().openConnection(Proxy.NO_PROXY);
         https.setSSLSocketFactory(socketFactory);
-        https.setConnectTimeout(6000);
+        https.setConnectTimeout(Math.min(6000, timeout));
         https.setReadTimeout(timeout);
         https.setInstanceFollowRedirects(false);
         https.setUseCaches(false);

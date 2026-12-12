@@ -21,15 +21,16 @@
 
     async function startReceiver(data) {
         const attempt = ++connectionAttempt;
-        const fallback = [false, false, false, false, false, false];
-        const [hfr, qhd, tall, uhd, uhd60, uhd120] = await Promise.race([
-            Promise.all([
-                canDecode(1920, 1080, 120, '33', 26000000), canDecode(2560, 1440, 60, '33', 32000000),
-                canDecode(2560, 1600, 60, '33', 32000000), canDecode(3840, 2160, 30, '33', 36000000),
-                canDecode(3840, 2160, 60, '34', 50000000), canDecode(3840, 2160, 120, '3C', 80000000)
-            ]),
-            new Promise(resolve => setTimeout(() => resolve(fallback), 1500))
+        // One driver query can hang. Keep the other results within the same startup budget.
+        let timer;
+        const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(false), 1500); });
+        const probe = (...args) => Promise.race([canDecode(...args), timeout]);
+        const [hfr, qhd, tall, uhd, uhd60, uhd120] = await Promise.all([
+            probe(1920, 1080, 120, '33', 26000000), probe(2560, 1440, 60, '33', 32000000),
+            probe(2560, 1600, 60, '33', 32000000), probe(3840, 2160, 30, '33', 36000000),
+            probe(3840, 2160, 60, '34', 50000000), probe(3840, 2160, 120, '3C', 80000000)
         ]);
+        clearTimeout(timer);
         if (attempt !== connectionAttempt || !running) return;
         window.connectReceiver(1, data.servers || [], true, hfr || uhd120, true, uhd || uhd60 || uhd120,
             qhd || tall, uhd60 || uhd120, true, tall, data.playAudio, uhd120);

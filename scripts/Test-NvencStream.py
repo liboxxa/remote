@@ -8,6 +8,12 @@ import time
 from pathlib import Path
 
 
+def valid_pattern_gap(tier, gap):
+    # Non-idle RMA6 streams only report accumulated lateness beyond two frame intervals.
+    fps = (15, 24, 30, 120, 60)
+    return tier < len(fps) and (gap == 0 or 2_000_000 // fps[tier] <= gap <= 10_000_000)
+
+
 def verify(encoder):
     with subprocess.Popen([str(encoder), "--stream-test-pattern"],
                           env={**os.environ, "ROMATE_VIDEO_HFR": "0", "ROMATE_VIDEO_FHD": "0"},
@@ -96,7 +102,7 @@ def verify_software(encoder):
                 if len(header) != 16:
                     raise RuntimeError("The software encoder stopped before the frame header")
                 length, fps, gap, rate = struct.unpack("<4I", header)
-                if not 0 < length <= 1024 * 1024 or gap:
+                if not 0 < length <= 1024 * 1024 or not valid_pattern_gap(fps, gap):
                     raise RuntimeError("Invalid software H.264 frame")
                 data = child.stdout.read(length)
                 if len(data) != length:
@@ -202,6 +208,51 @@ def verify_full_resolution(encoder, high_refresh, independent=False, software=Fa
                             raise RuntimeError(f"60 FPS tier ({measured:.1f}) did not exceed the 30 FPS tier ({normal:.1f})")
                     return
             raise RuntimeError("The encoder did not return to 30 FPS in the same stream")
+        finally:
+            watchdog.cancel()
+            child.terminate()
+
+
+def verify_slow_pipe(encoder, software):
+    environment = {**os.environ, "ROMATE_VIDEO_SOFTWARE": str(int(software)), "ROMATE_VIDEO_FHD": "1",
+                   "ROMATE_VIDEO_HFR": "0", "ROMATE_VIDEO_SETTINGS": "1", "ROMATE_VIDEO_RESOLUTION": "0",
+                   "ROMATE_VIDEO_UHD": "0", "ROMATE_VIDEO_QHD": "0"}
+    with subprocess.Popen([str(encoder), "--stream-test-pattern"], env=environment,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+        watchdog = threading.Timer(20, child.kill)
+        watchdog.start()
+        try:
+            if child.stdout.read(16) != struct.pack("<4sIII", b"RMA6", 1920, 1080, 1):
+                raise RuntimeError("Expected a 1080p stream with independent rate and cadence")
+
+            def frame():
+                length, tier, gap, rate = struct.unpack("<4I", child.stdout.read(16))
+                if not 0 < length <= 1024 * 1024 or not valid_pattern_gap(tier, gap) or len(child.stdout.read(length)) != length:
+                    raise RuntimeError("Invalid frame on slow encoder pipe")
+                return tier, rate, gap
+
+            for tier, fps in ((2, 30), (4, 60)):
+                child.stdin.write(bytes((ord('E'), ord('F') + tier)))
+                child.stdin.flush()
+                for _ in range(12):
+                    if frame()[:2] == (tier, 4):
+                        break
+                else:
+                    raise RuntimeError(f"Slow pipe did not reach the requested {fps} FPS tier")
+                # Repeated short delays fill the pipe without a single long freeze.
+                for index in range(34):
+                    time.sleep(1 / fps + 0.025)
+                    actual, rate, gap = frame()
+                    if (actual, rate) != (tier, 4):
+                        raise RuntimeError("Encoder switched settings during the slow pipe test")
+                    if index == 5:
+                        started, media_time = time.monotonic(), 0
+                    elif index > 5:
+                        media_time += 1 / fps + gap / 1_000_000
+                elapsed = time.monotonic() - started
+                print(f"Slow pipe at {fps} FPS target: elapsed {elapsed:.3f}s, media clock {media_time:.3f}s.")
+                if abs(media_time - elapsed) > 0.15:
+                    raise RuntimeError("Video timestamps drifted away from the slow pipe")
         finally:
             watchdog.cancel()
             child.terminate()
@@ -337,7 +388,7 @@ def verify_uhd(encoder):
 
             def frame():
                 length, fps, gap, rate = struct.unpack("<IIII", child.stdout.read(16))
-                if not 0 < length <= 1024 * 1024 or fps != 2 or gap or rate != 2:
+                if not 0 < length <= 1024 * 1024 or fps != 2 or not valid_pattern_gap(fps, gap) or rate != 2:
                     raise RuntimeError("The UHD stream exceeded the negotiated 30 FPS mode")
                 return child.stdout.read(length)
 
@@ -422,7 +473,7 @@ def verify_large_60(encoder, uhd, tall=False):
 
             def frame():
                 length, fps, gap, rate = struct.unpack("<4I", child.stdout.read(16))
-                if not 0 < length <= 1024 * 1024 or gap or rate != 2:
+                if not 0 < length <= 1024 * 1024 or not valid_pattern_gap(fps, gap) or rate != 2:
                     raise RuntimeError("The 60 FPS stream did not keep its independent bitrate tier")
                 return fps, child.stdout.read(length)
 
@@ -501,6 +552,7 @@ if __name__ == "__main__":
     parser.add_argument("--full-hd60", action="store_true", help="also verify live 1920x1080 switching to 60 FPS")
     parser.add_argument("--idle", action="store_true", help="verify static, moving and manual pacing with timestamps")
     parser.add_argument("--independent", action="store_true", help="verify 120 FPS with an independent fixed bitrate")
+    parser.add_argument("--slow-pipe", action="store_true", help="check 30/60 FPS media timestamps during sustained slow reads")
     parser.add_argument("--uhd", action="store_true", help="verify the actual 4K 30 FPS H.264 picture dimensions")
     parser.add_argument("--resolution", action="store_true", help="verify live H.264 resolution changes and keyframes")
     parser.add_argument("--qhd60", action="store_true", help="verify native 1440p encoding at 60 FPS")
@@ -512,6 +564,8 @@ if __name__ == "__main__":
     if args.shared_cpu and (not args.software or args.uhd120):
         parser.error("--shared-cpu requires the --software 1080p check")
     encoder = args.encoder.resolve(strict=True)
+    if args.slow_pipe:
+        verify_slow_pipe(encoder, args.software)
     if args.uhd120:
         verify_uhd120(encoder, args.software)
     elif args.software:

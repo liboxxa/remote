@@ -126,6 +126,8 @@ public class ControllerActivity extends Activity {
     private String qualityOptions = "a012";
     private int appliedQuality = -1;
     private int appliedFps = -1;
+    private AlertDialog videoSettingDialog;
+    private boolean showingFps;
     private String resolutionMode = "";
     private String resolutionSize = "";
     private float highRefreshRate;
@@ -676,18 +678,19 @@ public class ControllerActivity extends Activity {
         offerWorker.execute(() -> {
             try {
                 String ice = offered.iceServers().toString();
+                // Cover the highest bitrate the host may send at each advertised size and cadence.
                 boolean canReceiveHighRefresh = offer120 && supportsAvcDecoder(
-                        1920, 1080, 120, 14_000_000, MediaCodecInfo.CodecProfileLevel.AVCLevel51, true);
+                        1920, 1080, 120, 26_000_000, MediaCodecInfo.CodecProfileLevel.AVCLevel51, true);
                 boolean canReceiveFullHD = supportsAvcDecoder(
-                        1920, 1080, 60, 8_000_000, MediaCodecInfo.CodecProfileLevel.AVCLevel42, false);
+                        1920, 1080, 60, 16_000_000, MediaCodecInfo.CodecProfileLevel.AVCLevel42, false);
                 boolean canReceiveUltraHD = supportsAvcDecoder(
-                        3840, 2160, 30, 18_000_000, MediaCodecInfo.CodecProfileLevel.AVCLevel51, false);
+                        3840, 2160, 30, 36_000_000, MediaCodecInfo.CodecProfileLevel.AVCLevel51, false);
                 boolean canReceiveQuadHD = supportsAvcDecoder(
-                        2560, 1440, 60, 18_000_000, MediaCodecInfo.CodecProfileLevel.AVCLevel51, false);
+                        2560, 1440, 60, 32_000_000, MediaCodecInfo.CodecProfileLevel.AVCLevel51, false);
                 boolean canReceiveQHD1600 = canReceiveQuadHD && supportsAvcDecoder(
                         2560, 1600, 60, 32_000_000, MediaCodecInfo.CodecProfileLevel.AVCLevel51, false);
                 boolean canReceiveUltraHD60 = canReceiveUltraHD && supportsAvcDecoder(
-                        3840, 2160, 60, 32_000_000, MediaCodecInfo.CodecProfileLevel.AVCLevel52, true);
+                        3840, 2160, 60, 50_000_000, MediaCodecInfo.CodecProfileLevel.AVCLevel52, true);
                 boolean canReceiveUltraHD120 = canReceiveHighRefresh && canReceiveUltraHD60 && supportsAvcDecoder(
                         3840, 2160, 120, 80_000_000, MediaCodecInfo.CodecProfileLevel.AVCLevel6, true);
                 runOnUiThread(() -> {
@@ -769,6 +772,7 @@ public class ControllerActivity extends Activity {
         qualityOptions = "a012";
         appliedQuality = -1;
         appliedFps = -1;
+        if (videoSettingDialog != null) videoSettingDialog.dismiss();
         setPreferredRefreshRate(0);
         qualityButton.setVisibility(View.GONE);
         fpsButton.setVisibility(View.GONE);
@@ -837,14 +841,18 @@ public class ControllerActivity extends Activity {
         String options = qualityOptions;
         int id = generation;
         String[] labels = options.chars().mapToObj(value -> names[QUALITY_MODES.indexOf(value)]).toArray(String[]::new);
-        new AlertDialog.Builder(this).setTitle("当前" + title + " · " + names[applied + 1])
+        showingFps = setting.equals("fps");
+        videoSettingDialog = new AlertDialog.Builder(this).setTitle("当前" + title + " · " + names[applied + 1])
                 .setSingleChoiceItems(labels, options.indexOf(selected), (dialog, option) -> {
                     dialog.dismiss();
                     if (id == generation && current != null) {
                         receiver.evaluateJavascript("window.setReceiverVideoSetting(" + id + ",'" + setting + "','"
                                 + options.charAt(option) + "')", null);
                     }
-                }).setNegativeButton("关闭", null).show();
+                }).setNegativeButton("关闭", null)
+                .setOnDismissListener(dialog -> {
+                    if (dialog == videoSettingDialog) videoSettingDialog = null;
+                }).show();
     }
 
     private void showDisplays() {
@@ -891,7 +899,7 @@ public class ControllerActivity extends Activity {
                 var video = capabilities.getVideoCapabilities();
                 if (video == null || !video.areSizeAndRateSupported(width, height, frameRate)
                         || !video.getBitrateRange().contains(bitRate)) continue;
-                if (width == 3840 && frameRate == 60) {
+                if (width == 3840 && frameRate >= 60) {
                     var required = new MediaCodecInfo.VideoCapabilities.PerformancePoint(width, height, frameRate);
                     var points = video.getSupportedPerformancePoints();
                     if (points == null || points.stream().noneMatch(point -> point.covers(required))) continue;
@@ -1440,6 +1448,10 @@ public class ControllerActivity extends Activity {
                 qualityOptions = options;
                 appliedQuality = appliedRate;
                 ControllerActivity.this.appliedFps = appliedFps;
+                if (videoSettingDialog != null) {
+                    videoSettingDialog.setTitle(showingFps ? "当前帧率 · " + FPS_LABELS[appliedFps + 1]
+                            : "当前画质 · " + RATE_LABELS[appliedRate + 1]);
+                }
                 setPreferredRefreshRate(appliedFps == 3 && !recovering ? highRefreshRate : 0);
                 qualityButton.setEnabled(!recovering);
                 fpsButton.setEnabled(!recovering);

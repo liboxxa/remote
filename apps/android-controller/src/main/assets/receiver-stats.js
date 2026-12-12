@@ -13,9 +13,13 @@ class ReceiverStats {
         const videoDelta = statsDelta(video, this.previousVideo);
         const audioDelta = statsDelta(audio, this.previousAudio);
         const samePair = pair && pair.id === this.previousPair;
-        this.previousVideo = video;
-        this.previousAudio = audio;
-        this.previousPair = pair?.id;
+        // A delayed getStats result must not move the baseline back and count
+        // the same frames twice when decoding stalls in the next window.
+        if (!videoDelta.stale) {
+            this.previousVideo = video;
+            this.previousPair = pair?.id;
+        }
+        if (!audioDelta.stale) this.previousAudio = audio;
 
         const path = local?.candidateType === 'relay' || remote?.candidateType === 'relay'
             ? 'relay' : (local?.candidateType && remote?.candidateType ? 'direct' : '');
@@ -83,7 +87,8 @@ class ReceiverTraffic {
 
 function statsDelta(current, previous) {
     const elapsed = current?.timestamp - previous?.timestamp;
-    const comparable = current?.id === previous?.id && elapsed > 0 && elapsed <= 3000;
+    const sameStream = current?.id === previous?.id;
+    const comparable = sameStream && elapsed > 0 && elapsed <= 3000;
     function read(field, allowNegative = false) {
         if (!comparable) return NaN;
         const before = previous[field];
@@ -92,7 +97,7 @@ function statsDelta(current, previous) {
             (!allowNegative && (before < 0 || after < before))) return NaN;
         return Math.max(0, after - before);
     }
-    return { elapsed: comparable ? elapsed : NaN, read };
+    return { elapsed: comparable ? elapsed : NaN, stale: sameStream && elapsed <= 0, read };
 }
 
 function statsNumber(value) {

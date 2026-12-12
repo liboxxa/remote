@@ -3,6 +3,23 @@
 #include "../../apps/windows-host/nvenc_probe.cpp"
 #undef main
 
+// A successful software 4K120 probe must not hide a usable 4K60 device.
+static_assert([] {
+    constexpr std::array choices{
+        MediaMode{true, ultraHDMode | ultraHD60Mode | ultraHD120Mode, ultraHDSize, 60, 120},
+        MediaMode{false, ultraHDMode, ultraHDSize, 51, 30},
+        MediaMode{true, ultraHDMode | ultraHD60Mode, ultraHDSize, 52, 60},
+    };
+    int selected = 0;
+    auto probe = [&](const MediaMode& mode, const int* hardware) {
+        if (hardware && *hardware < static_cast<int>(mode.fps)) return false;
+        selected = mode.offered ? (hardware ? *hardware : -static_cast<int>(mode.fps)) : 0;
+        return true;
+    };
+    return selectMediaMode(choices, std::array{30, 60}, probe) && selected == 60 &&
+           selectMediaMode(choices, std::array{30}, probe) && selected == -120;
+}());
+
 class FirstFrameOnly : public std::streambuf {
 public:
     explicit FirstFrameOnly(std::streambuf* destination) : destination_(destination) {}

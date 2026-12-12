@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
-	"sync/atomic"
 	"time"
 
 	"github.com/pion/webrtc/v4/pkg/media"
@@ -26,6 +25,7 @@ type videoEncoder func(videoModes, *videoQuality, func(string) bool) mediaSource
 type videoFrameInfo struct {
 	gap                       time.Duration
 	resolution, width, height uint32
+	encoderTimed              bool
 }
 
 type sessionSources struct {
@@ -92,7 +92,7 @@ func processEncoder(executable string, diagnostics io.Writer, options ...string)
 				}
 				if modes&videoResize != 0 {
 					var resolution int
-					resolutionStatus, resolution = quality.resolutionFrame(sample.Metadata.(videoFrameInfo))
+					resolutionStatus, resolution = quality.resolutionFrame(sample.Metadata.(videoFrameInfo), sample.Duration)
 					if resolution != requestedResolution {
 						command = append(command, byte('K'+resolution))
 						requestedResolution = resolution
@@ -126,6 +126,27 @@ func processEncoder(executable string, diagnostics io.Writer, options ...string)
 			})
 		}, options...)
 	}
+}
+
+func watchCapture(ctx context.Context, stop context.CancelCauseFunc, write func(media.Sample) error) (func(media.Sample) error, func()) {
+	// Allow encoder initialization and DXGI's five-second first-picture wait.
+	// After startup even idle desktops deliver a complete frame every 250 ms.
+	timer := time.AfterFunc(8*time.Second, func() { stop(errCaptureUnavailable) })
+	deliver := func(sample media.Sample) error {
+		// A slow transport is not a capture failure. Never reset an expired timer.
+		if !timer.Stop() {
+			return errCaptureUnavailable
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := write(sample); err != nil {
+			return err
+		}
+		timer.Reset(5 * time.Second)
+		return nil
+	}
+	return deliver, func() { timer.Stop() }
 }
 
 func processMedia(executable string, diagnostics io.Writer, commands bool, modes videoModes,
@@ -199,33 +220,9 @@ func processMedia(executable string, diagnostics io.Writer, commands bool, modes
 		}
 		deliver := write
 		if commands {
-			// Idle desktops still produce a frame every 250 ms. Only time reads between
-			// completed frames, so encoder startup and a slow transport do not trigger a restart.
-			start := time.Now()
-			var waitingSince atomic.Int64
-			go func() {
-				ticker := time.NewTicker(time.Second)
-				defer ticker.Stop()
-				for {
-					select {
-					case <-childCtx.Done():
-						return
-					case <-ticker.C:
-						since := waitingSince.Load()
-						if since > 0 && time.Since(start)-time.Duration(since) >= 5*time.Second &&
-							waitingSince.CompareAndSwap(since, -1) {
-							stop(errCaptureUnavailable)
-							return
-						}
-					}
-				}
-			}()
-			deliver = func(sample media.Sample) error {
-				waitingSince.Store(0)
-				err := write(sample)
-				waitingSince.Store(int64(time.Since(start)))
-				return err
-			}
+			var disarm func()
+			deliver, disarm = watchCapture(childCtx, stop, write)
+			defer disarm()
 		}
 		readErr := read(stream, input, deliver)
 		stop(nil)
@@ -325,6 +322,7 @@ func readVideoFrames(input io.Reader, offered videoModes, write func(media.Sampl
 	if version == "RMA7" {
 		headerSize = len(fields)
 	}
+	first := true
 	for {
 		if _, err := io.ReadFull(input, fields[:headerSize]); err != nil {
 			return err
@@ -353,6 +351,9 @@ func readVideoFrames(input io.Reader, offered videoModes, write func(media.Sampl
 		}
 		appliedRate := -1
 		if headerSize >= 16 {
+			// RMA6/7 account for pipe backpressure in the encoder clock. Only
+			// the first picture needs the host to bridge a capture restart.
+			picture.encoderTimed = !first
 			rate := binary.LittleEndian.Uint32(fields[12:16])
 			if !modes.supports(rate) {
 				return errors.New("invalid encoder bitrate tier")
@@ -367,7 +368,7 @@ func readVideoFrames(input io.Reader, offered videoModes, write func(media.Sampl
 				return errors.New("invalid encoder resolution")
 			}
 		}
-		if picture.gap != 0 || version == "RMA7" {
+		if picture.gap != 0 || picture.encoderTimed || version == "RMA7" {
 			sample.Metadata = picture
 		}
 		sample.Data = make([]byte, size)
@@ -377,6 +378,7 @@ func readVideoFrames(input io.Reader, offered videoModes, write func(media.Sampl
 		if err := write(sample, applied, appliedRate, modes); err != nil {
 			return err
 		}
+		first = false
 	}
 }
 

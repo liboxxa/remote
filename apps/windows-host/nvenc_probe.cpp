@@ -112,6 +112,29 @@ constexpr FrameSize quadHDSize{2560, 1440};
 constexpr FrameSize ultraHDSize{3840, 2160};
 using Clock = std::chrono::steady_clock;
 
+struct MediaMode {
+    bool offered;
+    unsigned flags;
+    FrameSize limit;
+    unsigned level;
+    unsigned fps;
+};
+
+// Probe the full hardware ladder before accepting a CPU-only top mode.
+// One successful software IDR does not prove sustained high-refresh encoding.
+constexpr bool selectMediaMode(const auto& choices, const auto& hardware, auto probe) {
+    for (const auto& choice : choices) {
+        if (!choice.offered) continue;
+        for (const auto& encoder : hardware) {
+            if (probe(choice, &encoder)) return true;
+        }
+    }
+    for (const auto& choice : choices) {
+        if (choice.offered && probe(choice, nullptr)) return true;
+    }
+    return false;
+}
+
 bool enabled(const wchar_t* name) {
     wchar_t preference[2]{};
     return GetEnvironmentVariableW(name, preference, 2) == 1 && preference[0] == L'1';
@@ -728,40 +751,43 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
         catch (const std::exception& e) { std::cerr << e.what() << '\n'; }
     }
     const CLSID* mfBackend = nullptr;
-    const auto tryMediaMode = [&](unsigned flags, FrameSize maximum, unsigned level, unsigned cadence) {
-        if (fallback) return;
+    const auto probeDeadline = Clock::now() + std::chrono::seconds(3);
+    const auto tryMediaMode = [&](const MediaMode& choice, const CLSID* hardware) {
+        const auto& [offered, flags, maximum, level, cadence] = choice;
         const auto picture = fitStream(desktopSize, maximum);
         const auto quality = streamQuality(flags, defaultQuality, defaultQuality);
-        for (size_t i = 0; i <= mfHardware.size(); ++i) {
-            const CLSID* hardware = i < mfHardware.size() ? &mfHardware[i] : nullptr;
-            try {
-                auto candidate = std::make_unique<SoftwareH264>(device.Get(), picture.width, picture.height,
-                                                                quality.bitrate, quality.fps, level, cadence, hardware);
-                candidate->verifyOutput(device.Get(), context.Get());
-                fallback = std::move(candidate);
-                modes = flags;
-                mfLevel = level;
-                mfCadence = cadence;
-                mfBackend = hardware;
-                std::cerr << "Media Foundation selected " << (hardware ? "hardware" : "software")
-                          << " H.264 at " << picture.width << 'x' << picture.height << " up to " << cadence << " FPS\n";
-                return;
-            } catch (const std::exception& e) {
-                std::cerr << "Media Foundation " << picture.width << 'x' << picture.height << '@' << cadence
-                          << " unavailable: " << e.what() << '\n';
-            }
+        if (hardware && Clock::now() >= probeDeadline) return false;
+        try {
+            auto candidate = std::make_unique<SoftwareH264>(device.Get(), picture.width, picture.height,
+                                                            quality.bitrate, quality.fps, level, cadence, hardware);
+            candidate->verifyOutput(device.Get(), context.Get());
+            fallback = std::move(candidate);
+            modes = flags;
+            mfLevel = level;
+            mfCadence = cadence;
+            mfBackend = hardware;
+            std::cerr << "Media Foundation selected " << (hardware ? "hardware" : "software")
+                      << " H.264 at " << picture.width << 'x' << picture.height << " up to " << cadence << " FPS\n";
+            return true;
+        } catch (const std::exception& e) {
+            std::cerr << "Media Foundation " << picture.width << 'x' << picture.height << '@' << cadence
+                      << " unavailable: " << e.what() << '\n';
+            return false;
         }
     };
     if (software) {
-        if (ultraHDRequested && (nativeUHD || (wantsUHD120 && largeSource))) {
-            if (wantsUHD120) tryMediaMode(ultraHDMode | ultraHD60Mode | ultraHD120Mode, ultraHDSize, 60, 120);
-            if (ultraHD60Requested && supports60Hz) tryMediaMode(ultraHDMode | ultraHD60Mode, ultraHDSize, 52, 60);
-            tryMediaMode(ultraHDMode, ultraHDSize, 51, 30);
+        const bool uhd = ultraHDRequested && (nativeUHD || (wantsUHD120 && largeSource));
+        const std::array choices{
+            MediaMode{uhd && wantsUHD120, ultraHDMode | ultraHD60Mode | ultraHD120Mode, ultraHDSize, 60, 120},
+            MediaMode{uhd && ultraHD60Requested && supports60Hz, ultraHDMode | ultraHD60Mode, ultraHDSize, 52, 60},
+            MediaMode{fullHDRequested && highRefreshSource, fullHDMode | highRefreshMode, fullHDSize, 51, 120},
+            MediaMode{quadHDRequested && largeSource && supports60Hz, quadHDMode, quadLimit, 51, 60},
+            MediaMode{uhd, ultraHDMode, ultraHDSize, 51, 30},
+            MediaMode{fullHDRequested && supports60Hz, fullHDMode, fullHDSize, 42, 60},
+        };
+        if (!selectMediaMode(choices, mfHardware, tryMediaMode) && !mfHardware.empty()) {
+            selectMediaMode(std::array{MediaMode{true, 0, {1280, 720}, 31, 30}}, mfHardware, tryMediaMode);
         }
-        if (quadHDRequested && largeSource && supports60Hz) tryMediaMode(quadHDMode, quadLimit, 51, 60);
-        if (fullHDRequested && highRefreshSource) tryMediaMode(fullHDMode | highRefreshMode, fullHDSize, 51, 120);
-        if (fullHDRequested && supports60Hz) tryMediaMode(fullHDMode, fullHDSize, 42, 60);
-        if (!mfHardware.empty()) tryMediaMode(0, FrameSize{1280, 720}, 31, 30);
     }
     const FrameSize limit = modes & ultraHDMode ? ultraHDSize : modes & quadHDMode ? quadLimit :
         modes ? fullHDSize : FrameSize{1280, 720};
@@ -846,6 +872,7 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
             waitUntil(nextFrame, timer.get());
             readCommands(commands, modes, independent, resize, requested, forceIdr, automatic);
             if (requested != attempted) {
+                const bool newRateTarget = requested.rate != attempted.rate || requested.resolution != attempted.resolution;
                 attempted = requested;
                 Quality quality = streamQuality(modes, requested.rate, requested.fps);
                 if (resize && requested.rate == 0 && requested.resolution < 2) {
@@ -858,24 +885,30 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
                 if (requested != applied) {
                     if (!software) {
                         accepted = reconfigure(session, quality, target);
-                    } else if (changeSize) {
+                    } else if (!changeSize && fallback->changeRate(quality.bitrate, quality.fps)) {
+                        accepted = true;
+                    } else if (changeSize || newRateTarget) {
+                        // Some MFTs only accept bitrate at setup. Keep the live instance until the replacement emits an IDR.
                         try {
                             auto candidate = std::make_unique<SoftwareH264>(device.Get(), target.width, target.height,
                                                                       quality.bitrate, quality.fps, mfLevel, mfCadence, mfBackend);
                             candidate->verifyOutput(device.Get(), context.Get());
                             fallback = std::move(candidate);
+                            forceIdr = true;
                             accepted = true;
                         } catch (const std::exception& e) {
-                            std::cerr << "Software encoder kept previous resolution: " << e.what() << '\n';
+                            std::cerr << "Media Foundation kept previous encoder: " << e.what() << '\n';
                         }
-                    } else {
-                        accepted = fallback->changeRate(quality.bitrate, quality.fps);
                     }
                 }
                 if (accepted) {
                     resized = changeSize;
                     applied = requested;
                     forceIdr |= resized;
+                } else if (software && independent && !changeSize) {
+                    // A single-session driver can still follow the selected cadence at its previous bitrate.
+                    fallback->setCadence(quality.fps);
+                    applied.fps = requested.fps;
                 }
             }
         }
@@ -898,7 +931,7 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
             haveDesktop |= updated;
             if (!updated && (!streaming || !haveDesktop)) {
                 if (streaming && Clock::now() >= deadline) {
-                    throw std::runtime_error("No desktop frame before capture timeout");
+                    throw CaptureUnavailable("No desktop frame before capture timeout");
                 }
                 continue;
             }
@@ -932,8 +965,9 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
                 if (skipped) {
                     extra = late;
                     clockDebt = {};
-                } else if (independent && applied.fps == highRefreshQuality && lastInterval == frameInterval) {
-                    // A CPU-limited sender must not timestamp 45 actual pictures as 120 per second.
+                } else if (independent) {
+                    // Slow encoding or a backed-up pipe can miss the target at any cadence.
+                    // Absorb normal scheduler jitter before advancing the RTP clock.
                     clockDebt = std::max(-frameInterval, clockDebt + late);
                     if (clockDebt > frameInterval * 2) {
                         extra = clockDebt;
