@@ -1,5 +1,9 @@
 # 交接
 
+2026-12-18 已发布 **0.1.49**（Android versionCode 51）。产品源码 `92e7671`，签发物在 `out/release/0.1.49`，公网回读件在 `out/rehearsal-0.1.49/public`。发布后已从公网验签并核对三件制品。Windows 0.1.48 自检验证提示和 MSI 下载，未更换用户安装。隔离 Android 模拟器完成应用内升级和重启后的版本、摘要检查。参见[实测与摘要](PERFORMANCE.md#2026-12-18--0149-发布核验)。`88bfa4e` 仅修复 Windows 测试夹具日志并发读取，不进入产品包。
+
+发布时信令健康检查返回 HTTP 204，当前客户端固定的信令证书于北京时间 2027-01-09 13:36 到期。迁移或续期需提前安排并核对旧客户端兼容性。此次仅更新分发制品，未改生产配置或重启服务。原信令证书迁移的 Git stash 保留。
+
 按[双端直连、换路和纯 CPU 兼容性](TEST_PLAN.md#双端直连换路和纯-cpu-兼容性)复测。首个视频统计的时间包含上报时机，记录控制端点击、实际解码、主机输入和画面返回时要分开计时。4K 测试图长测保留同一连接的逐秒统计。现场卡顿应先确认是断开、主机采集停滞、网络拥塞或接收端解码跟不上，再检查当前显示器、编码后端、实际生效档位和恢复时长。
 
 异地网络需分别记录首次路径和换路后路径。两端更新后重连才能启用可靠暂停和六字段解码反馈。后续在 Intel、AMD、基本显示驱动和实体 Android 上比较相同负载，保留原屏授权、输入同步及安全桌面边界。兼容性环境变量仅用于单进程诊断，发版目录不包含测试替身。
@@ -49,7 +53,7 @@ Windows CI 的软件编码日志分别报告同一条全高清码流在 60 和 3
 - 0.1.33 的控制端由 `ReceiverTraffic` 从 WebRTC 取数据，Windows 被控端通过 Go 的 `traffic` 本机事件上报。查历史时 Android 读取 `session-traffic-v1`，Windows 读取配置目录下 `traffic-history.json`。路径身份只在内存中用于采样。 [流量口径](NETWORK_DESIGN.md#会话流量统计)
 - 0.1.34 的 `ControllerActivity` 在 `onPause` 释放输入和暂停剪贴板，在 `onStop` 结束不可见会话。两个 Android 会话活动均处理外设配置变化。`cursor_shape_windows.go` 从普通 Windows 桌面提取光标，独立可靠通道按形状变化发给 WebView。 [输入与光标](TEST_PLAN.md#外接鼠标与远端光标) · [画质实测](PERFORMANCE.md#2026-12-11--高清和超清文字)
 - 0.1.35 的 `desktop-input.js` 用 Windows 坐标和原生位图绘制单一指针，已处理输入的轮次和序号用来校准下一次触控起点。Windows 0.1.33 及更早版本仅提供坐标，新接收端在该组合下等候原生形状。NVENC 高清和超清保持 H.264 及独立帧率设置。 [光标协议](PROTOCOL.md#会话光标位置) · [画质实测](PERFORMANCE.md#2026-12-11--高清与超清档码率复测)
-- 公网试用版本为 0.1.35。独立的 `romate-release` systemd 服务在 TCP 8444 读取 `/srv/romate-updates`。发布用 `romate-release publish` 验证离线签名和实际包后切换公开清单。0.1.24 起用 `config -spki-cert` 固定更新 TLS 公钥，可使用同一 TLS 私钥续签。公网仍使用原证书供旧包迁移。正式签名、信令 TLS 迁移与长期系统信任证书仍待设置。 [构建](BUILD_GUIDE.md#签名更新包) · [部署](DEPLOYMENT.md#更新分发服务)
+- 独立的 `romate-release` systemd 服务在 TCP 8444 读取 `/srv/romate-updates`。发布用 `romate-release publish` 验证离线签名和实际包后切换公开清单。0.1.24 起用 `config -spki-cert` 固定更新 TLS 公钥，可使用同一 TLS 私钥续签。正式签名、信令 TLS 迁移与长期系统信任证书仍待设置。 [构建](BUILD_GUIDE.md#签名更新包) · [部署](DEPLOYMENT.md#更新分发服务)
 - 0.1.26 在 `receiver.js` 提前完成候选齐备的收集，`cursor.go` 发布共享显示器内的物理光标，`desktop-input.js` 映射到实际画面。外接鼠标自动切换检测位于 Android `ControllerActivity`。质量复验用 `Test-NvencTextQuality.py` 和同样包含字形夹具的调参前基线，其他分辨率与帧率用 `Test-NvencStream.py`。 [复验步骤](TEST_PLAN.md#外接鼠标与远端光标) · [画质实测](PERFORMANCE.md#2026-12-10-桌面小字清晰度)
 - 0.1.25 改进原会话换路，在信令提供 TURN 时可在 ICE Restart 中尝试中继，并记录首帧与恢复阶段。测试从直连切到 TURN TCP 后持续解码并保留既有授权。信令续签的未完成改动保留在标题为「romate: 暂存信令证书续签开发」的 Git stash。 [测试](TEST_PLAN.md#turn-中继兜底)
 - 0.1.23 的 WPF 更新窗口独立使用浅色背景，避免透明主窗口引起的黑底。`--version-appearance` 自检覆盖实际模态窗口和首页右下角版本号。Android 首页版本取自安装包元数据，放在设备列表滚动区下方。 [验收](TEST_PLAN.md#版本界面)
