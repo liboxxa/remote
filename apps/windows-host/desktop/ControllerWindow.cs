@@ -68,6 +68,8 @@ namespace Romate.Desktop
         private Process worker;
         private StreamWriter commands;
         private Task browserSetup;
+        private string browserFolder;
+        private object pendingCandidates;
         private int generation;
         private TrafficHistory.Record traffic;
         private bool ended, starting, sharing, peerSync, closingBrowser, closeReady;
@@ -135,7 +137,14 @@ namespace Romate.Desktop
             sound.Checked += delegate { Post("audio", true); };
             sound.Unchecked += delegate { Post("audio", false); };
             clipboard.Tick += delegate { PollClipboard(); };
-            Loaded += delegate { if (codeInput.Text.Length != 0) Start(true, false); else codeInput.Focus(); };
+            System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged += NetworkAddressChanged;
+            Loaded += delegate {
+                // Prepare only the embedded local page. No peer, credentials or
+                // directory lookup until the user initiates a connection.
+                if (browserSetup == null) browserSetup = SetupBrowser();
+                if (codeInput.Text.Length != 0) Start(true, false);
+                else codeInput.Focus();
+            };
             Closing += async delegate(object sender, System.ComponentModel.CancelEventArgs args) {
                 if (closeReady || browser.CoreWebView2 == null || !sharing) return;
                 args.Cancel = true;
@@ -148,7 +157,21 @@ namespace Romate.Desktop
                 closeReady = true;
                 Close();
             };
-            Closed += delegate { ended = true; pageReady.TrySetCanceled(); Finish("", true); browser.Dispose(); };
+            Closed += delegate {
+                System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged -= NetworkAddressChanged;
+                ended = true; pageReady.TrySetCanceled(); Finish("", true); browser.Dispose();
+                // The WebView2 browser process can still be flushing this profile.
+                if (browserFolder != null) {
+                    try { Directory.SetLastWriteTimeUtc(browserFolder, DateTime.UtcNow); }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
+            };
+        }
+
+        private void NetworkAddressChanged(object sender, EventArgs args)
+        {
+            Dispatcher.BeginInvoke(new Action(() => { if (sharing && !ended) Post("network-change", null); }));
         }
 
         private async void Start(bool automatic, bool approval)
@@ -171,8 +194,10 @@ namespace Romate.Desktop
             disconnect.IsEnabled = true;
             status.Text = "正在连接…";
             try {
-                await (browserSetup ?? (browserSetup = SetupBrowser()));
-                if (ended || !starting || generation != attempt) return;
+                var loading = browserSetup ?? (browserSetup = SetupBrowser());
+                if (loading.IsCompleted) await loading;
+                // After explicit connection, overlap the directory round trips
+                // with WebView2 startup. No SDP can leave until the page is ready.
                 var process = new Process { StartInfo = new ProcessStartInfo(program, "-controller-ui") {
                     UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true,
                     StandardOutputEncoding = Encoding.UTF8, WorkingDirectory = Path.GetDirectoryName(program)
@@ -190,17 +215,37 @@ namespace Romate.Desktop
                 Write(new { Signal = signal, Certificate = certificate, Profile = profile, Code = code,
                     Password = secret, Automatic = automatic });
                 password.Clear();
+                secret = "";
+                if (await Task.WhenAny(loading, Task.Delay(20000)) != loading) {
+                    if (!ended && generation == attempt) Finish("接收页面启动超时，请重试。", false);
+                    return;
+                }
+                await loading;
+                if (!ended && worker == process && generation == attempt) StartReceiverIfReady();
             } catch (Exception error) {
                 if (!ended && generation == attempt) Finish(error is WebView2RuntimeNotFoundException ?
                     "此电脑需要安装 Microsoft Edge WebView2 运行时。" : "无法启动远程控制窗口。", false);
             } finally { if (generation == attempt) starting = false; }
         }
 
+        // A quick reopen while the last runtime is shutting down can block
+        // EnsureCoreWebView2Async for five seconds. Bound the cache to two
+        // folders. Neither contains the device identity or saved credentials.
+        internal static string BrowserDirectory(string profile)
+        {
+            var primary = Path.Combine(profile, "controller-web");
+            var alternate = primary + "-2";
+            var last = Directory.GetLastWriteTimeUtc(primary);
+            return last > DateTime.UtcNow.AddSeconds(-10) && last > Directory.GetLastWriteTimeUtc(alternate)
+                ? alternate : primary;
+        }
+
         private async Task SetupBrowser()
         {
             if (browser.CoreWebView2 != null) { await pageReady.Task; return; }
             var options = new CoreWebView2EnvironmentOptions("--autoplay-policy=no-user-gesture-required");
-            var environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(profile, "controller-web"), options);
+            browserFolder = BrowserDirectory(profile);
+            var environment = await CoreWebView2Environment.CreateAsync(null, browserFolder, options);
             if (ended) return;
             await browser.EnsureCoreWebView2Async(environment);
             if (ended) return;
@@ -238,6 +283,14 @@ namespace Romate.Desktop
             await pageReady.Task;
         }
 
+        private void StartReceiverIfReady()
+        {
+            if (pendingCandidates == null || pageReady.Task.Status != TaskStatus.RanToCompletion) return;
+            browser.Visibility = Visibility.Visible;
+            Post("candidates", pendingCandidates);
+            pendingCandidates = null;
+        }
+
         private void Receive(Process source, string data)
         {
             if (source != worker || ended) return;
@@ -252,13 +305,14 @@ namespace Romate.Desktop
                     break;
                 case "status": status.Text = value as string; break;
                 case "candidates":
-                    browser.Visibility = Visibility.Visible;
-                    Post("candidates", new { servers = value, playAudio = autoPlayAudio() });
+                    pendingCandidates = new { servers = value, playAudio = autoPlayAudio(), attempt = generation };
+                    StartReceiverIfReady();
                     break;
                 case "answer":
                 case "restart-ready":
                 case "restart-candidates":
                 case "restart-defer":
+                case "restart-disabled":
                 case "restart-answer": Post(Text(message, "type"), value); break;
             }
         }
@@ -296,6 +350,8 @@ namespace Romate.Desktop
             if (args.Source != Page || worker == null || ended) return;
             var message = Parse(args.WebMessageAsJson);
             if (message == null) return;
+            object attempt;
+            if (!message.TryGetValue("attempt", out attempt) || !(attempt is int) || (int)attempt != generation) return;
             string kind = Text(message, "type");
             string value = Text(message, "value");
             switch (kind) {
@@ -414,6 +470,7 @@ namespace Romate.Desktop
             traffic = null;
             trafficStatus.Visibility = Visibility.Collapsed;
             starting = false;
+            pendingCandidates = null;
             generation++;
             if (release || worker != null) Post("stop", null);
             var current = worker;

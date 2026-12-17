@@ -15,7 +15,6 @@ import java.util.Base64;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
-import javax.net.ssl.SSLException;
 
 final class WanOffer implements SessionOffer {
     private static final long REQUEST_TIMEOUT = TimeUnit.SECONDS.toNanos(16);
@@ -70,6 +69,13 @@ final class WanOffer implements SessionOffer {
         return new JSONObject(response.utf8()).getJSONArray("iceServers");
     }
 
+    private static boolean temporaryStatus(int status) {
+        return switch (status) {
+            case 408, 500, 502, 503, 504 -> true;
+            default -> false;
+        };
+    }
+
     // 初次协商按同一份密文重发。重新签名或加密会被会合服务视为覆盖已有消息。
     private SignalHttp.Reply initialRequest(String route, String token, byte[] box, int limit, long budgetNanos)
             throws IOException, InterruptedException {
@@ -82,11 +88,7 @@ final class WanOffer implements SessionOffer {
                 var reply = http.send(url, box == null ? "GET" : "PUT", token,
                         box == null ? null : "application/octet-stream", box, remaining, limit);
                 if (http.cancelled() || System.nanoTime() >= deadline) break;
-                boolean temporary = switch (reply.status) {
-                    case 408, 500, 502, 503, 504 -> true;
-                    default -> false;
-                };
-                if (!temporary || attempt == 3) return reply;
+                if (!temporaryStatus(reply.status) || attempt == 3) return reply;
             } catch (EOFException | SocketException | SocketTimeoutException | UnknownHostException transientFailure) {
                 if (attempt == 3 || http.cancelled()) throw transientFailure;
             }
@@ -94,7 +96,8 @@ final class WanOffer implements SessionOffer {
             if (deadline - System.nanoTime() <= TimeUnit.MILLISECONDS.toNanos(pause)) break;
             Thread.sleep(pause);
         }
-        throw new IOException(http.cancelled() ? "连接已取消" : "跨网协商请求超时");
+        if (http.cancelled()) throw new IOException("连接已取消");
+        throw new SocketTimeoutException("跨网协商请求超时");
     }
 
     boolean enableRestart(String secret) {
@@ -113,7 +116,14 @@ final class WanOffer implements SessionOffer {
     }
 
     JSONArray restartCandidates() throws Exception {
-        return readCandidates(http.send(path.resolve("ice"), "GET", crypto.guestToken(), null, null, 4000, 8192));
+        // A temporary outage can be retried before creating the offer. A
+        // rejected, malformed or untrusted response disables further attempts.
+        try {
+            var response = initialRequest("ice", crypto.guestToken(), null, 8192, TimeUnit.SECONDS.toNanos(4));
+            return temporaryStatus(response.status) ? null : readCandidates(response);
+        } catch (EOFException | SocketException | SocketTimeoutException | UnknownHostException unavailable) {
+            return null;
+        }
     }
 
     String restart(int round, String sdp) throws Exception {
@@ -127,23 +137,24 @@ final class WanOffer implements SessionOffer {
         boolean published = false;
         while (!http.cancelled() && System.nanoTime() < deadline) {
             SignalHttp.Reply reply;
+            int remaining = (int) TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+            if (remaining <= 0) break;
             try {
                 reply = http.send(path.resolve(published ? pathPrefix + "answer" : direction),
                         published ? "GET" : "PUT", token, "application/octet-stream",
-                        published ? null : box, 11000, RendezvousCrypto.MAX_BOX);
-            } catch (SSLException certificateError) {
-                throw certificateError;
-            } catch (IOException unavailable) {
+                        published ? null : box, Math.min(remaining, 11000), RendezvousCrypto.MAX_BOX);
+            } catch (EOFException | SocketException | SocketTimeoutException | UnknownHostException unavailable) {
                 Thread.sleep(250);
                 continue;
             }
+            if (http.cancelled() || System.nanoTime() >= deadline) break;
             if (published && reply.status == 200) {
                 return key.open(pathPrefix + "answer", reply.body);
             }
             if (reply.status == 204) {
+                if (published) Thread.sleep(150);
                 published = true;
-                if (System.nanoTime() < deadline) Thread.sleep(150);
-            } else if (reply.status >= 500) {
+            } else if (temporaryStatus(reply.status)) {
                 Thread.sleep(250);
             } else {
                 throw new IOException("重新协商请求已失效（HTTP " + reply.status + "）");

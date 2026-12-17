@@ -5,14 +5,14 @@ import (
 	"testing"
 )
 
-func TestWindowsDisplayPointMatchesDXGIOutput(t *testing.T) {
+func TestWindowsDisplayPointMatchesActiveMonitor(t *testing.T) {
 	encoder := os.Getenv("ROMATE_TEST_NVENC")
 	if encoder == "" {
 		t.Skip("set ROMATE_TEST_NVENC to verify the current Windows display geometry")
 	}
 	displays := enumerateDisplays(t.Context(), encoder)
 	if len(displays) == 0 {
-		t.Fatal("DXGI did not report an active NVIDIA display")
+		t.Fatal("Windows did not report an active monitor")
 	}
 	for _, display := range displays {
 		t.Run(display.name, func(t *testing.T) {

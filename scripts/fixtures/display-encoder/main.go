@@ -25,6 +25,12 @@ func main() {
 		fmt.Fprintln(os.Stderr, "Set ROMATE_DISPLAY_FIXTURE to one generated RMA1 320x180 access unit.")
 		os.Exit(1)
 	}
+	// Report the fixture's fixed 30 FPS tier. An RMA1 stream has no
+	// applied tier, so the controller cannot display its quality label.
+	frame[3] = '2'
+	frame = append(frame, 0, 0, 0, 0)
+	copy(frame[20:], frame[16:])
+	binary.LittleEndian.PutUint32(frame[16:20], 2)
 	if _, err := os.Stdout.Write(frame); err != nil {
 		return
 	}

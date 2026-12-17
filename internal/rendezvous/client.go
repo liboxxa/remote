@@ -227,6 +227,13 @@ func (c Client) Await(ctx context.Context, id, direction, token string) ([]byte,
 // bytes, otherwise the same room and round reject it as a conflicting message.
 func (c Client) exchange(ctx context.Context, method, id, suffix, token, content string, body []byte,
 	accepted ...int) ([]byte, int, error) {
+	// During an ICE restart the previous path has already failed. Keep the
+	// original round and ciphertext while the replacement network comes up.
+	// Bound retries by both the caller's deadline and a finite attempt count.
+	attempts := 3
+	if _, _, restart := ParseRestartDirection(suffix); restart || suffix == RestartLease {
+		attempts = 26
+	}
 	if c.HTTP.Timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, c.HTTP.Timeout)
@@ -234,18 +241,23 @@ func (c Client) exchange(ctx context.Context, method, id, suffix, token, content
 	}
 	for attempt := 1; ; attempt++ {
 		data, status, err := c.request(ctx, method, id, suffix, token, content, body, accepted...)
-		if err == nil || attempt >= 3 || !temporaryExchangeError(err) {
+		if err == nil || attempt >= attempts || !TemporaryExchangeError(err) {
 			return data, status, err
 		}
 		select {
 		case <-ctx.Done():
 			return nil, 0, ctx.Err()
-		case <-time.After(time.Duration(attempt) * 250 * time.Millisecond):
+		case <-time.After(time.Duration(min(attempt, 2)) * 250 * time.Millisecond):
 		}
 	}
 }
 
-func temporaryExchangeError(err error) bool {
+// TemporaryExchangeError identifies retryable transport failures for a
+// repeatable exchange. The caller must still enforce its own context deadline.
+func TemporaryExchangeError(err error) bool {
+	if errors.Is(err, context.Canceled) {
+		return false
+	}
 	var status *StatusError
 	if errors.As(err, &status) {
 		switch status.Code {
@@ -256,7 +268,9 @@ func temporaryExchangeError(err error) bool {
 		return false
 	}
 	var op *net.OpError
-	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &op)
+	var network net.Error
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.As(err, &op) || (errors.As(err, &network) && network.Timeout())
 }
 
 func (c Client) request(ctx context.Context, method, id, suffix, token, content string, body []byte,

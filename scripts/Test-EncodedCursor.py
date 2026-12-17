@@ -10,11 +10,13 @@ import threading
 import tkinter as tk
 
 
-def capture(encoder, window, points, software):
+def capture(encoder, window, points, software, gdi):
     env = {k: v for k, v in os.environ.items() if not k.startswith("ROMATE_VIDEO_")}
     env.update(ROMATE_VIDEO_CURSOR="1", ROMATE_VIDEO_FHD="1", ROMATE_VIDEO_SETTINGS="1")
     if software:
         env["ROMATE_VIDEO_SOFTWARE"] = "1"
+    if gdi:
+        env["ROMATE_VIDEO_GDI"] = "1"
     if not ctypes.windll.user32.SetPhysicalCursorPos(*points[0]):
         raise RuntimeError("unable to place the native pointer before session startup")
     window.update()
@@ -46,6 +48,7 @@ def main():
     parser.add_argument("--encoder", type=Path, required=True)
     parser.add_argument("--ffmpeg", type=Path, required=True)
     parser.add_argument("--software", action="store_true", help="check the Media Foundation encoder")
+    parser.add_argument("--gdi", action="store_true", help="force GDI capture and software H.264")
     parser.add_argument("--text-cursor", action="store_true", help="check the text pointer on a light background")
     args = parser.parse_args()
     win = ctypes.windll.user32
@@ -62,7 +65,7 @@ def main():
                          cursor="xterm" if args.text_cursor else "arrow")
         window.update()
         points = [(window.winfo_rootx() + x, window.winfo_rooty() + 65) for x in (64, 280)]
-        w, h, stream = capture(args.encoder.resolve(), window, points, args.software)
+        w, h, stream = capture(args.encoder.resolve(), window, points, args.software, args.gdi)
         for index, (x, y) in enumerate(points):
             left = round(x * w / win.GetSystemMetrics(0)) - 5
             top = round(y * h / win.GetSystemMetrics(1)) - 5

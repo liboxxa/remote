@@ -9,7 +9,9 @@ window.stopReceiver = function () {
     const previous = session;
     session = null;
     if (previous) {
+        previous.gathering?.abort();
         clearDisplayBoundary(previous);
+        cancelFrameSample(previous);
         previous.input.close();
         previous.files.close();
         clearInterval(previous.metrics);
@@ -74,7 +76,8 @@ function updatePlayout(receiver) {
     const healthy = sample?.path === 'direct' && sample.protocol === 'udp' && sample.decodedFps > 0 &&
         sample.rttMs !== null && sample.rttMs <= 80 && sample.jitterMs !== null && sample.jitterMs <= 20 &&
         sample.lossPercent !== null && sample.lossPercent <= 0.5 &&
-        !(sample.nacksPerSecond >= 20 && sample.bufferMs >= 30);
+        !(sample.nacksPerSecond >= 20 && sample.bufferMs >= 30 ||
+            sample.nacksPerSecond >= 40 && sample.bufferMs >= 15);
     // Keep fast startup on a clean LAN. After pressure, require two fresh healthy
     // samples. Audio and input callbacks may revisit the same stats object.
     if (!healthy && (sample?.decodedFps != null || receiver.playoutRecoveryWindows)) {
@@ -90,7 +93,11 @@ function updatePlayout(receiver) {
     for (const track of receiver.peer.getReceivers()) {
         // Older Chromium versions expose the preference in seconds. Both accept zero and null.
         const property = 'jitterBufferTarget' in track ? 'jitterBufferTarget' : 'playoutDelayHint';
-        if (property in track && track[property] !== target) track[property] = target;
+        try {
+            if (property in track && track[property] !== target) track[property] = target;
+        } catch {
+            // A partially implemented hint must not block ontrack, input or telemetry.
+        }
     }
     if (mode !== (receiver.playoutMode ?? 'auto') && sendSession(receiver.control, 'playout/' + mode)) {
         receiver.playoutMode = mode;
@@ -328,25 +335,46 @@ function reportAudio(receiver, inbound) {
     receiver.audioEnergy = energy;
 }
 
-function localOffer(peer, deadlineMs) {
-    if (peer.iceGatheringState === 'complete') {
-        return Promise.resolve(peer.localDescription);
-    }
+class NoCandidatesError extends Error {}
+
+function localOffer(peer, deadlineMs, signal) {
     return new Promise((resolve, reject) => {
         const configuration = peer.getConfiguration();
         const relayOnly = configuration.iceTransportPolicy === 'relay';
         const urls = configuration.iceServers.flatMap(server => server.urls);
         const wantsRelay = urls.some(url => /^turns?:/i.test(url));
         const wantsReflexive = urls.some(url => /^stuns?:/i.test(url));
+        const start = performance.now();
+        let finishAt = start + deadlineMs;
         let settle;
         function cleanup() {
             clearTimeout(timer);
             clearTimeout(settle);
+            signal?.removeEventListener('abort', cancel);
             peer.removeEventListener('icegatheringstatechange', gathered);
             peer.removeEventListener('icecandidate', gathered);
         }
+        function cancel() {
+            cleanup();
+            reject(new Error('ICE gathering canceled'));
+        }
+        function candidates() {
+            // Pion uses UDP candidates. TURN over TCP/TLS still yields a UDP relay candidate.
+            const sdp = peer.localDescription?.sdp ?? '';
+            const kinds = new Set(Array.from(sdp.matchAll(
+                /^a=candidate:\S+ 1 udp \d+ \S+ \d+ typ (host|srflx|prflx|relay)\b/gim), m => m[1].toLowerCase()));
+            const mapped = kinds.has('srflx') || kinds.has('prflx');
+            const relay = kinds.has('relay');
+            return { mapped, relay, usable: relayOnly ? relay : kinds.size > 0,
+                ready: relayOnly ? relay : (mapped || (!wantsReflexive && kinds.has('host'))) && (!wantsRelay || relay) };
+        }
         function useCandidates() {
             cleanup();
+            if (!candidates().usable) {
+                const reason = peer.iceGatheringState === 'complete' ? '不可用' : '收集超时';
+                reject(new NoCandidatesError((relayOnly ? '中继' : '网络') + '候选地址' + reason));
+                return;
+            }
             resolve(peer.localDescription);
         }
         function gathered() {
@@ -354,27 +382,26 @@ function localOffer(peer, deadlineMs) {
                 useCandidates();
                 return;
             }
-            const sdp = peer.localDescription?.sdp ?? '';
-            const direct = (wantsReflexive ? /^a=candidate:.* typ srflx\b/m : /^a=candidate:.* typ (host|srflx|prflx)\b/m).test(sdp);
-            const relay = /^a=candidate:.* typ relay\b/m.test(sdp);
-            // 给其他候选短暂的补充时间，已有直连与所需中继时即可开始协商。
-            if (settle === undefined && (relayOnly ? relay : direct && (!wantsRelay || relay))) {
-                settle = setTimeout(useCandidates, 350);
-            }
+            const { usable, mapped, relay, ready } = candidates();
+            if (!usable) return;
+            // A broken optional server must not use all the time reserved for
+            // signaling and connectivity checks. Never extend an earlier deadline.
+            const now = performance.now();
+            const until = ready ? now + 350 : start + (mapped || relay ? 3000 : 4500);
+            if (until >= finishAt) return;
+            finishAt = until;
+            clearTimeout(settle);
+            settle = setTimeout(useCandidates, Math.max(0, until - now));
         }
-        const timer = setTimeout(() => {
-            const sdp = peer.localDescription?.sdp ?? '';
-            const usable = relayOnly ? /^a=candidate:.* typ relay\b/m : /^a=candidate:.* typ (host|srflx|prflx|relay)\b/m;
-            if (usable.test(sdp)) {
-                useCandidates();
-                return;
-            }
-            cleanup();
-            reject(new Error('网络候选地址收集超时'));
-        }, deadlineMs);
+        const timer = setTimeout(useCandidates, deadlineMs);
+        if (signal?.aborted) return cancel();
+        signal?.addEventListener('abort', cancel);
         peer.addEventListener('icegatheringstatechange', gathered);
         peer.addEventListener('icecandidate', gathered);
-        gathered();
+        // Chromium may still expose the previous generation's "complete"
+        // immediately after setLocalDescription({iceRestart:true}). Wait for
+        // a new event when the pending description has no candidates yet.
+        if (!peer.currentLocalDescription || peer.iceGatheringState !== 'complete' || candidates().usable) gathered();
     });
 }
 
@@ -409,13 +436,28 @@ function watchDecodedFrames(receiver, inbound, now) {
     }
 }
 
+function cancelFrameSample(receiver) {
+    if (receiver.sampleFrame != null) screenVideo.cancelVideoFrameCallback(receiver.sampleFrame);
+    receiver.sampleFrame = null;
+}
+
+// Only wake on the first frame or a recovery boundary. Sampling every rendered
+// frame on a 120 Hz display would compete with input and decoding on the UI thread.
+function sampleNextFrame(receiver) {
+    if (receiver.sampleFrame != null || typeof screenVideo.requestVideoFrameCallback !== 'function') return;
+    receiver.sampleFrame = screenVideo.requestVideoFrameCallback(() => {
+        receiver.sampleFrame = null;
+        reportStats(receiver);
+    });
+}
+
 async function reportStats(receiver) {
-    if (session !== receiver) {
-        return;
-    }
+    if (session !== receiver || receiver.readingStats) return;
+    receiver.readingStats = true;
+    const epoch = receiver.statsEpoch;
     try {
         const stats = await receiver.peer.getStats();
-        if (session !== receiver) return;
+        if (session !== receiver || epoch !== receiver.statsEpoch) return;
         if (receiver.traffic.sample(stats)) {
             RomateLink.updateTraffic(receiver.id, receiver.traffic.total, receiver.traffic.relay);
         }
@@ -439,14 +481,22 @@ async function reportStats(receiver) {
         }
         if (inbound && session === receiver && screenVideo.videoWidth && screenVideo.videoHeight) {
             if (receiver.recovering) {
-                if (receiver.resumeFrames === null) {
+                if ((receiver.restartRound && !receiver.restartPreparing) || receiver.pendingPause ||
+                    receiver.peer.connectionState !== 'connected' ||
+                    receiver.lastProbe < receiver.recovering ||
+                    performance.now() - receiver.lastProbe > heartbeatDeadline) return;
+                if (receiver.resumeFrames === null || receiver.resumeStream !== inbound.id ||
+                    inbound.framesDecoded < receiver.resumeFrames) {
+                    receiver.resumeStream = inbound.id;
                     receiver.resumeFrames = inbound.framesDecoded;
+                    sampleNextFrame(receiver);
                     return;
                 }
-                if (receiver.restartRound || receiver.peer.connectionState !== 'connected' ||
-                    receiver.lastProbe < receiver.recovering ||
-                    performance.now() - receiver.lastProbe > heartbeatDeadline ||
-                    inbound.framesDecoded <= receiver.resumeFrames) return;
+                if (inbound.framesDecoded <= receiver.resumeFrames) return;
+                // Until we change the local description, a working path with
+                // fresh heartbeats and frames makes the pending restart redundant.
+                receiver.restartRound = 0;
+                receiver.restartPreparing = false;
                 receiver.recovering = 0;
                 screenVideo.muted = !receiver.playAudio;
                 RomateLink.report(receiver.id, 'connected');
@@ -456,6 +506,7 @@ async function reportStats(receiver) {
             } else if (receiver.peer.connectionState !== 'connected') {
                 return;
             }
+            cancelFrameSample(receiver);
             const transport = stats.get(inbound.transportId) ?? reports.find(report =>
                 report.type === 'transport' && report.dtlsState === 'connected' &&
                 report.selectedCandidatePairId);
@@ -477,6 +528,8 @@ async function reportStats(receiver) {
         }
     } catch {
         // 统计读取可与关闭并发，连接状态负责发送断开事件。
+    } finally {
+        receiver.readingStats = false;
     }
 }
 
@@ -486,14 +539,16 @@ function reportQuality(receiver, inbound, pair, rtt) {
         return;
     }
     const previous = receiver.qualitySample;
-    if (previous && previous.id === inbound.id && inbound.timestamp <= previous.timestamp) return;
+    if (previous && previous.id === inbound.id && (inbound.timestamp <= previous.timestamp ||
+        (previous.pair === pair && inbound.timestamp - previous.timestamp < 800))) return;
     receiver.qualitySample = {
         id: inbound.id, pair, timestamp: inbound.timestamp, received: inbound.packetsReceived,
         lost: inbound.packetsLost, delay: inbound.jitterBufferDelay, emitted: inbound.jitterBufferEmittedCount,
-        nacks: inbound.nackCount, decoded: inbound.framesDecoded, dropped: inbound.framesDropped
+        nacks: inbound.nackCount, decoded: inbound.framesDecoded, dropped: inbound.framesDropped,
+        pictures: inbound.framesReceived, decodeTime: inbound.totalDecodeTime
     };
     if (!previous || previous.id !== inbound.id || previous.pair !== pair ||
-        inbound.timestamp - previous.timestamp < 800 || inbound.timestamp - previous.timestamp > 3000) return;
+        inbound.timestamp - previous.timestamp > 3000) return;
     const received = inbound.packetsReceived - previous.received;
     const lost = Math.max(0, inbound.packetsLost - previous.lost);
     if (!Number.isFinite(received + lost) || received < 0 || received + lost === 0) return;
@@ -505,6 +560,22 @@ function reportQuality(receiver, inbound, pair, rtt) {
     const decoded = inbound.framesDecoded - previous.decoded;
     const loss = Math.round(1000 * lost / (received + lost));
     const elapsed = inbound.timestamp - previous.timestamp;
+    const dropped = inbound.framesDropped - previous.dropped;
+    const pictures = inbound.framesReceived - previous.pictures;
+    const seconds = inbound.totalDecodeTime - previous.decodeTime;
+    const load = Number.isFinite(seconds) && seconds >= 0 ? Math.min(1000, Math.round(1e6 * seconds / elapsed)) : -1;
+    // A decoder may fall far behind even with a clean transport. Require
+    // sustained complete-frame arrivals or actual drops, never just low FPS.
+    const arrivals = Math.max(Number.isFinite(pictures) ? pictures : 0,
+        Number.isFinite(dropped) ? decoded + dropped : 0);
+    const saturated = load >= 900 && decoded * 4 < arrivals * 3;
+    const trickling = decoded * 3 < arrivals && (load >= 800 || dropped >= decoded * 2 || decoded * 1000 < 4 * elapsed);
+    if (receiver.videoSettings && decoded > 0 && arrivals * 1000 >= 8 * elapsed &&
+        (saturated || trickling)) {
+        const backlog = (previous.backlogMs ?? 0) + elapsed;
+        if (backlog >= 3200) requestStallRescue(receiver, performance.now());
+        else receiver.qualitySample.backlogMs = backlog;
+    }
     // A trickle of frames keeps resetting the no-frame watchdog. Require
     // sustained packet loss as well as a rate below the idle desktop cadence.
     if (receiver.videoSettings && decoded >= 0 && 1000 * decoded < 2 * elapsed && loss >= 55) {
@@ -513,10 +584,10 @@ function reportQuality(receiver, inbound, pair, rtt) {
         else receiver.qualitySample.slowMs = slow;
     }
     if (!(decoded > 0)) return;
-    const dropped = inbound.framesDropped - previous.dropped;
     const droppedFrames = Number.isFinite(decoded + dropped) && decoded >= 0 && dropped >= 0 && decoded + dropped > 0
         ? Math.round(1000 * dropped / (decoded + dropped)) : -1;
-    const decoderFeedback = receiver.qualityTiers.includes('4') || receiver.resolutionMode ? '/' + droppedFrames : '';
+    const decoderFeedback = receiver.decoderLoad && receiver.videoSettings ? '/' + droppedFrames + '/' + load :
+        receiver.qualityTiers.includes('4') || receiver.resolutionMode ? '/' + droppedFrames : '';
     sendSession(receiver.control, 'quality/net/' + loss +
         '/' + milliseconds(rtt) + '/' + milliseconds(emitted > 0 ? delay / emitted : NaN) +
         '/' + (Number.isFinite(nacks) && nacks >= 0 ? Math.min(999, Math.round(nacks)) : -1) + decoderFeedback);
@@ -536,14 +607,23 @@ function sendSession(channel, value) {
 function receiveProbe(receiver, channel, message) {
     if (session !== receiver || !receiver.supported || typeof message !== 'string' ||
         !/^probe\/[a-f0-9]{1,16}$/.test(message)) return false;
-    receiver.lastProbe = performance.now();
     sendSession(channel, message);
+    // An ordered fallback can repeat an old unreliable challenge. Echo both,
+    // but never let the duplicate count as a fresh recovery heartbeat.
+    const sequence = message.slice(6);
+    if (receiver.probeSequence && sequence.padStart(16, '0') <= receiver.probeSequence.padStart(16, '0')) return true;
+    receiver.probeSequence = sequence;
+    receiver.lastProbe = performance.now();
+    if (receiver.recovering && (!receiver.restartRound || receiver.restartPreparing) && receiver.resumeFrames === null &&
+        receiver.peer.connectionState === 'connected') reportStats(receiver);
     return true;
 }
 
 function holdReceiver(receiver) {
     if (receiver.recovering) return;
     receiver.recovering = performance.now();
+    receiver.statsEpoch++;
+    cancelFrameSample(receiver);
     receiver.resumeFrames = null;
     receiver.decodeWatch = null;
     receiver.playoutSample = null;
@@ -554,7 +634,10 @@ function holdReceiver(receiver) {
     clearReceiverClipboard(receiver);
     receiver.files.pause();
     RomateLink.report(receiver.id, 'recovering');
-    sendSession(receiver.pulse, 'pause');
+    if (receiver.reliablePause) {
+        const pause = 'pause/' + (receiver.probeSequence ?? '0');
+        receiver.pendingPause = sendSession(receiver.control, pause) ? null : pause;
+    } else sendSession(receiver.pulse, 'pause');
 }
 
 function requestRestart(receiver) {
@@ -562,6 +645,7 @@ function requestRestart(receiver) {
         performance.now() < receiver.tryRestartAfter) return;
     holdReceiver(receiver);
     receiver.restartRound = receiver.nextRound;
+    receiver.restartPreparing = true;
     RomateLink.report(receiver.id, 'restart-pending');
     RomateLink.restartCandidates(receiver.id, receiver.restartRound);
 }
@@ -612,8 +696,10 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
                                          fullHD = false, ultraHD = false, quadHD = false, ultraHD60 = false,
                                          localControl = true, qhd1600 = false, autoRouteAudio = true, ultraHD120 = false) {
     window.stopReceiver();
+    let receiver;
+    let peer;
     try {
-        const peer = new RTCPeerConnection({ iceServers });
+        peer = new RTCPeerConnection({ iceServers });
         const control = peer.createDataChannel('romate-session/1');
         const pulse = peer.createDataChannel('romate-health/1', { ordered: false, maxRetransmits: 0 });
         const clipboard = peer.createDataChannel('romate-clipboard/1');
@@ -625,8 +711,9 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
         const input = openDesktopInput(peer, () => reportControl('control'),
             () => reportControl('control-paused'),
             () => RomateLink.report(id, 'ended'), () => RomateLink.keyboardRequested(id), localControl);
-        const receiver = {
-            id, peer, control, pulse, input, clipboard, metrics: null, monitor: null,
+        receiver = {
+            id, peer, control, pulse, input, clipboard, metrics: null, monitor: null, statsEpoch: 0,
+            gathering: new AbortController(),
             clipboardEpoch: '', previousClipboardEpoch: '', lastClipboardReceive: -Infinity, lastClipboardSend: -Infinity,
             supported: false, lastProbe: 0, recovering: 0, resumeFrames: null,
             canRestart: false, restartRound: 0, nextRound: 1, tryRestartAfter: 0, remoteSDP: null,
@@ -649,6 +736,7 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
             if (session === receiver) clearReceiverClipboard(receiver);
         };
         control.onopen = () => {
+            if (session !== receiver) return;
             sendSession(control, 'recover/1');
             sendSession(control, 'cursor/2');
             if (typeof screenVideo.requestVideoFrameCallback === 'function') sendSession(control, 'display/1');
@@ -663,6 +751,10 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
             if (data === 'recover/1') {
                 receiver.supported = true;
                 receiver.lastProbe = performance.now();
+            } else if (data === 'recover/pause') {
+                receiver.reliablePause = true;
+            } else if (data === 'quality/decode/1') {
+                receiver.decoderLoad = true;
             } else if (/^remember\/rg1-[A-Za-z0-9_-]{43}$/.test(data)) {
                 RomateLink.rememberWindows(id, data.slice('remember/'.length));
             } else if (signalRestart && /^restart-key\/[A-Za-z0-9_-]{43}$/.test(data)) {
@@ -673,12 +765,14 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
                 handleDisplayMessage(receiver, data);
             } else if (data === 'quality/resolution/off') {
                 receiver.resolutionMode = '';
+                receiver.appliedResolution = null;
                 receiver.pendingResolution = null;
                 RomateLink.updateResolution(id, '', 0, 0);
             } else if (/^quality\/resolution\/[a012]\/[012]\/[0-9]{1,4}\/[0-9]{1,4}$/.test(data)) {
-                const [, , selection, , width, height] = data.split('/');
+                const [, , selection, applied, width, height] = data.split('/');
                 if (receiver.resolutionMode !== selection) receiver.qualitySample = null;
                 receiver.resolutionMode = selection;
+                receiver.appliedResolution = { tier: applied, width: Number(width), height: Number(height) };
                 if (receiver.pendingResolution?.value === selection) receiver.pendingResolution = null;
                 RomateLink.updateResolution(id, selection, Number(width), Number(height));
             } else if (/^quality\/settings\/[a01234]\/[a01234]\/[01234]\/[01234]\/3?4?$/.test(data)) {
@@ -713,6 +807,7 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
             retryDisplaySeen(receiver);
             sendQualityRequest(receiver);
             if (!receiver.supported) return;
+            if (receiver.pendingPause && sendSession(receiver.control, receiver.pendingPause)) receiver.pendingPause = null;
             const now = performance.now();
             if (receiver.recovering && now - receiver.recovering >= 20000) {
                 RomateLink.report(id, 'recovery-expired');
@@ -742,13 +837,17 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
             }
         };
         peer.onconnectionstatechange = () => {
-            if (session?.id !== id) {
-                return;
-            }
+            if (session !== receiver) return;
             if (peer.connectionState === 'connected') {
                 if (!receiver.recovering) RomateLink.report(id, 'connected');
                 receiver.files.ready();
-                if (!receiver.metrics) receiver.metrics = setInterval(() => reportStats(receiver), 1350);
+                if (!receiver.metrics) {
+                    receiver.waitingForFirstFrame = performance.now();
+                    receiver.metrics = setInterval(() => reportStats(receiver), 1100);
+                    sampleNextFrame(receiver);
+                } else if (receiver.recovering && !receiver.restartRound) {
+                    reportStats(receiver);
+                }
             } else if (peer.connectionState === 'disconnected' && receiver.supported) {
                 holdReceiver(receiver);
             } else if (peer.connectionState === 'failed' && receiver.canRestart && receiver.metrics) {
@@ -758,8 +857,8 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
             }
         };
         await peer.setLocalDescription(await peer.createOffer());
-        const offer = await localOffer(peer, iceServers.length ? 15000 : 8000);
-        if (session?.id === id) {
+        const offer = await localOffer(peer, iceServers.length ? 15000 : 8000, receiver.gathering.signal);
+        if (session === receiver) {
             const description = describeReceiver(offer.sdp, receiver)
                 .replace(/^m=/m, 'a=x-romate-video-cursor:1\r\na=x-romate-audio-control:1\r\na=x-romate-audio-route:1\r\na=x-romate-video-settings:1\r\na=x-romate-saved-access:1\r\n' +
                     (typeof screenVideo.requestVideoFrameCallback === 'function' ? 'a=x-romate-resolution:1\r\n' : '') +
@@ -773,9 +872,9 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
             RomateLink.sendOffer(id, description);
         }
     } catch (error) {
-        if (session?.id === id) {
-            window.stopReceiver();
-        }
+        if (receiver?.files && session !== receiver) return;
+        if (session === receiver && receiver) window.stopReceiver();
+        else peer?.close();
         RomateLink.report(id, error.message);
     }
 };
@@ -787,19 +886,24 @@ window.armReceiverRestart = function (id) {
 window.receiverPathChanged = function (id) {
     const receiver = session;
     if (receiver?.id !== id || receiver.files.picking) return;
+    // The OS can announce a new route before the old ICE pair stops responding.
+    receiver.changedUntil = performance.now() + 8000;
     if (receiver.peer.connectionState !== 'connected' || performance.now() - receiver.lastProbe > heartbeatDeadline) {
         requestRestart(receiver);
     }
 };
 
-window.deferReceiverRestart = function (id, round) {
+window.deferReceiverRestart = function (id, round, permanent = false) {
     if (session?.id !== id || session.restartRound !== round) return;
     session.restartRound = 0;
+    session.restartPreparing = false;
+    if (permanent) session.canRestart = false;
     session.tryRestartAfter = performance.now() + 1500;
 };
 
-function recoveryIceConfiguration(previous, iceServers) {
+function recoveryIceConfiguration(previous, iceServers, networkChanged = false) {
     const automatic = { ...previous, iceServers, iceTransportPolicy: 'all' };
+    if (networkChanged) return automatic;
     const isTurn = url => /^turns?:/i.test(url);
     const isTurnTcp = url => /^turns:/i.test(url) || /[?&]transport=tcp(?:&|$)/i.test(url);
     const wasRelay = previous.iceTransportPolicy === 'relay';
@@ -811,39 +915,54 @@ function recoveryIceConfiguration(previous, iceServers) {
     return relay.length ? { ...previous, iceServers: relay, iceTransportPolicy: 'relay' } : automatic;
 }
 
-async function gatherRestartOffer(peer, previous, configuration) {
+async function gatherRestartOffer(receiver, previous, configuration) {
+    const peer = receiver.peer;
     peer.setConfiguration(configuration);
     const offer = await peer.createOffer({ iceRestart: true });
     if (!sameSessionRestart(previous, offer.sdp)) {
         throw new Error('ICE 重启无法保留原来的会话身份');
     }
     await peer.setLocalDescription(offer);
-    try {
-        return await localOffer(peer, configuration.iceServers.length ? 7000 : 5000);
-    } catch (error) {
-        if (configuration.iceTransportPolicy === 'relay' && peer.signalingState === 'have-local-offer' &&
-            !/^a=candidate:.* typ relay\b/m.test(peer.localDescription?.sdp ?? '')) return peer.localDescription;
-        throw error;
-    }
+    return await localOffer(peer, configuration.iceTransportPolicy === 'relay' ? 3500 : 5000, receiver.gathering?.signal);
 }
 
 window.createReceiverRestart = async function (id, round, iceServers) {
     const receiver = session;
-    if (receiver?.id !== id || receiver.restartRound !== round) return;
+    if (receiver?.id !== id || receiver.restartRound !== round || !receiver.restartPreparing) return;
     const peer = receiver.peer;
+    receiver.restartPreparing = false;
+    const original = peer.getConfiguration();
     try {
         const previous = peer.currentLocalDescription.sdp;
-        const configuration = recoveryIceConfiguration(peer.getConfiguration(), iceServers);
+        const configuration = recoveryIceConfiguration(original, iceServers, performance.now() < receiver.changedUntil);
+        receiver.changedUntil = 0;
         if (configuration.iceTransportPolicy === 'relay') RomateLink.report(id, 'restart-relay');
-        let complete = await gatherRestartOffer(peer, previous, configuration);
-        if (session !== receiver) return;
-        if (configuration.iceTransportPolicy === 'relay' && !/^a=candidate:.* typ relay\b/m.test(complete.sdp)) {
+        let complete;
+        try {
+            complete = await gatherRestartOffer(receiver, previous, configuration);
+        } catch (error) {
+            if (session !== receiver) return;
+            if (!(error instanceof NoCandidatesError) || configuration.iceTransportPolicy !== 'relay') throw error;
             await peer.setLocalDescription({ type: 'rollback' });
-            complete = await gatherRestartOffer(peer, previous, { ...configuration, iceServers, iceTransportPolicy: 'all' });
+            if (session !== receiver) return;
+            complete = await gatherRestartOffer(receiver, previous, { ...configuration, iceServers, iceTransportPolicy: 'all' });
         }
         if (session === receiver) RomateLink.sendRestart(id, round,
             describeReceiver(complete.sdp, receiver));
     } catch (error) {
+        // No offer has been sent yet. Retry the local gather within the original
+        // 20 s window; never retry an identity or direction mismatch.
+        if (session === receiver && error instanceof NoCandidatesError && peer.signalingState === 'have-local-offer') {
+            try {
+                await peer.setLocalDescription({ type: 'rollback' });
+                if (session !== receiver) return;
+                peer.setConfiguration(original);
+                window.deferReceiverRestart(id, round);
+                return;
+            } catch {
+                // An unstable description cannot be safely reused.
+            }
+        }
         if (session === receiver) RomateLink.report(id, error.message);
     }
 };
@@ -863,6 +982,7 @@ window.acceptReceiverRestart = async function (id, round, sdp) {
         receiver.nextRound++;
         receiver.tryRestartAfter = performance.now() + 3200;
         receiver.lastProbe = 0;
+        receiver.statsEpoch++;
         receiver.resumeFrames = null;
         receiver.decodeWatch = null;
         RomateLink.report(id, 'restart-accepted');
@@ -880,6 +1000,6 @@ window.acceptReceiverAnswer = async function (id, sdp) {
         await receiver.peer.setRemoteDescription({ type: 'answer', sdp });
         if (session === receiver) receiver.remoteSDP = sdp;
     } catch (error) {
-        RomateLink.report(id, error.message);
+        if (session === receiver) RomateLink.report(id, error.message);
     }
 };

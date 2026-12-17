@@ -144,6 +144,15 @@ func newMediaPeer(settings webrtc.SettingEngine, config webrtc.Configuration) (*
 }
 
 func answerPeer(ctx context.Context, peer *webrtc.PeerConnection, offerSDP string) (string, error) {
+	// An ICE restart can begin gathering when applying the remote offer.
+	changed := make(chan struct{}, 1)
+	peer.OnICECandidate(func(*webrtc.ICECandidate) {
+		select {
+		case changed <- struct{}{}:
+		default:
+		}
+	})
+	defer peer.OnICECandidate(nil)
 	if err := peer.SetRemoteDescription(webrtc.SessionDescription{
 		Type: webrtc.SDPTypeOffer, SDP: offerSDP,
 	}); err != nil {
@@ -157,24 +166,62 @@ func answerPeer(ctx context.Context, peer *webrtc.PeerConnection, offerSDP strin
 	if err := peer.SetLocalDescription(answer); err != nil {
 		return "", err
 	}
-	timeout, cancel := context.WithTimeout(ctx, 12*time.Second)
-	defer cancel()
-	select {
-	case <-timeout.Done():
-		if ctx.Err() != nil {
+	return gatherAnswer(ctx, peer, gathered, changed)
+}
+
+func gatherAnswer(ctx context.Context, peer *webrtc.PeerConnection, gathered, changed <-chan struct{}) (string, error) {
+	var wantSTUN, wantTURN bool
+	for _, server := range peer.GetConfiguration().ICEServers {
+		for _, url := range server.URLs {
+			scheme, _, _ := strings.Cut(url, ":")
+			switch strings.ToLower(scheme) {
+			case "stun", "stuns":
+				wantSTUN = true
+			case "turn", "turns":
+				wantTURN = true
+			}
+		}
+	}
+	start := time.Now()
+	until := start.Add(12 * time.Second)
+	timer := time.NewTimer(time.Until(until))
+	defer timer.Stop()
+	for {
+		complete := false
+		select {
+		case <-ctx.Done():
 			return "", ctx.Err()
+		case <-gathered:
+			complete = true
+		case <-timer.C:
+			complete = true
+		case <-changed:
 		}
 		local := peer.LocalDescription()
 		if local == nil || !strings.Contains(local.SDP, "\na=candidate:") {
-			return "", timeout.Err()
+			if complete {
+				return "", errors.New("ICE gathered no usable local candidates")
+			}
+			continue
 		}
-	case <-gathered:
+		if complete {
+			return local.SDP, ctx.Err()
+		}
+		// Match the receiver's non-trickle offer policy. Leave time for other
+		// interfaces and TURN transports, including when one endpoint is down.
+		mapped := strings.Contains(local.SDP, " typ srflx")
+		relay := strings.Contains(local.SDP, " typ relay")
+		next := start.Add(4500 * time.Millisecond)
+		if (mapped || !wantSTUN && strings.Contains(local.SDP, " typ host")) && (relay || !wantTURN) {
+			next = time.Now().Add(350 * time.Millisecond)
+		} else if mapped || relay {
+			next = start.Add(3 * time.Second)
+		}
+		if next.Before(until) {
+			until = next
+			timer.Reset(time.Until(until))
+		}
 	}
-	local := peer.LocalDescription()
-	if local == nil {
-		return "", errors.New("ICE contained no local description")
-	}
-	return local.SDP, nil
 }
 
 func newConfiguredWANPeer(iceServers []webrtc.ICEServer) (*webrtc.PeerConnection, error) {

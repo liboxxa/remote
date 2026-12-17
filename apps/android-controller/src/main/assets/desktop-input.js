@@ -45,6 +45,8 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     let motionTimer;
     let lastMotionAt = -Infinity;
     let pending;
+    let scrollTimer, scrollPosition;
+    let scrollPixels = 0, lastScrollAt = -Infinity, lastWheelAt = -Infinity;
     let drag;
     let right = false;
     let composing = false;
@@ -200,6 +202,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     }
 
     function positionPacket(kind, length, position) {
+        if (kind !== 3) clearScroll();
         clearMotion();
         const packet = new DataView(new ArrayBuffer(length));
         packet.setUint8(0, kind);
@@ -221,6 +224,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
 
     function clearLocalInput() {
         clearMotion();
+        clearScroll();
         clearTimeout(drag?.pinchTimer);
         drag = undefined;
         pressed.clear();
@@ -436,7 +440,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         if (button.dataset.mouse !== undefined) {
             clickAt(cursor, mappedButton(Number(button.dataset.mouse)));
         } else if (button.dataset.wheel !== undefined) {
-            pointerAction(3, cursor, Number(button.dataset.wheel));
+            queueScroll(cursor, 100 * Number(button.dataset.wheel));
         } else if (button.dataset.key !== undefined) {
             const code = Number(button.dataset.key);
             send(new Uint8Array([1, code, 1]));
@@ -498,6 +502,9 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         }
     });
     function sendMotion(position) {
+        if (scrollPosition && (scrollPosition[0] !== position[0] || scrollPosition[1] !== position[1])) {
+            clearScroll();
+        }
         pending = position;
         flushMotion();
     }
@@ -564,7 +571,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
             const steps = Math.max(-8, Math.min(8, Math.trunc((pair.center.y - gesture.scrollY) / scrollStep)));
             if (steps) {
                 gesture.scrollY += steps * scrollStep;
-                if (active) pointerAction(3, cursor, steps);
+                if (active) queueScroll(cursor, steps * 100);
             }
         }
     }
@@ -649,13 +656,48 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         const anchor = zoomAnchor();
         if (anchor) setZoom(zoom.scale, anchor.point, anchor);
     });
+    function clearScroll() {
+        clearTimeout(scrollTimer);
+        scrollTimer = scrollPosition = undefined;
+        scrollPixels = 0;
+        lastWheelAt = -Infinity;
+    }
+
+    function flushScroll() {
+        scrollTimer = undefined;
+        if (!active || !scrollPosition || Math.abs(scrollPixels) < 100) return;
+        const now = performance.now();
+        if (now - lastWheelAt > 250) return clearScroll();
+        const delay = lastScrollAt + 1000 / 60 - now;
+        if (delay > 0) {
+            scrollTimer = setTimeout(flushScroll, Math.ceil(delay));
+            return;
+        }
+        const steps = Math.trunc(scrollPixels / 100);
+        scrollPixels -= steps * 100;
+        lastScrollAt = now;
+        pointerAction(3, scrollPosition, steps);
+    }
+
+    // High-resolution wheels can deliver hundreds of sub-detents per second.
+    // Coalesce before assigning an input epoch and keep at most one packet pending.
+    function queueScroll(position, pixels) {
+        if (!position || !Number.isFinite(pixels)) return;
+        const now = performance.now();
+        if (now - lastWheelAt > 250) clearScroll();
+        lastWheelAt = now;
+        scrollPosition = position;
+        scrollPixels = Math.max(-800, Math.min(800, scrollPixels + pixels));
+        if (scrollTimer === undefined) flushScroll();
+    }
+
     on(desktop, 'wheel', event => {
         if (!active || !event.deltaY) return;
         const position = coordinates(event, false);
         if (!position) return;
         event.preventDefault();
-        const steps = Math.max(1, Math.min(8, Math.round(Math.abs(event.deltaY) / 100)));
-        pointerAction(3, position, -Math.sign(event.deltaY) * steps);
+        const scale = event.deltaMode === 1 ? 100 / 3 : event.deltaMode === 2 ? 800 : 1;
+        queueScroll(position, -event.deltaY * scale);
     });
 
     on(rightButton, 'click', () => {

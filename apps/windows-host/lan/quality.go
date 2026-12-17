@@ -45,6 +45,11 @@ func (m videoModes) supports(tier uint32) bool {
 }
 
 type videoQuality struct {
+	// Used only by the serial capture loop, across reopens of this session.
+	failedBackend int
+	lastHang      time.Time
+	forceGDI      bool
+
 	mu              sync.Mutex
 	available       bool
 	modes           videoModes
@@ -58,10 +63,15 @@ type videoQuality struct {
 	startingLow     bool
 	lastStallRescue time.Time
 	retryHighAfter  time.Time
+	retryFPSAfter   time.Time
+	narrow          bandwidthProbe
 	stallCap        *autoVideoTier
+	decoderOverruns int
+	cadenceOnly     bool
 	lastFeedback    time.Time
 	rttAnchor       int
 	stableRTTCount  int
+	stableWindows   int
 	poor, good      int
 	fpsTarget       autoVideoTier
 	spatial         autoVideoTier
@@ -69,6 +79,45 @@ type videoQuality struct {
 	resizeHold      int
 	lastKeyframe    time.Time
 	keyframe        bool
+}
+
+// A low bitrate at half size can fit a link on which even the first resize
+// stops decoding. Keep this backoff independent of decoder and GPU pressure.
+type bandwidthProbe struct {
+	raised, failed, holdUntil time.Time
+}
+
+func (q *videoQuality) holdNarrowLink(loss, buffer, nacks int) bool {
+	p, now := &q.narrow, q.lastFeedback
+	if now.Before(p.holdUntil) {
+		return true
+	}
+	if p.raised.IsZero() || now.Sub(p.raised) > 4*time.Second ||
+		loss < 150 || nacks < 12 || buffer < 90 {
+		return false
+	}
+	// Waiting for five more reports does not work when no more complete
+	// pictures reach the decoder. Undo this automatic probe immediately.
+	wait := 12 * time.Second
+	if !p.failed.IsZero() && now.Sub(p.failed) < time.Minute {
+		wait = 35 * time.Second
+	}
+	*p = bandwidthProbe{failed: now, holdUntil: now.Add(wait)}
+	q.startingLow = false
+	q.target, q.poor, q.good = qualityLow, 0, 0
+	q.fpsTarget, q.spatial = autoVideoTier{tier: qualityLow}, autoVideoTier{tier: qualityLow}
+	q.stableWindows = 0
+	return true
+}
+
+func (q *videoQuality) resetPathFeedback() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	// Re-estimate the route on fresh reports. Preserve selections and
+	// cooldowns caused by local encoding or decoding limits.
+	q.narrow = bandwidthProbe{}
+	q.lastFeedback = time.Time{}
+	q.stableWindows = 0
 }
 
 // A healthy network can still be carrying a fraction of the requested FPS.
@@ -79,7 +128,7 @@ type encoderWindow struct {
 }
 
 func (w *encoderWindow) frame(duration, gap time.Duration) {
-	if duration > time.Second/60 || duration+gap >= 200*time.Millisecond {
+	if duration <= 0 || duration+gap >= 200*time.Millisecond {
 		return
 	}
 	w.elapsed += duration + gap
@@ -140,6 +189,8 @@ func (q *videoQuality) startConservatively() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.startingLow = true
+	q.stableWindows = 0
+	q.decoderOverruns = 0
 	q.target, q.fpsTarget.tier, q.spatial.tier = qualityLow, qualityLow, qualityLow
 }
 
@@ -158,13 +209,18 @@ func (q *videoQuality) command(command string, now time.Time) {
 	}
 	if choice, ok := strings.CutPrefix(command, "resolution/"); ok {
 		if q.modes&videoResize != 0 && len(choice) == 1 && strings.Contains("a012", choice) {
+			if q.resolution != choice[0] {
+				q.narrow = bandwidthProbe{}
+			}
 			q.resolution = choice[0]
+			q.decoderOverruns = 0
 			q.spatial.poor, q.spatial.good = 0, 0
 			q.encoder, q.resizeHold = encoderWindow{}, 0
 		}
 		return
 	}
 	if command == "keyframe" {
+		q.stableWindows = 0
 		if now.Sub(q.lastKeyframe) >= time.Second {
 			q.keyframe = true
 		}
@@ -173,11 +229,27 @@ func (q *videoQuality) command(command string, now time.Time) {
 	stalled := (command == "stalled" || command == "stalled/1") && now.Sub(q.lastStallRescue) >= 5*time.Second
 	if q.modes&videoIndependent != 0 && ((command == "startup" && !q.startupReduced) || stalled) {
 		q.startupReduced = true
+		q.stableWindows = 0
 		// Don't cycle straight back into a second freeze on the same device.
 		if command == "stalled/1" && !q.lastStallRescue.IsZero() && now.Sub(q.lastStallRescue) < time.Minute {
 			q.retryHighAfter = now.Add(40 * time.Second)
 		}
 		q.lastStallRescue = now
+		// A pinned high cadence can overwhelm the decoder even on a clean
+		// LAN. Try 30 FPS first, keeping text detail.
+		// Another stall at the reduced cadence still takes the full rescue.
+		q.cadenceOnly = command == "stalled/1" && q.stallCap == nil &&
+			q.decoderOverruns >= 2 && now.Sub(q.lastFeedback) < 3*time.Second &&
+			(q.fpsChoice == '3' || q.fpsChoice == '4')
+		q.decoderOverruns = 0
+		if q.cadenceOnly {
+			q.stallCap = &autoVideoTier{tier: qualityHigh}
+			if !now.Before(q.retryHighAfter) {
+				q.retryHighAfter = now.Add(15 * time.Second)
+			}
+			q.keyframe = true
+			return
+		}
 		if stalled {
 			q.startingLow = false
 		}
@@ -205,7 +277,11 @@ func (q *videoQuality) command(command string, now time.Time) {
 			!q.modes.validChoice(choices[0]) || !q.modes.validChoice(choices[2]) {
 			return
 		}
+		if q.rateChoice != choices[0] || q.fpsChoice != choices[2] {
+			q.narrow = bandwidthProbe{}
+		}
 		q.rateChoice, q.fpsChoice = choices[0], choices[2]
+		q.decoderOverruns = 0
 		q.poor, q.good = 0, 0
 		q.fpsTarget.poor, q.fpsTarget.good = 0, 0
 		q.revision++
@@ -236,8 +312,7 @@ func (q *videoQuality) command(command string, now time.Time) {
 		return
 	}
 	automaticResolution := q.modes&videoResize != 0 && q.resolution == 'a'
-	if q.mode != qualityAuto || (q.stallCap == nil && q.rateChoice != 'a' && q.fpsChoice != 'a' && !automaticResolution) ||
-		now.Sub(q.lastFeedback) < qualityCadence {
+	if q.mode != qualityAuto || now.Sub(q.lastFeedback) < qualityCadence {
 		return
 	}
 	fields, ok := strings.CutPrefix(command, "net/")
@@ -245,7 +320,7 @@ func (q *videoQuality) command(command string, now time.Time) {
 		return
 	}
 	samples := strings.Split(fields, "/")
-	if len(samples) != 4 && len(samples) != 5 {
+	if len(samples) < 4 || len(samples) > 6 {
 		return
 	}
 	loss, errLoss := strconv.Atoi(samples[0])
@@ -257,16 +332,26 @@ func (q *videoQuality) command(command string, now time.Time) {
 		return
 	}
 	dropped := -1
-	if len(samples) == 5 {
+	if len(samples) >= 5 {
 		var err error
 		dropped, err = strconv.Atoi(samples[4])
 		if err != nil || dropped < -1 || dropped > 1000 {
 			return
 		}
 	}
+	load := -1
+	if len(samples) == 6 {
+		var err error
+		load, err = strconv.Atoi(samples[5])
+		if err != nil || load < -1 || load > 1000 || q.modes&videoIndependent == 0 {
+			return
+		}
+	}
 	if now.Sub(q.lastFeedback) > 3*time.Second {
 		q.encoder = encoderWindow{}
+		q.decoderOverruns = 0
 		q.stableRTTCount = 0
+		q.stableWindows = 0
 		q.poor, q.good = 0, 0
 		q.fpsTarget.poor, q.fpsTarget.good = 0, 0
 		q.spatial.poor, q.spatial.good = 0, 0
@@ -276,7 +361,23 @@ func (q *videoQuality) command(command string, now time.Time) {
 	}
 	q.lastFeedback = now
 	if q.modes&videoIndependent != 0 {
-		q.adjustIndependent(loss, rtt, buffer, nacks, dropped, automaticResolution)
+		if load >= 900 && dropped >= 250 && loss <= 3 && rtt >= 0 && rtt <= 80 &&
+			buffer >= 0 && buffer <= 100 && nacks >= 0 && nacks < 12 {
+			q.decoderOverruns = min(2, q.decoderOverruns+1)
+		} else {
+			q.decoderOverruns = 0
+		}
+		// Decode feedback is also useful for fully pinned streams. Avoid
+		// periodic large IDRs only while the receiver confirms clean progress.
+		if loss <= 3 && nacks >= 0 && nacks <= 4 && rtt >= 0 && rtt <= 120 &&
+			buffer >= 0 && buffer <= 75 && dropped >= 0 && dropped <= 10 && !q.keyframe {
+			q.stableWindows = min(3, q.stableWindows+1)
+		} else {
+			q.stableWindows = 0
+		}
+		if q.stallCap != nil || q.rateChoice == 'a' || q.fpsChoice == 'a' || automaticResolution {
+			q.adjustIndependent(loss, rtt, buffer, nacks, dropped, load, automaticResolution)
+		}
 		q.encoder = encoderWindow{}
 		return
 	}
@@ -308,7 +409,11 @@ func (q *videoQuality) command(command string, now time.Time) {
 	}
 }
 
-func (q *videoQuality) adjustIndependent(loss, rtt, buffer, nacks, dropped int, automaticResolution bool) {
+func (q *videoQuality) adjustIndependent(loss, rtt, buffer, nacks, dropped, load int, automaticResolution bool) {
+	fullyAutomatic := automaticResolution && q.rateChoice == 'a' && q.fpsChoice == 'a'
+	if fullyAutomatic && q.holdNarrowLink(loss, buffer, nacks) {
+		return
+	}
 	// Distance raises baseline RTT. Only accept a long RTT for upgrades after
 	// several decoded samples at similar delay without loss or buffer growth.
 	if rtt < 200 || dropped < 0 || dropped > 10 || loss > 8 || nacks < 0 || nacks > 1 || buffer < 0 || buffer > 100 {
@@ -320,7 +425,7 @@ func (q *videoQuality) adjustIndependent(loss, rtt, buffer, nacks, dropped int, 
 	}
 	stableLongPath := q.stableRTTCount == 4
 	// Timely retransmissions can hide nearly all packet loss in the receiver's cumulative counter.
-	repairPressure := nacks >= 20 && buffer >= 30
+	repairPressure := nacks >= 20 && buffer >= 30 || nacks >= 40 && buffer >= 15
 	network := repairPressure || loss >= 35 || (nacks >= 6 && loss >= 12) || buffer >= 180 || (!stableLongPath && rtt >= 350 && buffer >= 75)
 	healthy := loss <= 8 && nacks <= 1 && rtt >= 0 && (rtt < 200 || stableLongPath) && buffer >= 0 && buffer <= 100
 	high := qualityHigh
@@ -352,9 +457,18 @@ func (q *videoQuality) adjustIndependent(loss, rtt, buffer, nacks, dropped int, 
 			}
 		}
 	}
-	limited := automaticResolution && q.encoder.limited()
-	q.fpsTarget.observe(network || dropped >= 40 || (limited && q.spatial.tier == qualityLow),
-		healthy && dropped <= 10 && !limited, 2, up, high)
+	// Busy but smooth decoders keep their current picture. Only back off
+	// on actual drops; raising FPS risks doubling the decoder's workload.
+	limited := q.encoder.limited()
+	decoderPressure := dropped >= 40 || load >= 920 && dropped >= 20
+	headroom := dropped <= 10 && load < 700 && !limited
+	oldFPS := q.fpsTarget.tier
+	fpsLimited := limited && (!automaticResolution || q.spatial.tier == qualityLow)
+	q.fpsTarget.observe(network || decoderPressure || fpsLimited,
+		healthy && headroom && !q.lastFeedback.Before(q.retryFPSAfter), 2, up, high)
+	if (decoderPressure || fpsLimited) && q.fpsTarget.tier != oldFPS {
+		q.retryFPSAfter = q.lastFeedback.Add(15 * time.Second)
+	}
 	if automaticResolution {
 		severe := repairPressure || loss >= 55 || buffer >= 220 || (loss >= 25 && nacks >= 12)
 		decoderLimited := dropped >= 65 && (q.fpsChoice != 'a' || q.fpsTarget.tier == qualityLow)
@@ -362,7 +476,10 @@ func (q *videoQuality) adjustIndependent(loss, rtt, buffer, nacks, dropped int, 
 		// A clean recovery window counts twice. Retain the slower thresholds
 		// when retransmissions are still draining or the path is distant.
 		clean := spatialUp == 10 && healthy && rtt <= 80 && buffer <= 80 && dropped >= 0 && dropped <= 10
-		q.adjustResolution(severe || decoderLimited || limited, recovered && q.resizeHold == 0, clean, spatialUp)
+		q.adjustResolution(severe || decoderLimited || limited, recovered && load < 700 && q.resizeHold == 0, clean, spatialUp)
+		if fullyAutomatic && previous == qualityLow && q.spatial.tier > previous {
+			q.narrow.raised = q.lastFeedback
+		}
 		if limited && q.spatial.tier < previous {
 			// Give a slower encoder time to sustain motion at the smaller size
 			// before probing the same expensive resolution again.
@@ -376,7 +493,15 @@ func (q *videoQuality) adjustIndependent(loss, rtt, buffer, nacks, dropped int, 
 	resizing := q.spatial.tier > previous && (!q.startingLow || q.modes&(videoQuadHD|videoUltraHD) != 0)
 	if !resizing || network {
 		rate := autoVideoTier{tier: q.target, poor: q.poor, good: q.good}
-		rate.observe(network, healthy && !(rebuilding && rate.tier == 1), 2, up, high)
+		// On a clean path a busy decoder may be able to display sharper text
+		// at the same pixel rate. Probe only up to clear, at the slower cadence.
+		rateUp := up
+		sharpen := q.startingLow && rate.tier < qualityHigh && !limited && dropped == 0 &&
+			load >= 700 && load < 900 && rtt <= 80 && buffer <= 50 && loss <= 2
+		if sharpen {
+			rateUp = 8
+		}
+		rate.observe(network, healthy && (headroom || sharpen) && !(rebuilding && rate.tier == 1), 2, rateUp, high)
 		q.target, q.poor, q.good = rate.tier, rate.poor, rate.good
 	}
 	if cap := q.stallCap; cap != nil {
@@ -387,7 +512,13 @@ func (q *videoQuality) adjustIndependent(loss, rtt, buffer, nacks, dropped int, 
 		waitForSize := rebuilding && cap.tier == 1 && q.rateChoice >= '2' && q.rateChoice <= '4'
 		waitForRetry := cap.tier == qualityHigh && q.lastFeedback.Before(q.retryHighAfter)
 		if !resizing || network || dropped >= 40 {
-			cap.observe(network || dropped >= 40, healthy && dropped <= 10 && !waitForSize && !waitForRetry, 2, 4, ceiling)
+			// stalled/1 can precede the net report from the very same sample.
+			// That window cannot measure decoding at the new cadence.
+			fresh := !q.cadenceOnly || q.lastFeedback.Sub(q.lastStallRescue) >= qualityCadence
+			cap.observe(network || fresh && decoderPressure, healthy && headroom && !waitForSize && !waitForRetry, 2, 4, ceiling)
+		}
+		if cap.tier < qualityHigh {
+			q.cadenceOnly = false
 		}
 		if (cap.tier == ceiling && !q.lastFeedback.Before(q.retryHighAfter)) || !q.modes.supports(uint32(cap.tier)) {
 			q.stallCap = nil
@@ -475,7 +606,7 @@ func (q *videoQuality) settingsFrame(applied, appliedRate int, modes videoModes)
 			// 60 FPS. Probe 30 FPS at balanced bitrate before restoring both.
 			rateLimit = 1
 		}
-		if qualityFPS[rate] > qualityFPS[rateLimit] {
+		if !(q.cadenceOnly && cap.tier == qualityHigh) && qualityFPS[rate] > qualityFPS[rateLimit] {
 			rate = rateLimit
 		}
 		if qualityFPS[fps] > qualityFPS[cap.tier] {
@@ -498,8 +629,11 @@ func (q *videoQuality) resolutionFrame(frame videoFrameInfo, duration time.Durat
 	defer q.mu.Unlock()
 	if !frame.encoderTimed {
 		q.encoder = encoderWindow{}
-	} else if q.resolution == 'a' && q.encoder.elapsed < 3*time.Second {
+	} else if (q.resolution == 'a' || q.fpsChoice == 'a') && q.encoder.elapsed < 3*time.Second {
 		q.encoder.frame(duration, frame.gap)
+	}
+	if q.modes&videoResize == 0 {
+		return "", 2
 	}
 	target := min(q.target, 2)
 	if q.modes&videoIndependent != 0 {
@@ -515,9 +649,16 @@ func (q *videoQuality) resolutionFrame(frame videoFrameInfo, duration time.Durat
 func (q *videoQuality) requestKeyframe(now time.Time) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	q.stableWindows = 0
 	if now.Sub(q.lastKeyframe) >= time.Second {
 		q.keyframe = true
 	}
+}
+
+func (q *videoQuality) stableVideo(now time.Time) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.stableWindows == 3 && now.Sub(q.lastFeedback) < 2800*time.Millisecond
 }
 
 func (q *videoQuality) takeKeyframe(now time.Time) bool {

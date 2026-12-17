@@ -97,16 +97,15 @@ __m128i writeLuma(const BYTE* src, BYTE* dst) {
 }
 
 // 用 2×2 色度采样将缩放后的 BGRA 纹理转换为限幅 BT.601 NV12。
-void convertNV12(const D3D11_MAPPED_SUBRESOURCE& texture, BYTE* nv12, UINT width, UINT height) {
-    const auto* bgra = static_cast<const BYTE*>(texture.pData);
+void convertNV12(const BYTE* bgra, UINT pitch, BYTE* nv12, UINT width, UINT height) {
     BYTE* chroma = nv12 + width * height;
     for (UINT y = 0; y < height; y += 2) {
-        const auto* row = bgra + size_t(y) * texture.RowPitch;
+        const auto* row = bgra + size_t(y) * pitch;
         auto* luma = nv12 + size_t(y) * width;
         UINT x = 0;
         for (; x + 4 <= width; x += 4) {
             const auto top = writeLuma(row + x * 4, luma + x);
-            const auto bottom = writeLuma(row + texture.RowPitch + x * 4, luma + width + x);
+            const auto bottom = writeLuma(row + pitch + x * 4, luma + width + x);
             const auto sums = _mm_add_epi16(top, bottom);
             const auto u = dotTwoPixels(sums, _mm_setr_epi16(112, -74, -38, 0, 112, -74, -38, 0));
             const auto v = dotTwoPixels(sums, _mm_setr_epi16(-18, -94, 112, 0, -18, -94, 112, 0));
@@ -121,7 +120,7 @@ void convertNV12(const D3D11_MAPPED_SUBRESOURCE& texture, BYTE* nv12, UINT width
             int red = 0, green = 0, blue = 0;
             for (UINT dy = 0; dy < 2; ++dy) {
                 for (UINT dx = 0; dx < 2; ++dx) {
-                    const auto* pixel = row + dy * texture.RowPitch + (x + dx) * 4;
+                    const auto* pixel = row + dy * pitch + (x + dx) * 4;
                     const int r = pixel[2], g = pixel[1], b = pixel[0];
                     luma[dy * width + x + dx] = static_cast<BYTE>((66 * r + 129 * g + 25 * b + 128) / 256 + 16);
                     red += r;
@@ -315,7 +314,7 @@ SoftwareH264::SoftwareH264(ID3D11Device* device, UINT width, UINT height, unsign
         check(transform_->GetAttributes(&attributes), "read encoder attributes");
         check(attributes->SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, TRUE), "unlock asynchronous encoder");
         check(transform_.As(&events_), "get encoder events");
-        if (MFGetAttributeUINT32(attributes.Get(), MF_SA_D3D11_AWARE, FALSE)) {
+        if (device && MFGetAttributeUINT32(attributes.Get(), MF_SA_D3D11_AWARE, FALSE)) {
             try { gpu_ = std::make_unique<GpuInput>(device, width, height, mediaFps, transform_.Get()); }
             catch (const std::exception&) {
                 // Drivers on another adapter can still accept an NV12 system-memory sample.
@@ -358,6 +357,7 @@ SoftwareH264::SoftwareH264(ID3D11Device* device, UINT width, UINT height, unsign
     check(transform_->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0), "start H.264 encoder");
     check(transform_->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0), "begin H.264 stream");
 
+    if (!device) return;  // Win32 screen capture supplies BGRA in system memory.
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width = width;
     desc.Height = height;
@@ -372,6 +372,12 @@ SoftwareH264::SoftwareH264(ID3D11Device* device, UINT width, UINT height, unsign
 
 void SoftwareH264::verifyOutput(ID3D11Device* device, ID3D11DeviceContext* context) {
     // Some transforms accept the media type before allocating their encoder on the first sample.
+    if (!device) {
+        const std::vector<BYTE> black(size_t(width_) * height_ * 4);
+        encodeBgra(black.data(), width_ * 4, true, true);
+        lastPixels_.Reset();
+        return;
+    }
     D3D11_TEXTURE2D_DESC desc{};
     staging_->GetDesc(&desc);
     desc.Usage = D3D11_USAGE_DEFAULT;
@@ -397,18 +403,31 @@ SoftwareH264Packet SoftwareH264::encode(ID3D11DeviceContext* context, ID3D11Text
     if (gpu_ && (changed || !lastPixels_)) {
         lastPixels_ = gpu_->convert(texture);
     } else if (changed || !lastPixels_) {
-        const DWORD bytes = width_ * height_ * 3 / 2;
-        ComPtr<IMFMediaBuffer> frame;
-        check(MFCreateMemoryBuffer(bytes, &frame), "allocate NV12 frame");
         context->CopyResource(staging_.Get(), texture);
-        {
-            const TextureLock pixels(context, staging_.Get());
-            const BufferLock nv12(frame.Get());
-            convertNV12(pixels.pixels, nv12.data, width_, height_);
-        }
-        check(frame->SetCurrentLength(bytes), "set NV12 frame length");
-        lastPixels_ = std::move(frame);
+        const TextureLock pixels(context, staging_.Get());
+        loadBgra(static_cast<const BYTE*>(pixels.pixels.pData), pixels.pixels.RowPitch);
     }
+    return submit(forceIdr);
+}
+
+SoftwareH264Packet SoftwareH264::encodeBgra(const BYTE* pixels, UINT pitch, bool forceIdr, bool changed) {
+    if (changed || !lastPixels_) loadBgra(pixels, pitch);
+    return submit(forceIdr);
+}
+
+void SoftwareH264::loadBgra(const BYTE* pixels, UINT pitch) {
+    const DWORD bytes = width_ * height_ * 3 / 2;
+    ComPtr<IMFMediaBuffer> frame;
+    check(MFCreateMemoryBuffer(bytes, &frame), "allocate NV12 frame");
+    {
+        const BufferLock nv12(frame.Get());
+        convertNV12(pixels, pitch, nv12.data, width_, height_);
+    }
+    check(frame->SetCurrentLength(bytes), "set NV12 frame length");
+    lastPixels_ = std::move(frame);
+}
+
+SoftwareH264Packet SoftwareH264::submit(bool forceIdr) {
     auto input = makeSample(lastPixels_.Get());
     const LONGLONG duration = 10'000'000 / fps_;
     check(input->SetSampleTime(timestamp_), "set encoder timestamp");

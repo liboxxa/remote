@@ -77,6 +77,61 @@ func TestSignalRetryDiscardsPartialResponse(t *testing.T) {
 	})
 }
 
+func TestRestartSurvivesSeveralMissedReplies(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+		defer cancel()
+		var puts, gets int
+		transport := signalTransport(func(r *http.Request) (*http.Response, error) {
+			if r.Method == http.MethodPut {
+				defer r.Body.Close()
+				box, _ := io.ReadAll(r.Body)
+				if string(box) != "same sealed offer" {
+					t.Fatal("retry replaced an offer that may have already reached the host")
+				}
+				puts++
+				if puts <= 4 {
+					return nil, io.EOF
+				}
+				return signalResponse(204, ""), nil
+			}
+			gets++
+			if gets <= 5 {
+				return signalResponse(408, ""), nil
+			}
+			return signalResponse(200, "sealed answer"), nil
+		})
+		client := Client{Origin: "https://fixture.invalid", HTTP: &http.Client{Transport: transport}}
+		if err := client.Publish(ctx, "room", RestartDirection(1, Offer), "guest", []byte("same sealed offer")); err != nil {
+			t.Fatal(err)
+		}
+		got, err := client.Await(ctx, "room", RestartDirection(1, Answer), "guest")
+		if err != nil || string(got) != "sealed answer" || puts != 5 || gets != 6 {
+			t.Fatalf("restart attempts: PUT %d GET %d err=%v", puts, gets, err)
+		}
+	})
+}
+
+func TestRestartRetryCannotExtendApprovalOrOverrideDenial(t *testing.T) {
+	for _, status := range []int{401, 409, 503} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			calls := 0
+			transport := signalTransport(func(r *http.Request) (*http.Response, error) {
+				calls++
+				return signalResponse(status, ""), nil
+			})
+			client := Client{Origin: "https://fixture.invalid", HTTP: &http.Client{Transport: transport}}
+			_, err := client.Await(ctx, "room", RestartDirection(1, Answer), "guest")
+			if err == nil || (status < 500 && calls != 1) ||
+				(status == 503 && (!errors.Is(err, context.DeadlineExceeded) || calls > 9)) {
+				t.Fatalf("status=%d attempts=%d err=%v", status, calls, err)
+			}
+		})
+	}
+}
+
 func TestSignalRetryBounds(t *testing.T) {
 	for _, tc := range []struct {
 		name              string

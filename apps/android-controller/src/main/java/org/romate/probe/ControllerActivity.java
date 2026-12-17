@@ -1309,10 +1309,12 @@ public class ControllerActivity extends Activity {
                         !wan.supportsRestart()) return;
                 offerWorker.execute(() -> {
                     try {
-                        String ice = wan.restartCandidates().toString();
-                        restartScript(id, wan, "window.createReceiverRestart(" + id + "," + round + "," + ice + ")");
+                        var ice = wan.restartCandidates();
+                        restartScript(id, wan, ice == null
+                                ? "window.deferReceiverRestart(" + id + "," + round + ")"
+                                : "window.createReceiverRestart(" + id + "," + round + "," + ice + ")");
                     } catch (Exception failure) {
-                        restartScript(id, wan, "window.deferReceiverRestart(" + id + "," + round + ")");
+                        restartScript(id, wan, "window.deferReceiverRestart(" + id + "," + round + ",true)");
                     }
                 });
             });

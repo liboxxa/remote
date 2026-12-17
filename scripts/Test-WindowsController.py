@@ -1,6 +1,7 @@
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import ctypes as c
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -24,13 +25,15 @@ def workspace(out):
     try:
         yield fixture.name
     finally:
-        until = time.monotonic() + 8
+        until = time.monotonic() + 15
         while True:
             try:
                 fixture.cleanup()
                 break
-            except PermissionError:
-                if time.monotonic() >= until:
+            except OSError as exc:
+                # WebView2 may still be releasing handles or writing Crashpad
+                # data after the last controller process has exited.
+                if getattr(exc, "winerror", None) not in (5, 32, 145) or time.monotonic() >= until:
                     raise
                 time.sleep(.25)
 
@@ -43,8 +46,14 @@ def start_receiver(binary, host, options):
     return receiver
 
 
-def check_receiver(receiver):
-    if receiver.wait(timeout=55) != 0:
+def check_receiver(receiver, observe=0):
+    try:
+        result = receiver.wait(timeout=55 + observe)
+    except subprocess.TimeoutExpired:
+        receiver.terminate()
+        receiver.wait(timeout=8)
+        raise
+    if result != 0:
         raise RuntimeError("the Windows receive window did not pass its session checks")
 
 
@@ -85,15 +94,29 @@ def main():
     parser.add_argument("--native", required=True, type=Path)
     parser.add_argument("--signaling", required=True, type=Path)
     parser.add_argument("--audio", action="store_true", help="verify routed playback and the automatic playback preference")
+    parser.add_argument("--measure", action="store_true", help="measure input, decoded cursor return and five seconds of motion")
+    parser.add_argument("--observe", type=int, default=0, help="monitor uninterrupted view-only decode for this many seconds (0-600)")
     parser.add_argument("--uhd120", action="store_true", help="measure a view-only session on a 4K120-capable source")
     parser.add_argument("--freeze-after-first", action="store_true", help="use the test-only stream fixture to stall the first capture process")
+    parser.add_argument("--fail-encoders", action="store_true", help="simulate both hardware encoder failures in the controlled session")
+    parser.add_argument("--restart", action="store_true", help="withhold receiver heartbeats and verify an in-session ICE restart")
+    parser.add_argument("--turn", choices=("udp", "tcp"), help="require a direct to TURN switch on restart")
+    parser.add_argument("--address", type=ipaddress.IPv4Address, help="private interface for the restricted TURN fixture")
+    parser.add_argument("--relay", type=Path, default=ROOT / "out/windows/Release/romate-test-turn.exe")
     args = parser.parse_args()
+    if not 0 <= args.observe <= 600:
+        parser.error("--observe must be between 0 and 600 seconds")
+    if args.turn and (not args.restart or not args.address or not any(args.address in ipaddress.ip_network(net)
+            for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))):
+        parser.error("--turn requires --restart and a local private IPv4 --address")
+    if (args.fail_encoders or args.restart) and (args.uhd120 or args.freeze_after_first):
+        parser.error("--fail-encoders and --restart require a controlled session")
     native = args.native.resolve()
     host = native / "romate-lan-host.exe"
     receiver = native / "Romate.DesktopSmoke.exe"
     out = ROOT / "out"
     out.mkdir(exist_ok=True)
-    with workspace(out) as folder:
+    with workspace(out) as folder, ExitStack() as fixtures:
         work = Path(folder)
         with socket.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))
@@ -104,10 +127,20 @@ def main():
         signal = f"https://127.0.0.1:{port}"
         env = dict(os.environ, ROMATE_AUTO_REGISTER="1", ROMATE_ENROLLMENT_TOKEN=secrets.token_urlsafe(32),
                    ROMATE_TURN_URLS="", ROMATE_STUN_URLS="", ROMATE_TURN_SECRET="", ROMATE_SIGNUP_TOKEN="")
+        for key in ("ROMATE_ENROLLMENT_TOKEN_FILE", "ROMATE_TURN_SECRET_FILE", "ROMATE_SIGNUP_TOKEN_FILE"):
+            env.pop(key, None)
+        if args.turn:
+            ice = runpy.run_path(str(ROOT / "scripts/Test-IceRecovery.py"))
+            endpoint = f"{args.address}:{ice['available_port'](str(args.address))}"
+            env.update(ROMATE_TURN_URLS=f"turn:{endpoint}?transport={args.turn}", ROMATE_TURN_SECRET=secrets.token_urlsafe(32))
+            relay = fixtures.enter_context(ice["fixture"](args.relay, env, "-listen", endpoint))
         if args.uhd120:
             env["ROMATE_TEST_4K_PATTERN"] = "1"
         if args.freeze_after_first:
             env["ROMATE_TEST_FREEZE_MARKER"] = str(work / "capture-stalled")
+        faults = work / "encoder-faults"
+        if args.fail_encoders:
+            env["ROMATE_TEST_ENCODER_FAULTS"] = str(faults)
         service = subprocess.Popen([str(args.signaling.resolve()), "-listen", f"127.0.0.1:{port}", "-cert", certificate,
                                     "-key", str(work / "server-key.pem"), "-accounts-db", str(work / "accounts.db")],
                                    env=env, **keywords)
@@ -129,12 +162,13 @@ def main():
                 first = event("online")
                 options = dict(signal=signal, certificate=certificate, profile=str(work / "viewer"),
                                code=first["dashboard"]["code"], route="直连", audio=args.audio)
-                with start_receiver(receiver, host, dict(options, approval=True, viewOnly=True, uhd120=args.uhd120, freeze=args.freeze_after_first)) as viewing:
+                with start_receiver(receiver, host, dict(options, approval=True, viewOnly=True, observe=args.observe,
+                                                         uhd120=args.uhd120, freeze=args.freeze_after_first)) as viewing:
                     pending = event("request")
                     send("allow " + pending["code"])
                     if event("sharing").get("control"):
                         raise RuntimeError("a viewing approval granted input")
-                    check_receiver(viewing)
+                    check_receiver(viewing, args.observe)
                 event("online")
                 if args.freeze_after_first and not (work / "capture-stalled").exists():
                     raise RuntimeError("The required first-frame stall fixture did not run")
@@ -145,10 +179,21 @@ def main():
                     str(ROOT / "scripts/Start-WindowsInputTarget.ps1"), "-EventLog", str(events)], **keywords)
                 try:
                     geometry = editor_geometry(events)
-                    with start_receiver(receiver, host, dict(options, password=test_pass, **geometry)) as controlling:
+                    if args.turn and relay.poll() is not None:
+                        raise RuntimeError("The restricted TURN fixture exited before testing")
+                    if args.fail_encoders:
+                        faults.touch()
+                    with start_receiver(receiver, host, dict(options, password=test_pass, measure=args.measure, restart=args.restart,
+                                                              turn=args.turn or "",
+                                                              faults=str(faults) if args.fail_encoders else "", **geometry)) as controlling:
                         if not event("connecting", forbid="request").get("password") or not event("sharing").get("control"):
                             raise RuntimeError("the valid password did not authorize the controlled Windows session")
                         check_receiver(controlling)
+                    if args.fail_encoders:
+                        if faults.read_bytes() != b"NMC":
+                            raise RuntimeError("Expected two hardware failures and one CPU recovery")
+                        faults.unlink()
+                        print("Same approved Windows control session recovered after both hardware failures.", flush=True)
                 finally:
                     target.terminate()
                     target.wait(timeout=8)

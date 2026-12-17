@@ -1,5 +1,9 @@
 # 交接
 
+按[双端直连、换路和纯 CPU 兼容性](TEST_PLAN.md#双端直连换路和纯-cpu-兼容性)复测。首个视频统计的时间包含上报时机，记录控制端点击、实际解码、主机输入和画面返回时要分开计时。4K 测试图长测保留同一连接的逐秒统计。现场卡顿应先确认是断开、主机采集停滞、网络拥塞或接收端解码跟不上，再检查当前显示器、编码后端、实际生效档位和恢复时长。
+
+异地网络需分别记录首次路径和换路后路径。两端更新后重连才能启用可靠暂停和六字段解码反馈。后续在 Intel、AMD、基本显示驱动和实体 Android 上比较相同负载，保留原屏授权、输入同步及安全桌面边界。兼容性环境变量仅用于单进程诊断，发版目录不包含测试替身。
+
 2026-12-12 已发布 0.1.48（Android versionCode 50）。从 `3da80d7` 重建 Windows 主机、采集程序和双端安装包。签发制品在 `out/release/0.1.48`，公网回读件在 `out/rehearsal-0.1.48/public`，签名和摘要核对通过。控制端和被控端更新后重新连接。
 
 后续按[跨设备编码和弱网恢复](TEST_PLAN.md#跨设备编码和弱网恢复)复测。先区分源屏幕刷新率、编码器目标帧率、实际发送节拍和控制端解码帧率，再比较画质。特别跟踪大关键帧之后的重传、抖动缓冲和实际生效档位。仍需 Intel、AMD、实体 Android 和异地网络的交叉测试。
@@ -90,5 +94,5 @@ Windows CI 的软件编码日志分别报告同一条全高清码流在 60 和 3
 - `Build-TrialPackages.ps1` 汇总 Windows MSI、Android APK 及校验文件。Windows 以每用户 MSI 版本升级，应用数据位于独立目录。公开发布流程仍需配置正式签名。 [试用包](BUILD_GUIDE.md#双端试用包)
 - 0.1.2 默认打开简化首页。Windows 登记配置用 DPAPI 保存，九位设备 ID 由信令迁移和保存，临时密码只留在主机进程。使用 `Test-SavedDeviceEmulator.py --simplified --preconfigured --relay-udp-port 3478` 复测试用信令与安卓模拟器。
 - 公网信令与 Coturn 4.18.0-r0 以独立 systemd 服务部署，分别使用独立的服务账户和密钥访问权限。试用安装包通过 `Build-TrialPackages.ps1` 的参数嵌入信令地址及公开证书。服务保留 UDP/TCP 客户端 ICE 地址，TLS 中继已用专用信任根实测。 [部署](DEPLOYMENT.md)
-- `nvenc_probe.cpp` 枚举 NVIDIA 显示器，`displays.go` 在同一视频轨串行切换编码器，`video_track.go` 跟踪帧的 RTP 时间戳。安卓 `receiver.js` 回传呈现确认，再由 `recovery.go` 同步输入。当前环境只有一块实体屏。用 `Test-LanEmulator.py --displays` 和双测试屏夹具复测。 [验收步骤](TEST_PLAN.md#会话内显示器切换)
+- `nvenc_probe.cpp` 枚举活动显示器，`displays.go` 在同一视频轨串行切换编码器，`video_track.go` 跟踪帧的 RTP 时间戳。双端共用的 `receiver.js` 回传呈现确认，再由 `recovery.go` 同步输入。当前环境只有一块实体屏。用 `Test-LanEmulator.py --displays` 和双测试屏夹具复测。 [验收步骤](TEST_PLAN.md#会话内显示器切换)
 - 真机测试按用户安排后置，包括两个独立客户端网络、Wi-Fi 和移动数据切换、真机高刷新呈现及硬解。

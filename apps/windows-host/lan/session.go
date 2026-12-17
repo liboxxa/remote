@@ -90,11 +90,9 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 	var firstVideo sync.Once
 	writeVideo := func(sample media.Sample) (uint32, error) {
 		stamp, err := track.write(sample)
+		err = recovery.videoResult(err, time.Now())
 		if err == nil {
 			firstVideo.Do(func() { report.send(hostEvent{Type: "video-started"}) })
-		}
-		if err != nil && recovery.inRecovery() {
-			return stamp, nil
 		}
 		return stamp, err
 	}
@@ -224,6 +222,9 @@ func runCapture(ctx context.Context, source mediaSource, encoder func(string) vi
 	}
 	playSession(ctx, source, func(sample media.Sample) error {
 		_, err := write(sample)
+		if err == errSkipVideo {
+			return nil
+		}
 		if err == nil {
 			firstFrame()
 		}

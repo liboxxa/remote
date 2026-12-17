@@ -162,6 +162,36 @@ func TestCaptureReopensOnlyWithinOriginalGeometry(t *testing.T) {
 	}
 }
 
+func TestCaptureWaitsForMissingApprovedDisplay(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	approved := captureDisplay{name: "DISPLAY1", bounds: screenRect{0, 0, 1920, 1080}}
+	checks, attempts := 0, 0
+	session := &sessionRecovery{ctx: ctx, stop: cancel, input: newRemoteInput(ctx),
+		display: &displayState{displays: []captureDisplay{approved}, pending: -1, list: func(context.Context) []captureDisplay {
+			checks++
+			if checks == 1 {
+				return []captureDisplay{{name: "DISPLAY2", bounds: approved.bounds}}
+			}
+			return []captureDisplay{approved}
+		}}}
+	err := session.playDisplays(ctx, func(name string) mediaSource {
+		attempts++
+		if attempts > 1 && (checks < 2 || name != approved.name) {
+			t.Fatal("capture opened before the approved monitor returned")
+		}
+		return func(context.Context, func(media.Sample) error) error {
+			if attempts == 1 {
+				return errCaptureUnavailable
+			}
+			return nil
+		}
+	}, nil, nil)
+	if err != nil || attempts != 2 || checks != 2 {
+		t.Fatalf("attempts=%d checks=%d err=%v", attempts, checks, err)
+	}
+}
+
 func TestControlledResolutionChangeRequiresPresentationChannel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -186,5 +216,33 @@ func TestControlledResolutionChangeRequiresPresentationChannel(t *testing.T) {
 	if frames != 1 || !errors.Is(err, context.Canceled) || input.enabled ||
 		!reflect.DeepEqual(device.seen, []string{"key 65 true", "key 65 false"}) {
 		t.Fatalf("unconfirmed resolution change kept input or sent a frame: frames=%d events=%v err=%v", frames, device.seen, err)
+	}
+}
+
+func TestSkippedVideoNeverAcknowledgesARenderBoundary(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	client := &bufferedDisplay{state: webrtc.DataChannelStateOpen}
+	session := &sessionRecovery{ctx: ctx, stop: cancel, input: newRemoteInput(ctx),
+		display: &displayState{client: client, displays: []captureDisplay{{name: "DISPLAY1"}}, pending: -1}}
+	writes, first := 0, 0
+	err := session.playDisplays(ctx, func(string) mediaSource {
+		return func(_ context.Context, write func(media.Sample) error) error {
+			for _, width := range []uint32{1280, 1280, 1920, 1920} {
+				if err := write(media.Sample{Metadata: videoFrameInfo{width: width, height: 720}}); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}, func(media.Sample) (uint32, error) {
+		writes++
+		if writes%2 == 1 {
+			return 0, errSkipVideo
+		}
+		return uint32(writes), nil
+	}, func() { first = writes })
+	if err != nil || first != 2 || session.display.marker != "00000004" || len(client.sent) != 3 {
+		t.Fatalf("skipped frame acknowledged: first=%d messages=%v err=%v", first, client.sent, err)
 	}
 }

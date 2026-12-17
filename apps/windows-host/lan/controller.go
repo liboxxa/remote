@@ -131,7 +131,11 @@ func runController(input io.Reader, output io.Writer) {
 				config, err := controller.candidates(candidateCtx)
 				stop()
 				if err != nil {
-					send("restart-defer", command.Round)
+					if rendezvous.TemporaryExchangeError(err) {
+						send("restart-defer", command.Round)
+					} else {
+						send("restart-disabled", command.Round)
+					}
 					continue
 				}
 				if !send("restart-candidates", map[string]any{"round": command.Round, "iceServers": config.Servers}) {
@@ -143,8 +147,12 @@ func runController(input io.Reader, output io.Writer) {
 				}
 				answer, err := controller.answer(ctx, command.Value, command.Round)
 				if err != nil {
-					send("restart-defer", command.Round)
-					continue
+					// The same round can never be replaced by a new encrypted
+					// offer. Publish/Await have retried within the original deadline.
+					if ctx.Err() == nil {
+						send("error", err.Error())
+					}
+					return
 				}
 				controller.nextRound++
 				if !send("restart-answer", map[string]any{"round": command.Round, "sdp": answer}) {

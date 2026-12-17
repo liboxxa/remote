@@ -1,5 +1,17 @@
 # 测试计划
 
+## 双端直连、换路和纯 CPU 兼容性
+
+使用独立目录和专用测试设备。一次只运行一个桌面、编码或模拟器集成场景，避免测试夹具抢占鼠标、GPU 或同一份应用数据。Windows 侧需要 Release 编码器、主机、音频进程和 `Build-WindowsDesktop.ps1 -Smoke`。另外构建 `romate-signaling.exe` 与[测试 TURN](BUILD_GUIDE.md#在模拟器验证-turn-兜底)。故障注入可执行文件始终与发行制品分开。
+
+1. 运行 `go test -count=1 ./...`、`go vet ./...`、`go test -race -count=1 ./apps/windows-host/lan ./internal/rendezvous ./server/signaling` 和下节三组 Node 测试。覆盖静默 TURN 下的主机直连、证书和身份错误、同轮次重试、可靠暂停、旧回调、快速滚动、过载反馈、空的 DXGI 输出和首帧中断。确认旧控制端和旧主机都能接收对方支持的反馈格式。
+2. 运行 `python scripts/Test-WindowsController.py --native <目录> --signaling <测试信令> --restart --measure`。先核对仅观看的权限，再用密码授权控制。测试主动丢弃心跳，在原会话核对重协商、输入同步、真实解码尺寸、鼠标像素、点击和键入，最后验证已存授权。加 `--address <本机私有IPv4> --relay <测试中继> --turn udp` 或 `--turn tcp` 验证直连转中继。记录三次首个视频报告、24 次鼠标动作到系统指针和解码画面的时长，以及五秒运动窗口的解码帧率、掉帧、解码和抖动缓冲。`--observe 180` 在仅观看阶段逐秒核对同一连接、权限与解码进展，支持最长 600 秒。
+3. 分别用默认设置、`ROMATE_VIDEO_MF=1`、`ROMATE_VIDEO_SOFTWARE=1` 和 `ROMATE_VIDEO_GDI=1` 运行桌面测试。每次只在测试进程内设置一个变量。核实实际选中的后端。CMake 单独构建 `romate-stream-fixture` 后先运行 `--test-scale`，再在独立测试目录以该程序代替编码器。用 `Test-WindowsController.py --fail-encoders --measure` 核对 NVENC、MF 硬编和软件的顺序。用 `--uhd120 --freeze-after-first --observe 600` 检查 4K 测试图首帧后故障恢复。强制 GDI 时用 `--freeze-after-first --observe 180` 验证自动档下的实际桌面。记录最低一秒帧率、掉帧及最终尺寸。这些模拟不能替代实体显卡兼容测试。
+4. 在普通交互桌面运行 `python scripts/Test-GdiStream.py --motion`，记录 15/24/30 FPS 的实际帧率。在 `Test-EncodedCursor.py` 提供编码器与 FFmpeg 后加 `--gdi`，再加 `--text-cursor` 复测插入光标。检查屏幕消失时等待原屏、几何变化后结束，锁屏及安全桌面不传输画面、不注入输入。
+5. 仅在专用 `RomateLanApi35` 模拟器运行 `python scripts/Test-IceRecovery.py --address <本机私有IPv4> --native <目录> --signaling <测试信令> --relay <测试中继> --route all`。测试使用临时证书与短期凭据，依次验证换端口直连、TURN UDP 和 TURN TCP。再运行局域网 `Test-LanEmulator.py` 的 `--deny-session`、`--loss-seconds 7`、`--loss-seconds 25`、`--quality --quality-loss`、`--resolution --resolution-loss --expected-max-size 2560x1600` 与 `--mouse-latency --fixed-video`。区分应用日志计时、界面轮询和包含 ADB 读回的测量。
+
+`--measure` 的指针到达时间包含 WebView2 调试接口派发与独立线程采样。视频回调从页面收到移动事件开始，以第一幅同时看到新光标、原位置已清空的帧为准。另记包含调试接口和像素读回的时长。三项不能相加，也不能代替两台设备的高帧率相机测量。
+
 ## 跨设备编码和弱网恢复
 
 - 运行 `go test -count=1 ./...` 和 `go vet ./...`。重点检查首帧写到一半卡死、慢传输、重复计时、编码过载、起播缓冲、弱网恢复时分辨率与码率同时上升、手动高帧率救援、临时信令故障及 TURN 传输。另运行 `node scripts/Test-ReceiverRecovery.js`、`node scripts/Test-ReceiverStats.js`、`node scripts/Test-DesktopInput.js`。
@@ -179,9 +191,9 @@ Android 模拟器使用 `Test-LanEmulator.py --listen <Windows私有地址:端�
 
 运行 Go 用例 `TestCaptureReopensOnlyWithinOriginalGeometry`，复现一次暂时性的捕获失败，检查重开原显示器及拒绝已改变坐标的显示器。真实显示模式变化中断后，观察状态提示和恢复时的输入同步。
 
-Windows 用 `romate-nvenc-probe.exe --list-displays` 核对 NVIDIA 输出的名称、物理位置和宽高。至少连接一块副屏，分别放在主屏右边和左边。通过 `Test-LanEmulator.py --listen <Windows私有地址:端口> --desktop --displays` 检查 Android 当前屏幕随选择更新、同一会话持续解码并切回主屏。用 Windows 专用测试窗口复验副屏的点击、按住鼠标时切屏及断开后释放。追加竖屏和不同 DPI 布局以检查画面与指针匹配。
+Windows 用 `romate-nvenc-probe.exe --list-displays` 核对活动显示器的名称、物理位置和宽高。至少连接一块副屏，分别放在主屏右边和左边。通过 `Test-LanEmulator.py --listen <Windows私有地址:端口> --desktop --displays` 检查 Android 当前屏幕随选择更新、同一会话持续解码并切回主屏。用 Windows 专用测试窗口复验副屏的点击、按住鼠标时切屏及断开后释放。追加竖屏和不同 DPI 布局以检查画面与指针匹配。
 
-没有副屏时，可构建 `go build -o out/windows/display-test/display-encoder.exe ./scripts/fixtures/display-encoder`，并将 `ROMATE_DISPLAY_FIXTURE` 指向 NVENC 测试图案输出的 `RMA1` 头、第一帧长度和第一帧 IDR 数据。以 `--encoder out/windows/display-test/display-encoder.exe --desktop --displays` 运行同一脚本。夹具模拟两块同分辨率显示器，可核对 WebView 的 RTP 呈现确认和切回流程。Go 用例验证负坐标、边缘像素和跨编码器的 RTP 时间戳。设置 `ROMATE_TEST_NVENC` 后运行 `TestWindowsDisplayPointMatchesDXGIOutput`，可以核对 Win32 实际物理坐标和显示器名称。
+没有副屏时，可构建 `go build -o out/windows/display-test/display-encoder.exe ./scripts/fixtures/display-encoder`，并将 `ROMATE_DISPLAY_FIXTURE` 指向 NVENC 测试图案输出的 `RMA1` 头、第一帧长度和第一帧 IDR 数据。以 `--encoder out/windows/display-test/display-encoder.exe --desktop --displays` 运行同一脚本。夹具模拟两块同分辨率显示器，可核对 WebView 的 RTP 呈现确认和切回流程。Go 用例验证负坐标、边缘像素和跨编码器的 RTP 时间戳。设置 `ROMATE_TEST_NVENC` 后运行 `TestWindowsDisplayPointMatchesActiveMonitor`，可以核对 Win32 实际物理坐标和显示器名称。
 
 ### 最高 120 FPS
 
@@ -295,4 +307,4 @@ Android 侧栏顶部应显示本次声音动作。Windows 共享并自动转播�
 - 用 `scripts/Test-NvencStream.py --uhd120` 和 `--uhd120 --software` 分别验证参数集、帧尺寸与实际编码速度。Go 的 `TestNVENCUltraHD120WebRTC` 通过 RTP 收包计数与时间戳测量传输帧率。
 - 将隔离构建的 `romate-stream-fixture.exe` 放入测试主机目录并命名为 `romate-nvenc-probe.exe`。用 `Test-WindowsController.py --uhd120 --freeze-after-first` 测试授权观看、第一帧之后停止输出、原会话继续解码及 4K 实际帧率。此夹具仅用于测试。
 - Android 可用隔离模拟器限速并增加延迟后验证首帧，使用 `Test-LanEmulator.py --resolution --resolution-loss` 验证切档、持续解码及撤销丢包后的恢复。
-- 低带宽直连起播回归在隔离模拟器为测试主机的入站 UDP 配置每秒 65 包、突发 16 包的限流规则。添加 `--watch-frames`，核对配对、首帧和持续解码，保存放行与丢弃计数并删除测试规则。
+- 低带宽直连起播回归在隔离模拟器为测试主机的入站 UDP 配置每秒 65 包、突发 16 包的限流规则。添加 `--watch-frames 6`，核对配对、首帧和六轮解码进展。每轮先等待八秒，再等候界面轮询，不允许把轮询间隔当作实际帧率。保存放行与丢弃计数并删除测试规则。省略轮数时检查一轮。

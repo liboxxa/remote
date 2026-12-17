@@ -187,14 +187,34 @@ func (s *sessionRecovery) playDisplays(ctx context.Context, makeSource func(stri
 		s.mu.Unlock()
 		s.input.setDisplay(display)
 		if reopening && d.list != nil {
-			for _, present := range d.list(capture) {
-				if present.name == display.name && present.bounds != display.bounds {
+			for {
+				found := false
+				for _, present := range d.list(capture) {
+					if present.name != display.name {
+						continue
+					}
+					if present.bounds != display.bounds {
+						stop()
+						return errors.New("display geometry changed while recovering capture; reconnect to verify the new screen")
+					}
+					found = true
+					break
+				}
+				if found {
+					break
+				}
+				// The existing display deadline still applies while a driver
+				// resets. Do not start the encoder with an unverified monitor.
+				select {
+				case <-capture.Done():
 					stop()
-					return errors.New("display geometry changed while recovering capture; reconnect to verify the new screen")
+					return capture.Err()
+				case <-time.After(400 * time.Millisecond):
 				}
 			}
 		}
 		first := true
+		boundaryPending := false
 		var lastFrame videoFrameInfo
 		err := makeSource(display.name)(capture, func(sample media.Sample) error {
 			frame, hasSize := sample.Metadata.(videoFrameInfo)
@@ -209,11 +229,16 @@ func (s *sessionRecovery) playDisplays(ctx context.Context, makeSource func(stri
 					return context.Canceled
 				}
 				s.mu.Unlock()
+				boundaryPending = true
 			}
 			stamp, err := write(sample)
-			if err != nil || (!first && !resized) {
+			if err == errSkipVideo {
+				return nil
+			}
+			if err != nil || (!first && !boundaryPending) {
 				return err
 			}
+			boundaryPending = false
 			s.mu.Lock()
 			if d.started.IsZero() {
 				d.ready = true

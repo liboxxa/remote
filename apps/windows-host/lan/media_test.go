@@ -14,15 +14,123 @@ import (
 	"github.com/pion/webrtc/v4/pkg/media"
 )
 
+func TestCaptureBackendFailureKeepsApprovedSession(t *testing.T) {
+	if os.Getenv("ROMATE_TEST_ENCODER_FALLBACK") == "1" {
+		os.Stdout.WriteString("RMA1")
+		binary.Write(os.Stdout, binary.LittleEndian, []uint32{640, 360, 5})
+		os.Stdout.Write([]byte{0, 0, 1, 0x65, 1})
+		// Simulate the pipe closing before the driver's cleanup completes.
+		os.Stdout.Close()
+		time.Sleep(40 * time.Millisecond)
+		switch {
+		case os.Getenv("ROMATE_VIDEO_SOFTWARE") == "1":
+			os.Exit(0)
+		case os.Getenv("ROMATE_VIDEO_MF") == "1":
+			os.Exit(44)
+		default:
+			os.Exit(43)
+		}
+	}
+	t.Setenv("ROMATE_TEST_ENCODER_FALLBACK", "1")
+	t.Setenv("GORACE", "atexit_sleep_ms=0")
+	t.Setenv("ROMATE_VIDEO_MF", "0")
+	t.Setenv("ROMATE_VIDEO_SOFTWARE", "0")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	defer cancel()
+	encoder := processEncoder(exe, os.Stderr, "-test.run=^TestCaptureBackendFailureKeepsApprovedSession$")
+	quality := newVideoQuality()
+	for attempt := 1; attempt <= 4; attempt++ {
+		frames := 0
+		err := encoder(0, quality, nil)(ctx, func(media.Sample) error { frames++; return nil })
+		want := errCaptureUnavailable
+		if attempt == 3 {
+			want = io.EOF
+			quality = newVideoQuality() // a new session must retry its best hardware
+		}
+		if !errors.Is(err, want) || frames != 1 {
+			t.Fatalf("capture attempt %d: frames=%d err=%v want=%v", attempt, frames, err, want)
+		}
+	}
+}
+
+func TestEncoderCommandRaceRetainsFailureReason(t *testing.T) {
+	if os.Getenv("ROMATE_TEST_CLOSED_COMMANDS") == "1" {
+		os.Stdin.Close()
+		os.Stdout.WriteString("RMA2")
+		binary.Write(os.Stdout, binary.LittleEndian, []uint32{640, 360, 5, qualityHigh})
+		os.Stdout.Write([]byte{0, 0, 1, 0x65, 1})
+		time.Sleep(50 * time.Millisecond)
+		os.Exit(nvencFailureExit)
+	}
+	t.Setenv("ROMATE_TEST_CLOSED_COMMANDS", "1")
+	t.Setenv("GORACE", "atexit_sleep_ms=0")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoder := processEncoder(exe, os.Stderr, "-test.run=^TestEncoderCommandRaceRetainsFailureReason$")
+	quality := newVideoQuality()
+	quality.requestKeyframe(time.Now())
+	status := func(string) bool { return true }
+	err = encoder(0, quality, status)(t.Context(), func(media.Sample) error { return nil })
+	if !errors.Is(err, errCaptureUnavailable) || quality.failedBackend != nvencFailureExit {
+		t.Fatalf("encoder command masked the hardware failure: %v, backend=%d", err, quality.failedBackend)
+	}
+	quality = newVideoQuality()
+	err = encoder(0, quality, status)(t.Context(), func(media.Sample) error { return io.ErrClosedPipe })
+	if !errors.Is(err, io.ErrClosedPipe) || quality.failedBackend != 0 {
+		t.Fatalf("transport failure misidentified as encoder failure: %v", err)
+	}
+}
+
+func TestEmptyDuplicationRetriesWithoutGPUOnlyOnFrameTimeout(t *testing.T) {
+	if reason := os.Getenv("ROMATE_TEST_DXGI_UNAVAILABLE"); reason != "" {
+		os.Stdout.WriteString("RMA1")
+		binary.Write(os.Stdout, binary.LittleEndian, []uint32{640, 360})
+		if reason == "empty" {
+			os.Exit(45)
+		}
+		os.Exit(42)
+	}
+	t.Setenv("GORACE", "atexit_sleep_ms=0")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoder := processEncoder(exe, os.Stderr, "-test.run=^TestEmptyDuplicationRetriesWithoutGPUOnlyOnFrameTimeout$")
+	for _, reason := range []string{"access-lost", "empty"} {
+		t.Setenv("ROMATE_TEST_DXGI_UNAVAILABLE", reason)
+		q := newVideoQuality()
+		err := encoder(0, q, nil)(t.Context(), func(media.Sample) error {
+			t.Fatal("delivered a frame despite an empty capture")
+			return nil
+		})
+		if !errors.Is(err, errCaptureUnavailable) || q.forceGDI != (reason == "empty") {
+			t.Errorf("unexpected recovery for %s: GDI=%v err=%v", reason, q.forceGDI, err)
+		}
+	}
+}
+
 func TestCaptureStalledDuringFirstFrame(t *testing.T) {
 	if os.Getenv("ROMATE_TEST_PARTIAL_IDR") == "1" {
 		os.Stdout.WriteString("RMA1")
+		if os.Getenv("ROMATE_VIDEO_GDI") == "1" {
+			binary.Write(os.Stdout, binary.LittleEndian, []uint32{1280, 720, 5})
+			os.Stdout.Write([]byte{0, 0, 1, 0x65, 1})
+			os.Exit(0)
+		}
 		binary.Write(os.Stdout, binary.LittleEndian, []uint32{1280, 720, 256})
 		os.Stdout.Write([]byte{0, 0, 1, 0x65})
 		time.Sleep(30 * time.Second)
 		return
 	}
 	t.Setenv("ROMATE_TEST_PARTIAL_IDR", "1")
+	t.Setenv("ROMATE_VIDEO_GDI", "0")
+	t.Setenv("GORACE", "atexit_sleep_ms=0")
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -36,6 +144,11 @@ func TestCaptureStalledDuringFirstFrame(t *testing.T) {
 	})
 	if !errors.Is(err, errCaptureUnavailable) || ctx.Err() != nil {
 		t.Fatalf("first frame stall did not trigger capture retry: %v", err)
+	}
+	frames := 0
+	err = source(ctx, func(media.Sample) error { frames++; return nil })
+	if !errors.Is(err, io.EOF) || frames != 1 {
+		t.Fatalf("retry did not bypass a hanging driver: frames=%d err=%v", frames, err)
 	}
 }
 

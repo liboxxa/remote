@@ -25,8 +25,11 @@ public:
     bool changeRate(unsigned bitrate, unsigned fps);
     void setCadence(unsigned fps) { fps_ = fps; }
     SoftwareH264Packet encode(ID3D11DeviceContext* context, ID3D11Texture2D* texture, bool forceIdr, bool changed);
+    SoftwareH264Packet encodeBgra(const BYTE* pixels, UINT pitch, bool forceIdr, bool changed);
 
 private:
+    void loadBgra(const BYTE* pixels, UINT pitch);
+    SoftwareH264Packet submit(bool forceIdr);
     struct Runtime {
         Runtime();
         ~Runtime();

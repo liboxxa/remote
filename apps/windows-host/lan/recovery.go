@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"strconv"
 	"strings"
@@ -12,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/pion/ice/v4"
 	"github.com/pion/webrtc/v4"
 )
 
@@ -23,19 +26,20 @@ const (
 )
 
 type sessionRecovery struct {
-	ctx         context.Context
-	stop        context.CancelFunc
-	input       *remoteInput
-	audio       *sessionAudio
-	quality     *videoQuality
-	video       *videoTrack
-	display     *displayState
-	clipboard   *sessionClipboard
-	files       *sessionFiles
-	restart     chan<- restartRequest
-	report      hostEvents
-	peerRelay   atomic.Uint64
-	cursorShape atomic.Pointer[webrtc.DataChannel]
+	ctx          context.Context
+	stop         context.CancelFunc
+	input        *remoteInput
+	audio        *sessionAudio
+	quality      *videoQuality
+	video        *videoTrack
+	display      *displayState
+	clipboard    *sessionClipboard
+	files        *sessionFiles
+	restart      chan<- restartRequest
+	report       hostEvents
+	peerRelay    atomic.Uint64
+	videoBlocked atomic.Bool
+	cursorShape  atomic.Pointer[webrtc.DataChannel]
 
 	mu            sync.Mutex
 	connected     bool
@@ -48,6 +52,7 @@ type sessionRecovery struct {
 	suspended     time.Time
 	probes        [3]heartbeatProbe
 	sequence      uint64
+	resumedProbe  uint64
 	inputEpoch    uint32
 	pendingSync   string
 	lastFocus     time.Time
@@ -119,7 +124,7 @@ func (s *sessionRecovery) message(channel *webrtc.DataChannel, message string, n
 		}
 		return
 	}
-	if strings.HasPrefix(message, "probe/") {
+	if message == "pause" || strings.HasPrefix(message, "pause/") || strings.HasPrefix(message, "probe/") {
 		s.pulseReply(message, now)
 		return
 	}
@@ -155,6 +160,10 @@ func (s *sessionRecovery) message(channel *webrtc.DataChannel, message string, n
 			s.supported, s.lastReply = true, now
 			s.healthControl = channel
 			s.send(channel, recoveryHello)
+			s.send(channel, "recover/pause")
+			if s.quality != nil {
+				s.send(channel, "quality/decode/1")
+			}
 		}
 	case message == "cursor/2":
 		s.cursorEpochs = true
@@ -180,11 +189,21 @@ func (s *sessionRecovery) pulseReply(message string, now time.Time) {
 		s.pause(now, "receiver-paused")
 		return
 	}
+	if value, ok := strings.CutPrefix(message, "pause/"); ok {
+		// The ordered channel may deliver a pre-outage pause after the
+		// health channel already proved a new route. A pause at the exact
+		// recovery boundary still describes a new outage and must release input.
+		if seq, err := strconv.ParseUint(value, 16, 64); err == nil && len(value) <= 16 &&
+			seq >= s.resumedProbe && seq <= s.sequence {
+			s.pause(now, "receiver-paused")
+		}
+		return
+	}
 	for index, probe := range s.probes {
 		if probe.value == message && now.Sub(probe.sent) <= heartbeatMiss && !probe.sent.Before(s.suspended) {
 			s.probes[index] = heartbeatProbe{}
 			s.lastReply = now
-			s.resume()
+			s.resume(probe.value)
 			return
 		}
 	}
@@ -265,14 +284,38 @@ func (s *sessionRecovery) pause(now time.Time, reason string) {
 		s.controls.BufferedAmount() < 256 {
 		_ = s.controls.SendText("paused")
 	}
-	log.Print("Network interrupted; remote input suspended.")
+	log.Printf("Network interrupted; remote input suspended. Reason: %s", reason)
 	s.report.send(hostEvent{Type: "recovering", Text: reason})
 }
 
-func (s *sessionRecovery) resume() {
-	if s.suspended.IsZero() || s.restarting || !s.connected || !s.lastReply.After(s.suspended) {
+var errSkipVideo = errors.New("video route temporarily unavailable")
+
+// A write can see the old pair disappear before Pion reports Disconnected.
+// Keep draining capture but never count a failed send as a presented picture.
+func (s *sessionRecovery) videoResult(err error, now time.Time) error {
+	if err == nil {
+		s.videoBlocked.Store(false)
+		return nil
+	}
+	if !errors.Is(err, ice.ErrNoCandidatePairs) && !errors.Is(err, io.ErrClosedPipe) {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.supported || s.ctx.Err() != nil {
+		return err
+	}
+	s.videoBlocked.Store(true)
+	s.pause(now, "video-transport")
+	return errSkipVideo
+}
+
+func (s *sessionRecovery) resume(probe string) {
+	if s.suspended.IsZero() || s.restarting || s.videoBlocked.Load() || !s.connected || !s.lastReply.After(s.suspended) {
 		return
 	}
+	// This is a previously issued, matched challenge, never an unsolicited ID.
+	s.resumedProbe, _ = strconv.ParseUint(strings.TrimPrefix(probe, "probe/"), 16, 64)
 	s.suspended = time.Time{}
 	if s.quality != nil {
 		s.quality.requestKeyframe(s.lastReply)
@@ -320,6 +363,9 @@ func (s *sessionRecovery) finishRestart() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.restarting = false
+	if s.quality != nil {
+		s.quality.resetPathFeedback()
+	}
 	s.report.send(hostEvent{Type: "ice-restart-answer"})
 }
 

@@ -3,10 +3,13 @@ package main
 import (
 	"context"
 	"encoding/binary"
+	"errors"
+	"io"
 	"reflect"
 	"testing"
 	"time"
 
+	"github.com/pion/ice/v4"
 	"github.com/pion/webrtc/v4"
 )
 
@@ -97,6 +100,105 @@ func TestSessionRecoveryExpiresAndLegacyStops(t *testing.T) {
 	legacy.state(webrtc.PeerConnectionStateDisconnected)
 	if legacyCtx.Err() == nil {
 		t.Fatal("a peer lacking recovery support did not close after transport loss")
+	}
+}
+
+func TestReliablePauseFencesLostPulse(t *testing.T) {
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	input := newRemoteInput(ctx)
+	device := &testInput{}
+	input.start(device)
+	input.enable()
+	if err := input.reliable([]byte{inputKey, 'A', 1}); err != nil {
+		t.Fatal(err)
+	}
+	health := &sessionRecovery{ctx: ctx, stop: stop, input: input, connected: true, supported: true}
+	now := time.Now()
+	health.message(nil, "pause", now)
+	health.message(nil, "pause", now.Add(time.Second))
+	if !health.suspended.Equal(now) || input.enabled || ctx.Err() != nil ||
+		!reflect.DeepEqual(device.seen, []string{"key 65 true", "key 65 false"}) {
+		t.Fatalf("reliable pause failed to release once: %v", device.seen)
+	}
+}
+
+func TestReliablePauseDoesNotReopenRecoveredOutage(t *testing.T) {
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	health := &sessionRecovery{ctx: ctx, stop: stop, input: newRemoteInput(ctx),
+		connected: true, supported: true, sequence: 0xa}
+	now := time.Now()
+	health.message(nil, "pause/9", now)
+	if !health.inRecovery() {
+		t.Fatal("the first reliable pause must take effect immediately")
+	}
+	health.probes[0] = heartbeatProbe{value: "probe/a", sent: now.Add(time.Second)}
+	health.pulseReply("probe/a", now.Add(1100*time.Millisecond))
+	if health.inRecovery() {
+		t.Fatal("new heartbeat did not end recovery")
+	}
+	// The health channel can overtake a reliable pause queued before the restart.
+	for _, message := range []string{"pause/9", "pause/0", "pause/b", "pause/", "pause/x", "pause/10000000000000000"} {
+		health.message(nil, message, now.Add(1200*time.Millisecond))
+		if health.inRecovery() {
+			t.Fatalf("stale or invalid %q paused the recovered route", message)
+		}
+	}
+	health.message(nil, "pause/a", now.Add(1300*time.Millisecond))
+	if !health.inRecovery() {
+		t.Fatal("a new outage after the same heartbeat was ignored")
+	}
+}
+
+func TestRenegotiationRechecksBandwidthButKeepsInputSuspended(t *testing.T) {
+	now := time.Now()
+	q := newVideoQuality()
+	q.narrow = bandwidthProbe{failed: now, holdUntil: now.Add(35 * time.Second)}
+	q.stableWindows = 3
+	q.lastFeedback = now
+	q.fpsChoice = '4'
+	q.retryFPSAfter = now.Add(12 * time.Second)
+	s := &sessionRecovery{quality: q, suspended: now, restarting: true}
+	s.finishRestart()
+	if s.restarting || s.suspended.IsZero() || !q.narrow.holdUntil.IsZero() || q.stableVideo(now) {
+		t.Fatal("new ICE route inherited the old link assessment or restored input prematurely")
+	}
+	if q.fpsChoice != '4' || !q.retryFPSAfter.After(now) {
+		t.Fatal("new route reset a user preference or the local decode limit")
+	}
+}
+
+func TestEarlyVideoTransportLossHoldsInputUntilVideoAndProbe(t *testing.T) {
+	for _, failure := range []error{ice.ErrNoCandidatePairs, io.ErrClosedPipe} {
+		ctx, cancel := context.WithCancel(t.Context())
+		health := &sessionRecovery{ctx: ctx, stop: cancel, input: newRemoteInput(ctx), connected: true}
+		now := time.Now()
+		if err := health.videoResult(failure, now); !errors.Is(err, failure) {
+			t.Fatal("legacy receiver masked a failed video write")
+		}
+		health.supported = true
+		if !errors.Is(health.videoResult(errors.Join(failure, failure), now), errSkipVideo) || !health.inRecovery() {
+			t.Fatal("lost pair before ICE's disconnected callback ended the session")
+		}
+		health.probes[0] = heartbeatProbe{value: "probe/1", sent: now.Add(time.Millisecond)}
+		health.pulseReply("probe/1", now.Add(2*time.Millisecond))
+		if !health.inRecovery() {
+			t.Fatal("one live heartbeat hid a broken video sender")
+		}
+		if err := health.videoResult(nil, now.Add(3*time.Millisecond)); err != nil || !health.inRecovery() {
+			t.Fatal("a local video write cannot by itself resume input")
+		}
+		health.probes[0] = heartbeatProbe{value: "probe/2", sent: now.Add(4 * time.Millisecond)}
+		health.pulseReply("probe/2", now.Add(5*time.Millisecond))
+		if health.inRecovery() || ctx.Err() != nil {
+			t.Fatal("failed to resume after video and a fresh heartbeat")
+		}
+		fatal := errors.New("invalid RTP")
+		if err := health.videoResult(fatal, now.Add(time.Second)); !errors.Is(err, fatal) {
+			t.Fatal("non-network errors must terminate capture")
+		}
+		cancel()
 	}
 }
 

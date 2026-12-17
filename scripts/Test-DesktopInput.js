@@ -428,6 +428,46 @@ pointer('pointermove', 1, 820, 'touch', 0, 700);
 pointer('pointerup', 1, 820, 'touch', 0, 700);
 assert.equal(new DataView(sent.at(-1)).getUint16(7, true), Math.round(400 / 1080 * 65535),
     'switching from mouse to touch cannot start from a stale Windows sample');
+// A precision wheel can exceed the host's 160 reliable messages/s (burst 48).
+// Exhausting that budget ends the session, even with a perfect network.
+const wheel = deltaY => video.dispatch('wheel', { clientX: 640, clientY: 400, deltaY, deltaMode: 0 });
+start = sent.length;
+for (let i = 0; i < 1000; i++) {
+    advance(now + 1);
+    wheel(10);
+}
+advance(now + 50);
+const scrolls = sent.slice(start).map(value => new DataView(value));
+assert.ok(scrolls.length <= 65, 'high-frequency touchpad must leave room for keys and release events');
+assert.equal(scrolls.reduce((sum, packet) => sum + packet.getInt8(9), 0), -100,
+    'fine pixel deltas accumulate without magnifying a single gesture');
+for (const [i, packet] of scrolls.entries()) {
+    assert.equal(packet.getUint8(0), 3);
+    assert.ok(Math.abs(packet.getInt8(9)) <= 8);
+    if (i) assert.equal(packet.getUint32(1, true), (scrolls[i-1].getUint32(1, true) + 1) >>> 0);
+}
+advance(now + 100);
+start = sent.length;
+wheel(60);
+advance(now + 500);
+wheel(40);
+assert.equal(sent.length, start, 'a new gesture cannot complete an old fractional scroll');
+advance(now + 500);
+wheel(100);
+wheel(100);
+pointer('pointermove', 1, 960, 'mouse');
+advance(now + 50);
+assert.equal(sent.slice(start).filter(packet => packet.byteLength === 10).length, 1,
+    'do not move the cursor back to the old wheel position');
+wheel(-100);
+assert.equal(new DataView(sent.at(-1)).getInt8(9), 1, 'the first wheel detent is immediate');
+wheel(-100);
+message('paused');
+start = sent.length;
+message('sync/00000010');
+message('enabled');
+advance(now + 100);
+assert.deepEqual(sent.slice(start), ['sync/00000010'], 'do not replay queued scrolls after reconnection');
 input.close();
 assert.equal(remoteCursor.hidden, true, 'disconnect clears the cursor overlay');
 const viewer = vm.runInContext('openDesktopInput(peer, () => {}, () => {}, () => {}, keyboardRequested)', environment);

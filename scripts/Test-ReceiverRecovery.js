@@ -83,7 +83,7 @@ updateDelay();
 assert.deepEqual(receivers, [{ jitterBufferTarget: null }, { playoutDelayHint: null }, {}]);
 assert.deepEqual(delayMessages, ['playout/fast', 'playout/av', 'playout/auto']);
 for (const patch of [{ path: 'relay' }, { protocol: 'tcp' }, { rttMs: null }, { jitterMs: 30 },
-    { nacksPerSecond: 32, bufferMs: 60 }]) {
+    { nacksPerSecond: 32, bufferMs: 60 }, { nacksPerSecond: 55, bufferMs: 18 }]) {
     delaySession.playoutSample = { ...good, ...patch };
     updateDelay();
 }
@@ -109,6 +109,8 @@ assert.equal(delayMessages.length, 5, 'intermittent losses and missing samples i
 delaySession.playoutSample = { ...good, decodedFps: 4 };
 updateDelay();
 assert.equal(delayMessages.at(-1), 'playout/fast', 'a static desktop can still be healthy');
+receivers.push({ get jitterBufferTarget() { return null; }, set jitterBufferTarget(value) { throw new TypeError('read-only'); } });
+assert.doesNotThrow(updateDelay, 'an unsupported optional delay control must not block video reporting');
 
 vm.runInContext(`(() => {
     const previous = session;
@@ -140,9 +142,9 @@ const routes = vm.runInContext(`(() => {
     const relay = recoveryIceConfiguration(ordinary, iceServers);
     const tcp = recoveryIceConfiguration(relay, iceServers);
     return [recoveryIceConfiguration(ordinary, iceServers.slice(0, 1)), relay, tcp,
-        recoveryIceConfiguration(tcp, iceServers)];
+        recoveryIceConfiguration(tcp, iceServers), recoveryIceConfiguration(relay, iceServers, true)];
 })()`, context);
-const [noRelay, relay, tcp, fallback] = JSON.parse(JSON.stringify(routes));
+const [noRelay, relay, tcp, fallback, newNetwork] = JSON.parse(JSON.stringify(routes));
 assert.equal(noRelay.iceTransportPolicy, 'all', 'a local deployment with STUN only can still retry direct');
 assert.equal(relay.iceTransportPolicy, 'relay', 'a failed direct path should retry through TURN');
 assert.equal(relay.iceServers[0].urls.length, 2, 'normal relay can choose either transport');
@@ -150,6 +152,7 @@ assert.deepEqual(tcp.iceServers[0].urls, ['turn:relay.example.com?transport=tcp'
     'failure on the first relay path should try TCP');
 assert.equal(tcp.iceServers[0].credential, 'fixture-credential');
 assert.equal(fallback.iceTransportPolicy, 'all', 'failure on TCP can try all paths again');
+assert.equal(newNetwork.iceTransportPolicy, 'all', 'a new default network must get its own direct connectivity check');
 
 async function verifyEarlyCandidates() {
     const listeners = new Map();
@@ -165,13 +168,14 @@ async function verifyEarlyCandidates() {
     };
     context.testPeer = peer;
     const offer = vm.runInContext('localOffer(testPeer, 15000)', context);
-    assert.equal(timers.size, 1, 'do not send a LAN-only offer while WAN candidates are pending');
+    const deadlines = () => [...timers.values()].map(t => t.delay);
+    assert.ok(deadlines().every(ms => ms >= 3500), 'give WAN candidates time to arrive before a host-only offer');
     peer.localDescription.sdp += 'a=candidate:2 1 udp 10 192.0.2.7 53001 typ srflx\r\n';
     listeners.get('icecandidate')();
-    assert.equal(timers.size, 1, 'a configured TURN fallback gets a chance to gather');
+    assert.ok(deadlines().every(ms => ms >= 2500), 'a configured TURN fallback gets a chance to gather');
     peer.localDescription.sdp += 'a=candidate:3 1 udp 10 192.0.2.8 53002 typ relay\r\n';
     listeners.get('icecandidate')();
-    const settle = Array.from(timers.values()).find(timer => timer.delay < 15000);
+    const settle = Array.from(timers.values()).find(timer => timer.delay === 350);
     assert.ok(settle, 'establish the connection once all required candidate types are available');
     settle.callback();
     assert.equal(await offer, peer.localDescription);
@@ -179,13 +183,46 @@ async function verifyEarlyCandidates() {
 
     peer.localDescription.sdp = 'a=candidate:2 1 udp 10 192.0.2.7 53001 typ srflx\r\n';
     const partial = vm.runInContext('localOffer(testPeer, 15000)', context);
-    Array.from(timers.values()).find(timer => timer.delay === 15000).callback();
+    const partialTimer = Array.from(timers.values()).find(timer => timer.delay >= 2500 && timer.delay <= 4000);
+    assert.ok(partialTimer, 'a silent TURN endpoint should not cost 15 seconds once STUN has succeeded');
+    partialTimer.callback();
     assert.equal(await partial, peer.localDescription, 'a stalled TURN server must not discard a usable direct candidate');
+    assert.equal(timers.size, 0);
 
     peer.getConfiguration = () => ({ iceTransportPolicy: 'relay', iceServers: [{ urls: ['turn:fixture'] }] });
     const missingRelay = vm.runInContext('localOffer(testPeer, 15000)', context);
     Array.from(timers.values()).find(timer => timer.delay === 15000).callback();
     await assert.rejects(missingRelay, /超时/, 'relay-only attempts must not submit host-only candidates');
+
+    peer.iceGatheringState = 'complete';
+    await assert.rejects(vm.runInContext('localOffer(testPeer, 7000)', context), /中继/,
+        'a completed but empty relay gather must allow the restart to roll back');
+    peer.getConfiguration = () => ({ iceTransportPolicy: 'all', iceServers: [] });
+    peer.localDescription.sdp = 'a=candidate:1 1 tcp 10 10.0.0.1 9 typ host tcptype active\r\n';
+    await assert.rejects(vm.runInContext('localOffer(testPeer, 8000)', context), /候选/,
+        'ICE-TCP alone cannot connect to the UDP-only host');
+
+    peer.currentLocalDescription = { sdp: 'a=ice-ufrag:old\r\n' };
+    peer.localDescription.sdp = 'a=ice-ufrag:new\r\n';
+    const restarted = vm.runInContext('localOffer(testPeer, 5000)', context);
+    restarted.catch(() => {});
+    assert.ok(listeners.has('icegatheringstatechange'), 'an old complete state must not reject a newly installed ICE restart');
+    peer.iceGatheringState = 'gathering';
+    listeners.get('icegatheringstatechange')();
+    peer.localDescription.sdp += 'a=candidate:4 1 udp 10 10.0.0.1 54000 typ host\r\n';
+    peer.iceGatheringState = 'complete';
+    listeners.get('icegatheringstatechange')();
+    assert.equal(await restarted, peer.localDescription);
+    const gathering = new AbortController();
+    context.gatheringSignal = gathering.signal;
+    peer.iceGatheringState = 'gathering';
+    const abandoned = vm.runInContext('localOffer(testPeer, 15000, gatheringSignal)', context);
+    gathering.abort();
+    assert.equal(listeners.size, 0, 'stop must immediately release candidate handlers');
+    assert.equal(timers.size, 0, 'stop must remove both offer timers');
+    await assert.rejects(abandoned, /cancel/i);
+    await assert.rejects(vm.runInContext('localOffer(testPeer, 15000, gatheringSignal)', context), /cancel/i);
+    assert.equal(timers.size, 0, 'canceled creation cannot re-arm gathering after stop');
 }
 
 context.freezeMessages = [];
@@ -203,23 +240,34 @@ async function verifyWindowsDecoderProbes() {
     function connectReceiver(id, servers, restart, hfr, fullHD, uhd, qhd, uhd60, control, tall, audio, uhd120) {
         offers.push({ hfr, fullHD, uhd, qhd, uhd60, tall, uhd120 });
     }
-    let receive, expire, finishProbe;
-    const webview = { addEventListener(_, callback) { receive = callback; } };
+    let receive, expire, finishProbe, ready, queries = 0;
+    const sent = [];
+    const webview = { addEventListener(_, callback) { receive = callback; }, postMessage(message) { sent.push(message); } };
+    const browser = { chrome: { webview }, connectReceiver, stopReceiver() {} };
     const supported = { supported: true, smooth: true };
     const pending = new Promise(resolve => { finishProbe = resolve; });
     const mediaCapabilities = {
-        decodingInfo: ({ video }) => video.width === 3840 && video.framerate === 120 ? pending : supported
+        decodingInfo: ({ video }) => {
+            queries++;
+            return video.width === 3840 && video.framerate === 120 ? pending : supported;
+        }
     };
     vm.runInNewContext(controller, {
-        document: { addEventListener() {} }, navigator: { mediaCapabilities },
-        window: { chrome: { webview }, connectReceiver, stopReceiver() {} },
+        document: { addEventListener(name, callback) { if (name === 'DOMContentLoaded') ready = callback; },
+            documentElement: { classList: { add() {} } }, querySelector: () => ({ addEventListener() {} }) },
+        navigator: { mediaCapabilities },
+        window: browser,
         setTimeout(callback, delay) { assert.equal(delay, 1500); expire = callback; return 1; },
         clearTimeout() { expire = null; }
     });
-    const start = () => receive({ data: { type: 'candidates', data: { servers: [], playAudio: false } } });
+    let attempt = 0;
+    const start = () => receive({ data: { type: 'candidates', data: { servers: [], playAudio: false, attempt: ++attempt } } });
     const flush = () => new Promise(resolve => setImmediate(resolve));
+    ready();
+    assert.equal(queries, 6, 'probe the Windows decoder while signaling starts');
     start();
     await flush();
+    assert.equal(queries, 6, 'the first attempt reuses its pending capability queries');
     assert.equal(offers.length, 0);
     expire();
     await flush();
@@ -234,6 +282,13 @@ async function verifyWindowsDecoderProbes() {
     assert.deepEqual(offers[1], { hfr: false, fullHD: true, uhd: false, qhd: false, uhd60: false, tall: false, uhd120: false },
         'old WebView2 builds retain the Full HD fallback');
     assert.equal(expire, null);
+    browser.RomateLink.sendOffer(1, 'late offer');
+    browser.RomateLink.clipboardState(1, 'previous');
+    browser.RomateLink.updateVideo(1, 8, 1280, 720, 'direct', 'udp', 2, 30);
+    browser.RomateLink.report(1, 'ended');
+    browser.RomateLink.sendOffer(2, 'active offer');
+    assert.deepEqual(sent.map(({ attempt, type, value }) => [attempt, type, value]),
+        [[2, 'offer', 'active offer']], 'a prior WebView2 connection must not speak for a new attempt');
     mediaCapabilities.decodingInfo = () => new Promise(() => {});
     start();
     receive({ data: { type: 'stop' } });
@@ -242,10 +297,175 @@ async function verifyWindowsDecoderProbes() {
     assert.equal(offers.length, 2, 'stopped sessions must ignore a late probe timeout');
 }
 
-Promise.all([verifyEarlyCandidates(), verifyWindowsDecoderProbes()]).catch(error => {
-    console.error(error);
-    process.exitCode = 1;
-});
+async function verifyVideoStart() {
+    let frame, decoded = 1, polls = 0, unlock;
+    const calls = [], peers = [], probes = [], intervals = [];
+    const video = {
+        videoWidth: 1280, videoHeight: 720,
+        requestVideoFrameCallback(callback) { frame = callback; return 42; },
+        cancelVideoFrameCallback() { frame = null; }
+    };
+    class Peer {
+        constructor() { peers.push(this); }
+        createDataChannel() { return { readyState: 'closed', send: value => probes.push(value) }; }
+        addTransceiver() { return { setCodecPreferences() {} }; }
+        createOffer() { return { sdp: 'a=candidate:1 1 udp 10 10.0.0.1 2345 typ host\r\nm=video' }; }
+        setLocalDescription(offer) { this.localDescription = offer; this.iceGatheringState = 'complete'; }
+        getConfiguration() { return { iceServers: [] }; }
+        addEventListener() {}
+        removeEventListener() {}
+        getReceivers() { return []; }
+        close() {}
+        async getStats() {
+            polls++;
+            const framesDecoded = decoded;
+            if (this.block) await new Promise(resolve => { unlock = resolve; });
+            return new Map([['v', { type: 'inbound-rtp', id: 'v', kind: 'video', framesDecoded }]]);
+        }
+    }
+    const runtime = vm.createContext({
+        window: {}, document: { querySelector: () => video }, performance: { now: () => 12345 },
+        RTCPeerConnection: Peer, AbortController, MediaStream: class { addTrack() {} },
+        RTCRtpReceiver: { getCapabilities: () => ({ codecs: [{ mimeType: 'video/H264', sdpFmtpLine: 'packetization-mode=1' }] }) },
+        ReceiverStats: class { sample() { return {}; } reset() {} },
+        ReceiverTraffic: class { sample() {} },
+        ReceiverFiles: class { ready() {} pause() {} close() {} },
+        openDesktopInput: () => ({ close() {}, transport: enabled => calls.push(enabled) }),
+        RomateLink: {
+            sendOffer() {}, clipboardState() {}, report: (_, status) => calls.push(status),
+            restartCandidates: () => calls.push('fetching'),
+            updateVideo: (_, frames) => calls.push(frames)
+        },
+        setInterval: callback => intervals.push(callback), clearInterval() {}, setTimeout, clearTimeout
+    });
+    vm.runInContext(script, runtime);
+    const flush = () => new Promise(resolve => setImmediate(resolve));
+    await runtime.window.connectReceiver(1);
+    const peer = peers[0];
+    peer.ontrack({ track: {} });
+    peer.connectionState = 'connected';
+    peer.onconnectionstatechange();
+    assert.equal(typeof frame, 'function', 'report the first presented video without waiting for a stats interval');
+    peer.block = true;
+    frame();
+    intervals.at(-1)();
+    assert.equal(polls, 1, 'a concurrent interval cannot overtake the pending sample');
+    peer.block = false;
+    unlock();
+    await flush();
+    assert.deepEqual(calls, ['connected', 1]);
+    vm.runInContext("session.supported = true; session.pulse.readyState = 'open'; session.pulse.bufferedAmount = 0", runtime);
+    peer.connectionState = 'disconnected';
+    peer.onconnectionstatechange();
+    peer.connectionState = 'connected';
+    peer.onconnectionstatechange();
+    decoded++;
+    await intervals.at(-1)();
+    assert.equal(calls.includes(true), false, 'a frame alone cannot restore control');
+    vm.runInContext("session.pulse.onmessage({ data: 'probe/1' })", runtime);
+    await flush();
+    assert.equal(calls.includes(true), false, 'a heartbeat with a stale frame cannot restore control');
+    decoded++;
+    frame();
+    await flush();
+    assert.deepEqual(calls.slice(-3), ['connected', true, 3], 'a fresh probe and new frame promptly restore input');
+    vm.runInContext(`
+        session.control.readyState = 'open';
+        session.control.bufferedAmount = 0;
+        session.control.onmessage({data:'recover/pause'});
+        session.canRestart = true;
+        session.lastProbe = 0;
+    `, runtime);
+    runtime.window.receiverPathChanged(1);
+    assert.equal(calls.at(-1), 'fetching');
+    assert.equal(probes.at(-1), 'pause/1');
+    vm.runInContext("session.control.onmessage({data:'probe/1'})", runtime);
+    await flush();
+    assert.equal(probes.at(-1), 'probe/1', 'echo the reliable copy if the first reply was lost');
+    assert.equal(vm.runInContext("session.lastProbe", runtime), 0, 'a duplicate probe is not a new heartbeat');
+    vm.runInContext("session.pulse.onmessage({data:'probe/2'})", runtime);
+    await flush();
+    decoded++;
+    frame();
+    await flush();
+    assert.equal(vm.runInContext("session.restartRound", runtime), 0,
+        'the old path recovered with fresh video before receiving the new candidates');
+    await runtime.window.createReceiverRestart(1, 1, []);
+    assert.deepEqual(calls.slice(-3), ['connected', true, 4], 'a late candidate response must not replace the healthy path');
+    runtime.window.deferReceiverRestart(1, 1, true);
+    assert.equal(vm.runInContext('session.canRestart', runtime), true,
+        'a superseded error must not disable a recovered route');
+    vm.runInContext(`
+        session.pulse.onmessage({data:'probe/1'});
+        session.lastProbe = 0;
+        session.control.bufferedAmount = 300;
+    `, runtime);
+    runtime.window.receiverPathChanged(1);
+    assert.equal(vm.runInContext('session.pendingPause', runtime), 'pause/2',
+        'an out-of-order pulse cannot roll back the pause boundary');
+    vm.runInContext(`
+        session.pulse.onmessage({data:'probe/f'});
+        session.pulse.onmessage({data:'probe/10'});
+        session.control.bufferedAmount = 0;
+    `, runtime);
+    intervals[0]();
+    assert.equal(probes.at(-1), 'pause/2', 'retry the original pause after congestion, not a newer one');
+    assert.equal(vm.runInContext('session.probeSequence', runtime), '10', 'probe order crosses hexadecimal digit boundaries');
+    assert.equal(vm.runInContext('session.pendingPause', runtime), null);
+    runtime.window.deferReceiverRestart(1, 1, true);
+    assert.equal(vm.runInContext('session.canRestart', runtime), false,
+        'a denied or invalid candidate request must not be repeated');
+    assert.equal(vm.runInContext('session.restartRound', runtime), 0);
+    assert.equal(calls.includes('ended'), false, 'the original ICE path retains its normal recovery window');
+    await runtime.window.connectReceiver(1);
+    peer.connectionState = 'closed';
+    peer.onconnectionstatechange();
+    assert.equal(calls.includes('ended'), false, 'an old peer must not end another Windows session with the same id');
+}
+
+async function verifyRestartRollback() {
+    const before = 'm=video 9 UDP/TLS/RTP/SAVPF 102\r\na=ice-ufrag:u0\r\na=ice-pwd:p0\r\na=fingerprint:sha-256 01\r\n';
+    const after = before.replace('u0', 'u1').replace('p0', 'p1');
+    const statuses = [], offers = [];
+    const peer = {
+        signalingState: 'stable', currentLocalDescription: { sdp: before },
+        iceGatheringState: 'complete', configuration: { iceTransportPolicy: 'all', iceServers: [] },
+        getConfiguration() { return this.configuration; },
+        setConfiguration(config) { this.configuration = config; },
+        addEventListener(type, callback) {
+            if (type === 'icegatheringstatechange') queueMicrotask(() => callback({type}));
+        }, removeEventListener() {},
+        createOffer() { return { type: 'offer', sdp: after }; },
+        setLocalDescription(description) {
+            this.signalingState = description.type === 'rollback' ? 'stable' : 'have-local-offer';
+            this.localDescription = description;
+        }
+    };
+    const runtime = vm.createContext({
+        window: {}, document: { querySelector: () => ({}) }, peer, performance: { now: () => 12345 },
+        RomateLink: { report: (_, state) => statuses.push(state), sendRestart: (_, round) => offers.push(round) },
+        setTimeout, clearTimeout
+    });
+    vm.runInContext(script + `\nsession = { id: 2, peer, restartRound: 1, restartPreparing: true, recovering: 5000 };`, runtime);
+    await runtime.window.createReceiverRestart(2, 1, [{ urls: ['turn:relay.test'] }]);
+    assert.equal(peer.signalingState, 'stable', 'roll back an empty relay and then an empty direct offer');
+    assert.equal(vm.runInContext('session.restartRound', runtime), 0);
+    assert.deepEqual(offers, []);
+    assert.deepEqual(statuses, ['restart-relay'], 'a local gather failure must not end an authorized session');
+    vm.runInContext('session.restartRound = 1; session.restartPreparing = true;', runtime);
+    peer.createOffer = () => ({ type: 'offer', sdp: after.replace('sha-256 01', 'sha-256 02') });
+    await runtime.window.createReceiverRestart(2, 1, []);
+    assert.match(statuses.at(-1), /会话身份/, 'identity changes must still be fatal');
+}
+
+// A promise pending on a mocked timer alone would let Node exit successfully.
+const deadline = setTimeout(() => { throw new Error('Receiver recovery test did not settle'); }, 10000);
+Promise.all([verifyEarlyCandidates(), verifyWindowsDecoderProbes(), verifyVideoStart(), verifyRestartRollback()])
+    .then(() => console.log('Verified ICE gathering, rollback, decoder probes, startup and session recovery.'))
+    .catch(error => {
+        console.error(error);
+        process.exitCode = 1;
+    }).finally(() => clearTimeout(deadline));
 
 context.freezeMessages.length = 0;
 vm.runInContext(`
@@ -310,3 +530,51 @@ assert.deepEqual(rescues(), [], 'a route change starts a new observation period'
 trickle(1, 25, 1, 'new-route');
 assert.deepEqual(rescues(), ['quality/stalled/1', 'quality/stalled'],
     'sustained loss with fewer than two decoded FPS should rescue pinned settings even if individual frames arrive');
+
+context.freezeMessages.length = 0;
+const testReceiver = context.currentReceiver;
+testReceiver.qualitySample = null;
+testReceiver.decoderLoad = true;
+testReceiver.nextRescueAt = 0;
+const video = context.currentVideo;
+video.framesReceived = video.framesDecoded;
+video.totalDecodeTime = 12;
+trickle(5, 0, 1);
+video.totalDecodeTime += 1.08;
+video.framesReceived += 45;
+trickle(45, 0, 1);
+assert.equal(context.freezeMessages.at(-1), 'quality/net/0/30/50/0/0/800',
+    'only a compatible host receives the decode load, in thousandths of the sampling interval');
+function backedUp(windows, pair) {
+    for (let i = 0; i < windows; i++) {
+        video.framesReceived += 70;
+        video.totalDecodeTime += 1.25;
+        trickle(3, 0, 1, pair);
+    }
+}
+backedUp(2, 'pair');
+backedUp(3, 'new-pair');
+assert.deepEqual(rescues(), [], 'two windows or a route change must not trigger an early decoder rescue');
+backedUp(1, 'new-pair');
+assert.deepEqual(rescues(), ['quality/stalled/1', 'quality/stalled'],
+    'a steady flow of complete pictures with very little decode progress must recover even at zero loss');
+context.freezeMessages.length = 0;
+video.totalDecodeTime = 0;
+video.framesReceived = 0;
+trickle(1, 0, 4, 'new-pair');
+assert.deepEqual(rescues(), [], 'receiver counter resets and sparse clean updates are harmless');
+function decoding(received, decoded, count) {
+    for (let i = 0; i < count; ++i) {
+        video.framesReceived += received;
+        video.totalDecodeTime += 1.3;
+        trickle(decoded, 0, 1, 'new-pair');
+    }
+}
+decoding(80, 80, 4);
+decoding(80, 40, 2);
+decoding(80, 80, 1);
+assert.deepEqual(rescues(), [], 'high decode load alone or a brief backlog must not cause a rescue');
+decoding(80, 40, 3);
+assert.deepEqual(rescues(), ['quality/stalled/1', 'quality/stalled'],
+    'a saturated decoder losing half its input cadence must recover before the queue freezes');
+assert.ok(context.freezeMessages.every(packet => packet.length <= 48));

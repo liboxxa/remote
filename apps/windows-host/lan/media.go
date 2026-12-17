@@ -16,9 +16,13 @@ const (
 	frameDuration          = time.Second / 30
 	maxFrameBytes          = 1024 * 1024
 	captureUnavailableExit = 42
+	nvencFailureExit       = 43
+	mfHardwareFailureExit  = 44
+	desktopTimeoutExit     = 45
 )
 
 var errCaptureUnavailable = errors.New("desktop capture temporarily unavailable")
+var errEncoderCommand = errors.New("send encoder command")
 
 type mediaSource func(context.Context, func(media.Sample) error) error
 type videoEncoder func(videoModes, *videoQuality, func(string) bool) mediaSource
@@ -41,23 +45,24 @@ type sessionSources struct {
 
 func processSource(executable string, diagnostics io.Writer, read func(io.Reader, func(media.Sample) error) error,
 	args ...string) mediaSource {
-	return processMedia(executable, diagnostics, false, 0, func(input io.Reader, _ io.Writer, write func(media.Sample) error) error {
+	return processMedia(executable, diagnostics, nil, 0, func(input io.Reader, _ io.Writer, write func(media.Sample) error) error {
 		return read(input, write)
 	}, args...)
 }
 
 func processEncoder(executable string, diagnostics io.Writer, options ...string) videoEncoder {
 	return func(offered videoModes, quality *videoQuality, status func(string) bool) mediaSource {
-		return processMedia(executable, diagnostics, true, offered, func(input io.Reader, commands io.Writer, write func(media.Sample) error) error {
+		return processMedia(executable, diagnostics, quality, offered, func(input io.Reader, commands io.Writer, write func(media.Sample) error) error {
 			if offered&videoIndependent != 0 && quality.initialLow() {
 				if _, err := io.WriteString(commands, "AFK"); err != nil {
-					return err
+					return fmt.Errorf("%w: %w", errEncoderCommand, err)
 				}
 			}
 			requested, requestedRate, requestedResolution := qualityHigh, qualityHigh, 2
 			sentStatus, sentResolution := "", ""
 			var sentRevision uint64
 			idlePacing := true
+			stable := false
 			return readVideoFrames(input, offered, func(sample media.Sample, applied, appliedRate int, modes videoModes) error {
 				if err := write(sample); err != nil {
 					return err
@@ -65,7 +70,7 @@ func processEncoder(executable string, diagnostics io.Writer, options ...string)
 				if applied < 0 {
 					return nil
 				}
-				var storage [5]byte
+				var storage [6]byte
 				command := storage[:0]
 				var pendingStatus string
 				var revision uint64
@@ -90,14 +95,17 @@ func processEncoder(executable string, diagnostics io.Writer, options ...string)
 						requested = target
 					}
 				}
-				if modes&videoResize != 0 {
+				if modes&videoIndependent != 0 {
+					// Fixed-size RMA6 pictures also carry the encoder clock.
+					frame, _ := sample.Metadata.(videoFrameInfo)
 					var resolution int
-					resolutionStatus, resolution = quality.resolutionFrame(sample.Metadata.(videoFrameInfo), sample.Duration)
-					if resolution != requestedResolution {
+					resolutionStatus, resolution = quality.resolutionFrame(frame, sample.Duration)
+					if modes&videoResize != 0 && resolution != requestedResolution {
 						command = append(command, byte('K'+resolution))
 						requestedResolution = resolution
 					}
-				} else if offered&videoResize != 0 {
+				}
+				if modes&videoResize == 0 && offered&videoResize != 0 {
 					resolutionStatus = "quality/resolution/off"
 				}
 				if automatic != idlePacing {
@@ -108,12 +116,21 @@ func processEncoder(executable string, diagnostics io.Writer, options ...string)
 					command = append(command, pacing)
 					idlePacing = automatic
 				}
-				if quality.takeKeyframe(time.Now()) {
+				now := time.Now()
+				if steady := modes&videoIndependent != 0 && quality.stableVideo(now); steady != stable {
+					period := byte('r')
+					if steady {
+						period = 'g'
+					}
+					command = append(command, period)
+					stable = steady
+				}
+				if quality.takeKeyframe(now) {
 					command = append(command, 'i')
 				}
 				if len(command) > 0 {
 					if _, err := commands.Write(command); err != nil {
-						return fmt.Errorf("send encoder command: %w", err)
+						return fmt.Errorf("%w: %w", errEncoderCommand, err)
 					}
 				}
 				if (pendingStatus != sentStatus || revision != sentRevision) && status(pendingStatus) {
@@ -149,7 +166,7 @@ func watchCapture(ctx context.Context, stop context.CancelCauseFunc, write func(
 	return deliver, func() { timer.Stop() }
 }
 
-func processMedia(executable string, diagnostics io.Writer, commands bool, modes videoModes,
+func processMedia(executable string, diagnostics io.Writer, quality *videoQuality, modes videoModes,
 	read func(io.Reader, io.Writer, func(media.Sample) error) error, args ...string) mediaSource {
 	return func(ctx context.Context, write func(media.Sample) error) error {
 		childCtx, stop := context.WithCancelCause(ctx)
@@ -162,6 +179,7 @@ func processMedia(executable string, diagnostics io.Writer, commands bool, modes
 		}
 		defer stream.Close()
 		var input io.WriteCloser
+		commands := quality != nil
 		if commands {
 			highRefresh, fullHD := "0", "0"
 			if modes&videoHighRefresh != 0 {
@@ -171,6 +189,14 @@ func processMedia(executable string, diagnostics io.Writer, commands bool, modes
 				fullHD = "1"
 			}
 			process.Env = append(process.Environ(), "ROMATE_VIDEO_HFR="+highRefresh, "ROMATE_VIDEO_FHD="+fullHD, "ROMATE_VIDEO_IDLE=1")
+			switch {
+			case quality.forceGDI:
+				process.Env = append(process.Env, "ROMATE_VIDEO_GDI=1")
+			case quality.failedBackend == nvencFailureExit:
+				process.Env = append(process.Env, "ROMATE_VIDEO_MF=1")
+			case quality.failedBackend == mfHardwareFailureExit:
+				process.Env = append(process.Env, "ROMATE_VIDEO_SOFTWARE=1")
+			}
 			if modes&videoEmbeddedCursor != 0 {
 				process.Env = append(process.Env, "ROMATE_VIDEO_CURSOR=1")
 			} else {
@@ -219,23 +245,61 @@ func processMedia(executable string, diagnostics io.Writer, commands bool, modes
 			return err
 		}
 		deliver := write
+		started := false
 		if commands {
 			var disarm func()
-			deliver, disarm = watchCapture(childCtx, stop, write)
+			deliver, disarm = watchCapture(childCtx, stop, func(sample media.Sample) error {
+				started = true
+				return write(sample)
+			})
 			defer disarm()
 		}
 		readErr := read(stream, input, deliver)
-		stop(nil)
+		pipeEnded := errors.Is(readErr, io.EOF) || errors.Is(readErr, io.ErrUnexpectedEOF) ||
+			errors.Is(readErr, errEncoderCommand)
+		if commands && pipeEnded {
+			// Either encoder pipe can close before the driver has unwound.
+			// Killing here would replace the reason for exit with status 1.
+			input.Close()
+			grace := time.AfterFunc(500*time.Millisecond, func() { stop(nil) })
+			defer grace.Stop()
+		} else {
+			stop(nil)
+		}
 		waitErr := process.Wait()
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if errors.Is(context.Cause(childCtx), errCaptureUnavailable) {
+			// A hung driver cannot provide an exit code. Retry an established
+			// stream once, but don't loop through the same blocked initialization.
+			now := time.Now()
+			if !started || now.Sub(quality.lastHang) < time.Minute {
+				quality.forceGDI = true
+				quality.startConservatively()
+			}
+			quality.lastHang = now
 			return errCaptureUnavailable
 		}
 		var exited *exec.ExitError
-		if commands && errors.Is(readErr, io.EOF) && errors.As(waitErr, &exited) && exited.ExitCode() == captureUnavailableExit {
-			return errCaptureUnavailable
+		if commands && pipeEnded && errors.As(waitErr, &exited) {
+			switch code := exited.ExitCode(); code {
+			case captureUnavailableExit:
+				return errCaptureUnavailable
+			case desktopTimeoutExit:
+				if !started && !quality.forceGDI {
+					quality.forceGDI = true
+					quality.startConservatively()
+					return errCaptureUnavailable
+				}
+			case nvencFailureExit, mfHardwareFailureExit:
+				// Only move down the ladder. A new session gets a fresh probe.
+				if code > quality.failedBackend {
+					quality.failedBackend = code
+					quality.startConservatively()
+					return errCaptureUnavailable
+				}
+			}
 		}
 		if errors.Is(readErr, io.EOF) && waitErr != nil {
 			return fmt.Errorf("encoder process exited: %w", waitErr)

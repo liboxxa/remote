@@ -991,7 +991,8 @@ def main():
     parser.add_argument("--resolution", action="store_true", help="verify the receiver renders all live resolution tiers")
     parser.add_argument("--expected-max-size", type=lambda value: tuple(map(int, value.lower().split("x"))),
                         metavar="WIDTHxHEIGHT", help="negotiated maximum for resolution tests that start at a lower tier")
-    parser.add_argument("--watch-frames", action="store_true", help="check that decoding continues after the first picture")
+    parser.add_argument("--watch-frames", type=int, nargs="?", const=1, default=0, choices=range(1, 31), metavar="WINDOWS",
+                        help="verify 1 to 30 successive windows of decoded video after the first picture (default one)")
     parser.add_argument("--resolution-loss", action="store_true", help="verify adaptive resolution under emulator UDP loss")
     parser.add_argument("--session-ui", action="store_true", help="verify input modes and rotation while full-screen")
     parser.add_argument("--virtual-ui", action="store_true", help="verify the virtual controls and mouse mapping menu")
@@ -1285,12 +1286,18 @@ def main():
                           and expected_path in n.get("visible-text", ""), 15)
             if args.watch_frames:
                 first = int(stats[3])
-                time.sleep(8)
+
                 def progressed(node):
                     current = VIDEO_STATS.search(node.get("text", ""))
                     return current and int(current[3]) > first + 4
-                latest = VIDEO_STATS.search(find_node(progressed, 15)["text"])
-                print(f"Decoded frames advanced from {first} to {latest[3]} in the original session.", flush=True)
+
+                for _ in range(args.watch_frames):
+                    start = time.monotonic()
+                    time.sleep(8)
+                    latest = VIDEO_STATS.search(find_node(progressed, 15)["text"])
+                    print(f"Decoded frames advanced from {first} to {latest[3]} in the original session. "
+                          f"{latest[1]}x{latest[2]}, {time.monotonic() - start:.1f}s including UI polling.", flush=True)
+                    first = int(latest[3])
             if args.uhd and (int(stats[1]), int(stats[2])) != (3840, 2160):
                 raise RuntimeError("Android did not negotiate a 4K decode path")
             if args.expect_path:

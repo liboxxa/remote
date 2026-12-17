@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "desktop_scaler.h"
+#include "gdi_capture.h"
 #include "software_h264.h"
 
 using Microsoft::WRL::ComPtr;
@@ -33,10 +34,20 @@ namespace {
 constexpr unsigned frameCount = 90;
 constexpr auto pixelFormat = NV_ENC_BUFFER_FORMAT_ARGB;
 constexpr int captureUnavailableExit = 42;
+// Keep in sync with lan/media.go. These describe failures after stream startup.
+constexpr int nvencFailureExit = 43;
+constexpr int mfHardwareFailureExit = 44;
+constexpr int desktopTimeoutExit = 45;
 
 class CaptureUnavailable : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
+};
+
+class StreamFailure : public std::runtime_error {
+public:
+    StreamFailure(int reason, const std::string& message) : std::runtime_error(message), code(reason) {}
+    const int code;
 };
 
 void checkWin(HRESULT status, const char* operation) {
@@ -48,12 +59,13 @@ void checkWin(HRESULT status, const char* operation) {
 
 void checkNv(NVENCSTATUS status, const char* operation) {
     if (status != NV_ENC_SUCCESS) {
-        throw std::runtime_error(std::string(operation) + " NVENCSTATUS=" + std::to_string(status));
+        throw StreamFailure(nvencFailureExit, std::string(operation) + " NVENCSTATUS=" + std::to_string(status));
     }
 }
 
 void checkCapture(HRESULT status, const char* operation) {
-    if (status == DXGI_ERROR_ACCESS_LOST || status == DXGI_ERROR_NOT_CURRENTLY_AVAILABLE || status == E_ACCESSDENIED) {
+    if (status == DXGI_ERROR_ACCESS_LOST || status == DXGI_ERROR_NOT_CURRENTLY_AVAILABLE || status == E_ACCESSDENIED ||
+        status == DXGI_ERROR_DEVICE_REMOVED || status == DXGI_ERROR_DEVICE_RESET || status == DXGI_ERROR_DEVICE_HUNG) {
         throw CaptureUnavailable(std::string(operation) + " temporarily unavailable");
     }
     checkWin(status, operation);
@@ -154,7 +166,7 @@ HANDLE qualityPipe() {
 }
 
 void readCommands(HANDLE input, unsigned modes, bool independent, bool resize, StreamQuality& requested,
-                  bool& forceIdr, bool& automatic) {
+                  bool& forceIdr, bool& automatic, bool& stable) {
     DWORD available = 0;
     if (!input || !PeekNamedPipe(input, nullptr, 0, nullptr, &available, nullptr) || !available) {
         return;
@@ -178,6 +190,8 @@ void readCommands(HANDLE input, unsigned modes, bool independent, bool resize, S
                 requested.resolution = static_cast<unsigned>(command - 'K');
             } else if (command == 'i') {
                 forceIdr = true;
+            } else if (independent && (command == 'g' || command == 'r')) {
+                stable = command == 'g';
             } else if (command == 's' || command == 'v') {
                 automatic = command == 's';
             }
@@ -267,47 +281,70 @@ struct CaptureDisplay {
     bool nvidia;
 };
 
-std::vector<CaptureDisplay> captureDisplays() {
+std::string displayId(std::wstring_view name) {
+    constexpr std::wstring_view prefix = LR"(\\.\DISPLAY)";
+    if (!name.starts_with(prefix)) return {};
+    name.remove_prefix(prefix.size());
+    if (name.empty() || name.size() > 4) return {};
+    std::string id = "DISPLAY";
+    for (const auto digit : name) {
+        if (digit < L'0' || digit > L'9') return {};
+        id.push_back(static_cast<char>(digit));
+    }
+    return id;
+}
+
+void attachAdapters(std::vector<CaptureDisplay>& displays) {
     ComPtr<IDXGIFactory1> factory;
-    checkWin(CreateDXGIFactory1(IID_PPV_ARGS(&factory)), "CreateDXGIFactory1");
-    const auto primary = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
-    std::vector<CaptureDisplay> displays;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return;
     for (UINT index = 0; ; ++index) {
         ComPtr<IDXGIAdapter1> adapter;
-        const auto status = factory->EnumAdapters1(index, &adapter);
-        if (status == DXGI_ERROR_NOT_FOUND) {
-            break;
-        }
-        checkWin(status, "EnumAdapters1");
+        if (FAILED(factory->EnumAdapters1(index, &adapter))) break;
         DXGI_ADAPTER_DESC1 info{};
-        checkWin(adapter->GetDesc1(&info), "GetDesc1");
-        if ((info.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0) {
-            continue;
-        }
+        if (FAILED(adapter->GetDesc1(&info)) || (info.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) continue;
         for (UINT number = 0; ; ++number) {
             ComPtr<IDXGIOutput> output;
-            const auto outputStatus = adapter->EnumOutputs(number, &output);
-            if (outputStatus == DXGI_ERROR_NOT_FOUND) {
-                break;
-            }
-            checkWin(outputStatus, "EnumOutputs");
+            if (FAILED(adapter->EnumOutputs(number, &output))) break;
             DXGI_OUTPUT_DESC description{};
-            checkWin(output->GetDesc(&description), "GetDesc");
-            const std::wstring_view name(description.DeviceName);
-            constexpr std::wstring_view prefix = LR"(\\.\DISPLAY)";
-            if (description.AttachedToDesktop && name.starts_with(prefix) && name.size() > prefix.size() &&
-                name.size() <= prefix.size() + 4 &&
-                std::all_of(name.begin() + prefix.size(), name.end(), [](wchar_t digit) {
-                    return digit >= L'0' && digit <= L'9';
-                })) {
-                std::string localName = "DISPLAY";
-                for (const auto digit : name.substr(prefix.size())) {
-                    localName.push_back(static_cast<char>(digit));
+            if (FAILED(output->GetDesc(&description)) || !description.AttachedToDesktop) continue;
+            for (auto& display : displays) {
+                if (description.Monitor == display.description.Monitor &&
+                    EqualRect(&display.description.DesktopCoordinates, &description.DesktopCoordinates) &&
+                    display.name == displayId(description.DeviceName)) {
+                    display.adapter = adapter;
+                    display.output = output;
+                    display.nvidia = info.VendorId == 0x10de;
+                    break;
                 }
-                displays.push_back({adapter, output, description, localName, description.Monitor == primary,
-                                    info.VendorId == 0x10de});
             }
         }
+    }
+}
+
+std::vector<CaptureDisplay> captureDisplays() {
+    // Win32 knows about active monitors even on the Basic Display driver.
+    // A DXGI output may only accelerate that exact monitor and physical rectangle.
+    std::array<HMONITOR, 16> monitors{};
+    EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR monitor, HDC, LPRECT, LPARAM param) -> BOOL {
+        auto& list = *reinterpret_cast<decltype(monitors)*>(param);
+        auto slot = std::find(list.begin(), list.end(), nullptr);
+        if (slot == list.end()) return FALSE;
+        *slot = monitor;
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&monitors));
+    std::vector<CaptureDisplay> displays;
+    for (auto monitor : monitors) {
+        if (!monitor) break;
+        MONITORINFOEXW info{};
+        info.cbSize = sizeof(info);
+        if (!GetMonitorInfoW(monitor, &info)) continue;
+        auto id = displayId(info.szDevice);
+        if (id.empty()) continue;
+        DXGI_OUTPUT_DESC description{};
+        wcscpy_s(description.DeviceName, info.szDevice);
+        description.DesktopCoordinates = info.rcMonitor;
+        description.Monitor = monitor;
+        displays.push_back({{}, {}, description, id, (info.dwFlags & MONITORINFOF_PRIMARY) != 0, false});
     }
     std::stable_partition(displays.begin(), displays.end(), [](const auto& display) { return display.primary; });
     return displays;
@@ -315,6 +352,8 @@ std::vector<CaptureDisplay> captureDisplays() {
 
 CaptureDisplay selectDisplay(std::string_view name) {
     auto displays = captureDisplays();
+    // --list-displays must keep working when a graphics driver hangs.
+    if (!enabled(L"ROMATE_VIDEO_GDI")) attachAdapters(displays);
     if (!displays.empty() && name.empty() && displays.front().primary) {
         return displays.front();
     }
@@ -322,7 +361,7 @@ CaptureDisplay selectDisplay(std::string_view name) {
         return display.name == name;
     });
     if (match == displays.end()) {
-        throw std::runtime_error("The requested display is unavailable");
+        throw CaptureUnavailable("The requested display is unavailable");
     }
     return *match;
 }
@@ -336,16 +375,20 @@ void listDisplays() {
     }
 }
 
-ComPtr<IDXGIOutputDuplication> openDesktop(const CaptureDisplay& display, ID3D11Device* device, DWORD& refresh) {
-    DEVMODEW mode{};
-    mode.dmSize = sizeof(mode);
-    if (EnumDisplaySettingsW(display.description.DeviceName, ENUM_CURRENT_SETTINGS, &mode)) {
-        refresh = mode.dmDisplayFrequency;
-    }
+ComPtr<IDXGIOutputDuplication> openDesktop(const CaptureDisplay& display, ID3D11Device* device) {
     ComPtr<IDXGIOutput1> output;
-    checkWin(display.output.As(&output), "IDXGIOutput1");
+    // The desktop scaler and cursor compositor require shader model 4.0.
+    if (!display.output || !device || device->GetFeatureLevel() < D3D_FEATURE_LEVEL_10_0 ||
+        display.output.As(&output) == E_NOINTERFACE) return {};
+    if (!output) throw CaptureUnavailable("DXGI output temporarily unavailable");
     ComPtr<IDXGIOutputDuplication> duplication;
-    checkCapture(output->DuplicateOutput(device, &duplication), "DuplicateOutput");
+    const auto status = output->DuplicateOutput(device, &duplication);
+    // The driver may not implement duplication or may have reached its
+    // simultaneous capture limit. Access denial and lost devices stay fatal
+    // to this capture attempt and must never fall through to a screen copy.
+    if (status == DXGI_ERROR_UNSUPPORTED || status == E_NOTIMPL || status == DXGI_ERROR_NOT_CURRENTLY_AVAILABLE)
+        return {};
+    checkCapture(status, "DuplicateOutput");
     return duplication;
 }
 
@@ -521,7 +564,9 @@ void initializeEncoder(NvSession& session, FrameSize size, bool streaming, unsig
     if (streaming) {
         auto& config = preset.presetCfg;
         config.profileGUID = NV_ENC_H264_PROFILE_BASELINE_GUID;
-        config.gopLength = modes & supports120Mode ? 240 : modes & supports60Mode ? 120 : 60;
+        // Normal refresh remains time-based at two seconds. Allow a longer GOP
+        // only when the host receives continuous healthy decoder feedback.
+        config.gopLength = modes & supports120Mode ? 720 : modes & supports60Mode ? 360 : 180;
         config.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;
         if (modes && !(modes & ultraHD120Mode) && encoderCap(session, NV_ENC_CAPS_SUPPORT_TEMPORAL_AQ)) {
             config.rcParams.enableTemporalAQ = 1;
@@ -620,7 +665,7 @@ PacketResult encode(NvSession& session, unsigned frame, FrameSize size, unsigned
     const OutputPacket packet{session};
     if (!bitstream.bitstreamBufferPtr || bitstream.bitstreamSizeInBytes == 0 ||
         bitstream.outputTimeStamp != frame) {
-        throw std::runtime_error("NVENC returned an empty packet or unexpected timestamp");
+        throw StreamFailure(nvencFailureExit, "NVENC returned an empty packet or unexpected timestamp");
     }
     if (streaming) {
         writeAccessUnit(bitstream.bitstreamBufferPtr, bitstream.bitstreamSizeInBytes,
@@ -669,12 +714,19 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
     auto adapter = display ? display->adapter : software ? nullptr : findNvidiaAdapter();
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
-    checkWin(D3D11CreateDevice(adapter.Get(), adapter ? D3D_DRIVER_TYPE_UNKNOWN : enabled(L"ROMATE_VIDEO_MF") ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP, nullptr,
-                              D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
-                              &device, nullptr, &context), "create D3D11 device");
+    if (!desktop || adapter) {
+        const auto driver = adapter ? D3D_DRIVER_TYPE_UNKNOWN :
+            enabled(L"ROMATE_VIDEO_MF") ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP;
+        const auto status = D3D11CreateDevice(adapter.Get(), driver, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                                              nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context);
+        if (FAILED(status) && (status == E_ACCESSDENIED || !desktop || !software))
+            checkCapture(status, "create D3D11 device");
+    }
 
     ComPtr<IDXGIOutputDuplication> duplication;
     DWORD desktopRefresh = 0;
+    bool gdi = false;
+    std::optional<GdiCapture> cpuFrame;
     const auto requestedMode = [commands](const wchar_t* name) { return commands && enabled(name); };
     const bool highRefreshRequested = requestedMode(L"ROMATE_VIDEO_HFR");
     const bool fullHDRequested = requestedMode(L"ROMATE_VIDEO_FHD");
@@ -696,9 +748,21 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
     auto captureSize = desktopSize;
     unsigned rotation = 0;
     if (desktop) {
-        duplication = openDesktop(*display, device.Get(), desktopRefresh);
+        DEVMODEW settings{};
+        settings.dmSize = sizeof(settings);
+        if (EnumDisplaySettingsW(display->description.DeviceName, ENUM_CURRENT_SETTINGS, &settings))
+            desktopRefresh = settings.dmDisplayFrequency;
+        duplication = openDesktop(*display, device.Get());
         DXGI_OUTDUPL_DESC desktopDesc{};
-        duplication->GetDesc(&desktopDesc);
+        if (duplication) {
+            duplication->GetDesc(&desktopDesc);
+        } else {
+            if (!software) throw std::runtime_error("Desktop Duplication unsupported");
+            gdi = true;
+            device.Reset();
+            context.Reset();
+            std::cerr << "Desktop capture: GDI (system memory)\n";
+        }
         const auto& bounds = display->description.DesktopCoordinates;
         desktopSize = {static_cast<UINT>(bounds.right - bounds.left), static_cast<UINT>(bounds.bottom - bounds.top)};
         rotation = desktopDesc.Rotation >= DXGI_MODE_ROTATION_ROTATE90
@@ -707,8 +771,8 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
     }
 
     unsigned modes = 0;
-    const bool supports60Hz = !desktop || desktopRefresh >= 59;
-    const bool highRefreshSource = highRefreshRequested && (!desktop || desktopRefresh >= 119);
+    const bool supports60Hz = !desktop || desktopRefresh >= 59 || (gdi && desktopRefresh <= 1);
+    const bool highRefreshSource = !gdi && highRefreshRequested && (!desktop || desktopRefresh >= 119);
     const bool wantsUHD120 = ultraHD60Requested && highRefreshSource && requestedMode(L"ROMATE_VIDEO_UHD120");
     const bool supports120 = !software && highRefreshSource &&
         supportsFormat(session, fullHDSize, qualities[highRefreshQuality].fps, NV_ENC_LEVEL_H264_51);
@@ -746,7 +810,7 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
     unsigned mfCadence = 30;
     std::vector<CLSID> mfHardware;
     // Explicit software mode is also used for reproducible CPU-only tests.
-    if (software && !enabled(L"ROMATE_VIDEO_SOFTWARE")) {
+    if (software && !enabled(L"ROMATE_VIDEO_GDI") && !enabled(L"ROMATE_VIDEO_SOFTWARE")) {
         try { mfHardware = SoftwareH264::hardwareEncoders(); }
         catch (const std::exception& e) { std::cerr << e.what() << '\n'; }
     }
@@ -776,18 +840,18 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
         }
     };
     if (software) {
-        const bool uhd = ultraHDRequested && (nativeUHD || (wantsUHD120 && largeSource));
+        const bool uhd = !gdi && ultraHDRequested && (nativeUHD || (wantsUHD120 && largeSource));
         const std::array choices{
             MediaMode{uhd && wantsUHD120, ultraHDMode | ultraHD60Mode | ultraHD120Mode, ultraHDSize, 60, 120},
             MediaMode{uhd && ultraHD60Requested && supports60Hz, ultraHDMode | ultraHD60Mode, ultraHDSize, 52, 60},
             MediaMode{fullHDRequested && highRefreshSource, fullHDMode | highRefreshMode, fullHDSize, 51, 120},
-            MediaMode{quadHDRequested && largeSource && supports60Hz, quadHDMode, quadLimit, 51, 60},
+            MediaMode{!gdi && quadHDRequested && largeSource && supports60Hz, quadHDMode, quadLimit, 51, 60},
             MediaMode{uhd, ultraHDMode, ultraHDSize, 51, 30},
             MediaMode{fullHDRequested && supports60Hz, fullHDMode, fullHDSize, 42, 60},
+            MediaMode{true, 0, {1280, 720}, 31, 30},
         };
-        if (!selectMediaMode(choices, mfHardware, tryMediaMode) && !mfHardware.empty()) {
-            selectMediaMode(std::array{MediaMode{true, 0, {1280, 720}, 31, 30}}, mfHardware, tryMediaMode);
-        }
+        if (!selectMediaMode(choices, mfHardware, tryMediaMode))
+            throw std::runtime_error("No compatible Media Foundation H.264 encoder");
     }
     const FrameSize limit = modes & ultraHDMode ? ultraHDSize : modes & quadHDMode ? quadLimit :
         modes ? fullHDSize : FrameSize{1280, 720};
@@ -810,24 +874,20 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
     // Keep the normal video cadence across brief pauses between pointer movements.
     const auto idleAfter = std::chrono::milliseconds(videoCursor ? 1000 : 200);
     DesktopPointer pointer;
-    if (desktop && (videoCursor || rotation || size != desktopSize || resize)) {
+    if (desktop && !gdi && (videoCursor || rotation || size != desktopSize || resize)) {
         desc.Width = captureSize.width;
         desc.Height = captureSize.height;
         desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         checkWin(device->CreateTexture2D(&desc, nullptr, &desktopCopy), "create full-size GPU texture");
     }
-    if (software) {
-        if (!fallback) {
-            const auto quality = qualities[defaultQuality];
-            fallback = std::make_unique<SoftwareH264>(device.Get(), size.width, size.height, quality.bitrate, quality.fps, 31);
-        }
-    } else {
+    if (!software) {
         initializeEncoder(session, size, streaming, modes, resize);
         createBitstream(session);
     }
     for (unsigned tier = resize ? 0 : 2; tier <= 2; ++tier) {
         auto& target = surfaces[tier];
         target.size = scaledStream(size, tier);
+        if (gdi) continue;
         desc.Width = target.size.width;
         desc.Height = target.size.height;
         desc.BindFlags = D3D11_BIND_RENDER_TARGET;
@@ -856,9 +916,10 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
                                              TIMER_MODIFY_STATE | SYNCHRONIZE) : nullptr, &CloseHandle);
     bool haveDesktop = false;
     bool automatic = true;
+    bool stable = false;
     bool skipped = false;
     auto nextFrame = start;
-    auto nextIdr = start + std::chrono::seconds(2);
+    auto lastIdr = start;
     auto lastChange = start;
     auto lastEncoded = start;
     std::chrono::nanoseconds lastInterval{}, clockDebt{};
@@ -870,7 +931,7 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
         bool resized = false;
         if (streaming) {
             waitUntil(nextFrame, timer.get());
-            readCommands(commands, modes, independent, resize, requested, forceIdr, automatic);
+            readCommands(commands, modes, independent, resize, requested, forceIdr, automatic, stable);
             if (requested != attempted) {
                 const bool newRateTarget = requested.rate != attempted.rate || requested.resolution != attempted.resolution;
                 attempted = requested;
@@ -918,7 +979,12 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
             nextFrame = std::max(nextFrame + frameInterval, Clock::now());
         }
         bool updated = true;
-        if (desktop) {
+        if (gdi) {
+            const auto& source = display->description;
+            if (!cpuFrame || resized) cpuFrame.emplace(surface.size.width, surface.size.height, source.DesktopCoordinates);
+            if (!cpuFrame->read(source.Monitor, source.DeviceName, source.DesktopCoordinates, videoCursor, updated))
+                throw CaptureUnavailable("Interactive desktop temporarily unavailable");
+        } else if (desktop) {
             updated = copyDesktopFrame(duplication.Get(), context.Get(), desktopCopy.Get(),
                                        captureSize, streaming ? 0 : 100, device.Get(), videoCursor ? &pointer : nullptr);
             if (videoCursor && (haveDesktop || updated)) {
@@ -931,7 +997,9 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
             haveDesktop |= updated;
             if (!updated && (!streaming || !haveDesktop)) {
                 if (streaming && Clock::now() >= deadline) {
-                    throw CaptureUnavailable("No desktop frame before capture timeout");
+                    // A driver can advertise duplication but return nothing
+                    // except WAIT_TIMEOUT. Access loss has a separate exit code.
+                    throw StreamFailure(desktopTimeoutExit, "No desktop frame before capture timeout");
                 }
                 continue;
             }
@@ -949,7 +1017,7 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
         }
         const auto now = Clock::now();
         if (updated) lastChange = now;
-        if (streaming && now >= nextIdr) {
+        if (streaming && now - lastIdr >= std::chrono::seconds(stable ? 6 : 2)) {
             forceIdr = true;
         }
         if (idlePacing && automatic && !forceIdr && now - lastChange >= idleAfter &&
@@ -987,7 +1055,14 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
         const auto rateTier = independent ? std::optional{applied.rate} : std::nullopt;
         PacketResult packet;
         if (software) {
-            const auto frame = fallback->encode(context.Get(), surface.texture.Get(), forceIdr, updated || resized);
+            SoftwareH264Packet frame;
+            try {
+                frame = gdi ? fallback->encodeBgra(cpuFrame->data(), cpuFrame->pitch(), forceIdr, updated || resized)
+                            : fallback->encode(context.Get(), surface.texture.Get(), forceIdr, updated || resized);
+            } catch (const std::runtime_error& error) {
+                if (!mfBackend) throw;
+                throw StreamFailure(mfHardwareFailureExit, error.what());
+            }
             const auto length = static_cast<std::uint32_t>(frame.bytes.size());
             writeAccessUnit(frame.bytes.data(), length, fpsTier, idleGapMicros, rateTier,
                             resize ? std::optional{applied.resolution} : std::nullopt, surface.size);
@@ -999,7 +1074,7 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
                             resize ? std::optional{applied.resolution} : std::nullopt);
         }
         if (packet.idr) {
-            nextIdr = Clock::now() + std::chrono::seconds(2);
+            lastIdr = Clock::now();
         }
         forceIdr = false;
         bytes += packet.bytes;
@@ -1062,7 +1137,8 @@ int main(int argc, char* argv[]) {
         } else {
             bool wroteHeader = false;
             const bool software = (mode == Mode::desktopStream || mode == Mode::patternStream ||
-                mode == Mode::idlePatternStream) && (enabled(L"ROMATE_VIDEO_SOFTWARE") || enabled(L"ROMATE_VIDEO_MF"));
+                mode == Mode::idlePatternStream) && (enabled(L"ROMATE_VIDEO_SOFTWARE") || enabled(L"ROMATE_VIDEO_MF") ||
+                    (mode == Mode::desktopStream && enabled(L"ROMATE_VIDEO_GDI")));
             try {
                 runProbe(mode, display, software, wroteHeader);
             } catch (const CaptureUnavailable&) {
@@ -1076,6 +1152,9 @@ int main(int argc, char* argv[]) {
     } catch (const CaptureUnavailable& error) {
         std::cerr << error.what() << '\n';
         return captureUnavailableExit;
+    } catch (const StreamFailure& error) {
+        std::cerr << error.what() << '\n';
+        return mode == Mode::desktopStream ? error.code : 1;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

@@ -102,6 +102,51 @@ func TestVideoKeyframeRequestsAreCoalesced(t *testing.T) {
 	}
 }
 
+func TestStableKeyframesRequireRecentProgressIncludingPinnedVideo(t *testing.T) {
+	for _, mode := range []string{"a", "2"} {
+		q := newVideoQuality()
+		now := time.Unix(100, 0)
+		q.settingsFrame(2, 2, videoIndependent|videoResize|videoFullHD)
+		q.command("settings/"+mode+"/"+mode, now)
+		q.command("resolution/"+mode, now)
+		const good = "net/0/18/20/1/0/300"
+		for i := range 3 {
+			now = now.Add(time.Second)
+			q.command(good, now)
+			if q.stableVideo(now) != (i == 2) {
+				t.Fatalf("mode %s changed keyframe cadence at window %d", mode, i)
+			}
+		}
+		if q.stableVideo(now.Add(3 * time.Second)) {
+			t.Fatal("lost feedback kept the extended keyframe period")
+		}
+		q.requestKeyframe(now)
+		if q.stableVideo(now) || !q.takeKeyframe(now) {
+			t.Fatal("PLI must immediately end a stable period")
+		}
+		for range 3 {
+			now = now.Add(time.Second)
+			q.command(good, now)
+		}
+		q.command("net/0/10/25/55/0/450", now.Add(time.Second))
+		if q.stableVideo(now.Add(time.Second)) {
+			t.Fatal("frequent successful repairs were treated as a stable path")
+		}
+	}
+}
+
+func TestPersistentRepairsWithSmallBuffer(t *testing.T) {
+	const modes = videoIndependent | videoResize | videoFullHD
+	q := newVideoQuality()
+	q.settingsFrame(2, 2, modes)
+	for i := range 5 {
+		q.command("net/0/12/24/52/0/450", time.Unix(100+int64(i), 0))
+	}
+	if q.spatial.tier != 1 || q.target != 0 || q.fpsTarget.tier != 0 {
+		t.Fatalf("ignored heavy repair traffic: size=%d rate=%d fps=%d", q.spatial.tier, q.target, q.fpsTarget.tier)
+	}
+}
+
 func TestVideo120FPSRequiresHighRefreshEncoder(t *testing.T) {
 	quality := newVideoQuality()
 	now := time.Unix(100, 0)
@@ -221,6 +266,108 @@ func TestDecoderPressurePreservesBitrate(t *testing.T) {
 	_, rate, fps, _, _ := quality.settingsFrame(qualityHigh, qualityHigh, videoIndependent|videoResize)
 	if rate != qualityHigh || fps != 1 {
 		t.Fatalf("decoder pressure yielded bitrate tier %d and FPS tier %d", rate, fps)
+	}
+}
+
+func TestDecoderLoadGatesUpgradesWithoutDegradingCleanDetail(t *testing.T) {
+	const modes = videoIndependent | videoResize | videoFullHD
+	q := newVideoQuality()
+	q.settingsFrame(2, 2, modes)
+	now := time.Unix(100, 0)
+	for _, invalid := range []string{"1001", "-2", "bad", "0/0"} {
+		q.command("net/0/10/20/0/0/"+invalid, now)
+		if !q.lastFeedback.IsZero() {
+			t.Fatal("accepted invalid decoder load")
+		}
+	}
+	feed := func(samples int, value string) {
+		for range samples {
+			now = now.Add(time.Second)
+			q.command("net/0/10/20/0/"+value, now)
+		}
+	}
+	feed(10, "0/840")
+	if q.lastFeedback != now || q.target != 2 || q.fpsTarget.tier != 2 || q.spatial.tier != 2 {
+		t.Fatal("a saturated but smooth decoder should keep its current picture and cadence")
+	}
+	feed(8, "0/200")
+	if q.target != quality60 || q.fpsTarget.tier != quality60 {
+		t.Fatal("a healthy decoder did not unlock 60 FPS")
+	}
+	feed(2, "25/950")
+	if q.fpsTarget.tier != 2 || q.target != quality60 || q.spatial.tier != 2 {
+		t.Fatal("decoder contention should lower cadence before reducing quality")
+	}
+	feed(8, "0/200")
+	if q.fpsTarget.tier != 2 {
+		t.Fatal("retried an unsustainable cadence too soon")
+	}
+	feed(20, "0/200")
+	if q.fpsTarget.tier != quality60 {
+		t.Fatal("never retried high cadence after recovery")
+	}
+}
+
+func TestSlowSoftwareEncoderAtOrdinaryCadence(t *testing.T) {
+	const modes = videoIndependent | videoResize | videoFullHD
+	for _, duration := range []time.Duration{time.Second / 30, time.Second / 24} {
+		for _, resolution := range []string{"a", "2"} {
+			q := newVideoQuality()
+			q.settingsFrame(2, 2, modes)
+			now := time.Unix(100, 0)
+			q.command("resolution/"+resolution, now)
+			for i := range 7 {
+				for range 4 {
+					q.resolutionFrame(videoFrameInfo{encoderTimed: true, gap: 250*time.Millisecond - duration}, duration)
+				}
+				q.command("net/0/10/20/0/0", now.Add(time.Duration(i)*time.Second))
+			}
+			if q.spatial.tier != 2 || q.fpsTarget.tier != 2 {
+				t.Fatal("intentional idle pacing was classified as CPU pressure")
+			}
+			for i := range 7 {
+				for range 16 {
+					q.resolutionFrame(videoFrameInfo{encoderTimed: true, gap: duration / 2}, duration)
+				}
+				q.command("net/0/10/20/0/0", now.Add(time.Duration(i+7)*time.Second))
+			}
+			if resolution == "2" && (q.spatial.tier != 2 || q.fpsTarget.tier >= 2) ||
+				resolution == "a" && (q.spatial.tier != 1 || q.resizeHold == 0) || q.target != 2 {
+				t.Fatalf("duration=%v resolution=%s size=%d fps=%d rate=%d", duration, resolution, q.spatial.tier, q.fpsTarget.tier, q.target)
+			}
+		}
+	}
+}
+
+func TestFixedSizeEncoderCanLowerAutomaticFPS(t *testing.T) {
+	q := newVideoQuality()
+	q.settingsFrame(2, 2, videoIndependent|videoFullHD)
+	now := time.Unix(200, 0)
+	q.command("net/0/12/15/0/0/200", now)
+	for range 2 {
+		for range 15 {
+			status, target := q.resolutionFrame(videoFrameInfo{encoderTimed: true, gap: 20 * time.Millisecond}, frameDuration)
+			if status != "" || target != 2 {
+				t.Fatalf("RMA6 must not advertise dynamic resolution: %q %d", status, target)
+			}
+		}
+		now = now.Add(time.Second)
+		q.command("net/0/12/15/0/0/200", now)
+	}
+	if q.target != qualityHigh || q.fpsTarget.tier != 1 {
+		t.Fatalf("missed fixed-size encoder overload: rate=%d fps=%d", q.target, q.fpsTarget.tier)
+	}
+}
+
+func TestCleanLowRateStartupDoesNotStrandTextAtLowBitrate(t *testing.T) {
+	q := newVideoQuality()
+	q.startConservatively()
+	q.settingsFrame(0, 0, videoIndependent|videoResize|videoFullHD)
+	for i := range 18 {
+		q.command("net/0/12/15/0/0/815", time.Unix(100+int64(i), 0))
+	}
+	if q.target != qualityHigh || q.fpsTarget.tier != 0 || q.spatial.tier != 0 {
+		t.Fatalf("clean decoder-bound stream: rate=%d fps=%d size=%d", q.target, q.fpsTarget.tier, q.spatial.tier)
 	}
 }
 
@@ -396,6 +543,91 @@ func TestStartupBufferSpikeDoesNotDisableFastRamp(t *testing.T) {
 	}
 }
 
+func TestNarrowLinkOvershootAtFirstResize(t *testing.T) {
+	const modes = videoIndependent | videoResize | videoUltraHD | videoUltraHD60
+	q := newVideoQuality()
+	q.startConservatively()
+	q.settingsFrame(0, 0, modes)
+	now := time.Unix(100, 0)
+	sample := func(value string) {
+		now = now.Add(1100 * time.Millisecond)
+		q.command("net/"+value, now)
+	}
+	// At 65 packets/s the first larger picture consumed all the spare
+	// capacity. The second report was followed by ten seconds of silence.
+	for _, value := range []string{"0/1/11/0/0/1000", "0/1/41/0/0/128", "0/1/79/0/0/122",
+		"0/7/51/0/0/137", "0/7/7/0/0/123"} {
+		sample(value)
+	}
+	if q.spatial.tier != 1 {
+		t.Fatal("fixture did not reach the first resolution upgrade")
+	}
+	checkFloor := func() {
+		t.Helper()
+		_, rate, fps, _, _ := q.settingsFrame(0, 0, modes)
+		_, size := q.resolutionFrame(videoFrameInfo{}, frameDuration)
+		if size != 0 || rate != 0 || fps != 0 {
+			t.Fatalf("narrow link overshoot at %v: size=%d fps=%d rate=%d", now, size, fps, rate)
+		}
+	}
+	for i, severe := range []string{"415/2/165/32/0/581", "196/1/227/22/0/526"} {
+		sample(severe)
+		checkFloor()
+		start := now
+		for q.spatial.tier == 0 && now.Sub(start) < time.Minute {
+			sample("0/1/12/0/0/135")
+			if now.Sub(start) < []time.Duration{12 * time.Second, 35 * time.Second}[i] {
+				checkFloor()
+			}
+		}
+		if q.spatial.tier != 1 {
+			t.Fatal("a sustained clean link never got another opportunity to improve")
+		}
+	}
+	for range 25 {
+		sample("0/1/12/0/0/135")
+	}
+	if q.spatial.tier != 2 || q.target < 2 || q.fpsTarget.tier < 2 {
+		t.Fatal("did not restore detail and cadence after congestion cleared")
+	}
+}
+
+func TestNarrowLinkBackoffNeedsRecentAutomaticProbeAndCorroboration(t *testing.T) {
+	const modes = videoIndependent | videoResize | videoUltraHD | videoUltraHD60
+	const severe = "net/415/2/165/32/0/581"
+	for _, tc := range []struct {
+		name, command, feedback string
+		delay                   time.Duration
+	}{
+		{"late", "", severe, 5 * time.Second},
+		{"moderate loss", "", "net/80/2/200/32/0/100", time.Second},
+		{"few repairs", "", "net/415/2/165/2/0/100", time.Second},
+		{"low buffer", "", "net/415/2/12/32/0/100", time.Second},
+		{"manual size", "resolution/2", severe, time.Second},
+		{"manual quality", "settings/2/a", severe, time.Second},
+		{"manual fps", "settings/a/4", severe, time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Unix(100, 0)
+			q := newVideoQuality()
+			q.startConservatively()
+			q.settingsFrame(0, 0, modes)
+			q.command("net/0/4/20/0/0/100", now.Add(-time.Second))
+			q.command("net/0/4/20/0/0/100", now)
+			if q.spatial.tier != 1 {
+				t.Fatal("missing automatic probe")
+			}
+			if tc.command != "" {
+				q.command(tc.command, now)
+			}
+			q.command(tc.feedback, now.Add(tc.delay))
+			if q.spatial.tier == 0 || !q.narrow.holdUntil.IsZero() {
+				t.Fatal("an unrelated window or manual selection triggered backoff")
+			}
+		})
+	}
+}
+
 func TestRecoverDetailBeforeRetryingLargeBitrate(t *testing.T) {
 	const modes = videoIndependent | videoResize | videoQuadHD
 	q := newVideoQuality()
@@ -430,6 +662,111 @@ func TestHighRefreshRescueAvoidsClearBitrateAtHalfCadence(t *testing.T) {
 		_, rate, fps, _, _ := q.settingsFrame(0, 0, modes)
 		if [2]int{rate, fps} != want {
 			t.Fatalf("rescue applied rate=%d fps=%d, want %v", rate, fps, want)
+		}
+	}
+}
+
+func TestDecoderOverloadPreservesDetailBeforeFullRescue(t *testing.T) {
+	const modes = videoIndependent | videoResize | videoQuadHD
+	q := newVideoQuality()
+	now := time.Unix(100, 0)
+	q.settingsFrame(2, 2, modes)
+	q.command("resolution/2", now)
+	q.command("settings/2/4", now)
+	feed := func(value string) {
+		now = now.Add(1100 * time.Millisecond)
+		q.command(value, now)
+	}
+	check := func(wantRate, wantFPS int) {
+		t.Helper()
+		status, rate, fps, _, _ := q.settingsFrame(2, 2, modes)
+		if rate != wantRate || fps != wantFPS || !strings.HasPrefix(status, "quality/settings/2/4/") {
+			t.Fatalf("selected %s effective %d/%d, want %d/%d", status, rate, fps, wantRate, wantFPS)
+		}
+	}
+	// Replayed from an overloaded decoder displaying a lossless LAN stream.
+	feed("net/0/2/51/5/323/1000")
+	feed("net/0/2/65/0/821/1000")
+	feed("stalled/1")
+	check(2, 2)
+	for range 12 {
+		feed("net/0/4/42/0/0/485")
+	}
+	check(2, 2)
+	for range 6 {
+		feed("net/0/4/42/0/0/485")
+	}
+	check(2, 4)
+	feed("net/0/2/51/0/323/1000")
+	feed("net/0/2/65/0/821/1000")
+	feed("stalled/1")
+	check(2, 2)
+	for range 5 {
+		feed("net/0/4/42/0/0/485")
+	}
+	feed("stalled/1")
+	check(0, 0) // Still unable to keep up at 30 FPS.
+}
+
+func TestCadenceRescueDiscountsTheTriggeringDecodeWindow(t *testing.T) {
+	const modes = videoIndependent | videoResize | videoQuadHD
+	for _, network := range []bool{false, true} {
+		q := newVideoQuality()
+		now := time.Unix(100, 0)
+		q.settingsFrame(2, 2, modes)
+		q.command("resolution/2", now)
+		q.command("settings/2/4", now)
+		q.command("net/0/19/41/3/730/1000", now)
+		q.command("net/0/19/32/0/612/1000", now.Add(1100*time.Millisecond))
+		now = now.Add(2200 * time.Millisecond)
+		q.command("stalled/1", now)
+		// The receiver sends the sample that triggered the rescue right after
+		// the request, before the first frame at 30 FPS can be displayed.
+		first, next := "net/0/32/58/2/515/1000", "net/0/32/127/2/370/1000"
+		if network {
+			first, next = "net/90/98/88/30/480/1000", "net/70/99/122/28/410/980"
+		}
+		q.command(first, now.Add(time.Millisecond))
+		q.command(next, now.Add(1100*time.Millisecond))
+		_, rate, fps, _, _ := q.settingsFrame(2, 2, modes)
+		if network {
+			if rate != 1 || fps != 1 {
+				t.Fatalf("network pressure was ignored: %d/%d", rate, fps)
+			}
+			continue
+		}
+		if rate != 2 || fps != 2 {
+			t.Fatalf("a stale window reduced detail again: %d/%d", rate, fps)
+		}
+		q.command(next, now.Add(2200*time.Millisecond))
+		_, rate, fps, _, _ = q.settingsFrame(2, 2, modes)
+		if rate != 1 || fps != 1 {
+			t.Fatalf("persistent overload did not back off: %d/%d", rate, fps)
+		}
+	}
+}
+
+func TestNetworkOrStaleFeedbackStillRescuesBitrate(t *testing.T) {
+	for _, next := range []string{"net/86/25/55/28/700/985", "net/0/2/51/5/0/320", "resolution/2", "stale"} {
+		q := newVideoQuality()
+		now := time.Unix(100, 0)
+		const modes = videoIndependent | videoResize | videoQuadHD
+		q.settingsFrame(2, 2, modes)
+		q.command("settings/2/4", now)
+		for range 2 {
+			now = now.Add(time.Second)
+			q.command("net/0/2/65/0/821/1000", now)
+		}
+		if next == "stale" {
+			now = now.Add(4 * time.Second)
+		} else {
+			now = now.Add(time.Second)
+			q.command(next, now)
+		}
+		q.command("stalled/1", now)
+		_, rate, fps, _, _ := q.settingsFrame(2, 2, modes)
+		if rate != 0 || fps != 0 {
+			t.Fatalf("failed to rescue after %s: %d/%d", next, rate, fps)
 		}
 	}
 }

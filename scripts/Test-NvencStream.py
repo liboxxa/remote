@@ -57,6 +57,56 @@ def verify(encoder):
             child.terminate()
 
 
+def verify_stable_gop(encoder):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("ROMATE_VIDEO_")}
+    env.update(ROMATE_VIDEO_SETTINGS="1", ROMATE_VIDEO_FHD="1")
+    for stable in (False, True):
+        with subprocess.Popen([str(encoder), "--stream-test-motion-text"], env=env,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+            watchdog = threading.Timer(16, child.kill)
+            watchdog.start()
+            try:
+                if struct.unpack("<4sIII", child.stdout.read(16)) != (b"RMA6", 1920, 1080, 1):
+                    raise RuntimeError("Unexpected 1080p motion fixture header")
+
+                def frame():
+                    size, fps, _, rate = struct.unpack("<4I", child.stdout.read(16))
+                    if not 0 < size <= 1024 * 1024 or fps != 2 or rate != 2:
+                        raise RuntimeError("Invalid motion fixture frame")
+                    data = child.stdout.read(size)
+                    if len(data) != size:
+                        raise RuntimeError("Truncated motion fixture")
+                    return size, {m[1][0] & 31 for m in re.finditer(rb"\x00\x00\x01(.)", data, re.S)}
+
+                if stable:
+                    child.stdin.write(b"g")
+                    child.stdin.flush()
+                keys = []
+                total = 0
+                for i in range(195):
+                    size, types = frame()
+                    if 5 in types:
+                        if not {7, 8} <= types:
+                            raise RuntimeError("Missing parameter sets on periodic IDR")
+                        keys.append(i)
+                    total += size
+                print(f"1080p30 stable={stable}, IDR frames={keys}, 195 frames={total} bytes.", flush=True)
+                if not keys or keys[0] != 0 or len(keys) != (2 if stable else 4):
+                    raise RuntimeError("Incorrect periodic keyframe cadence")
+                if stable:
+                    child.stdin.write(b"i")
+                    child.stdin.flush()
+                    if not any({5, 7, 8} <= frame()[1] for _ in range(5)):
+                        raise RuntimeError("Stable cadence delayed the explicit recovery IDR")
+                    child.stdin.write(b"r")
+                    child.stdin.flush()
+                    if not any({5, 7, 8} <= frame()[1] for _ in range(66)):
+                        raise RuntimeError("Encoder did not return to the short recovery cadence")
+            finally:
+                watchdog.cancel()
+                child.terminate()
+
+
 def verify_rate_change(encoder):
     env = {**os.environ, "ROMATE_VIDEO_FHD": "1", "ROMATE_VIDEO_HFR": "0", "ROMATE_VIDEO_SETTINGS": "1",
            "ROMATE_VIDEO_RESOLUTION": "0", "ROMATE_VIDEO_UHD": "0", "ROMATE_VIDEO_QHD": "0"}
@@ -552,6 +602,7 @@ if __name__ == "__main__":
     parser.add_argument("--full-hd60", action="store_true", help="also verify live 1920x1080 switching to 60 FPS")
     parser.add_argument("--idle", action="store_true", help="verify static, moving and manual pacing with timestamps")
     parser.add_argument("--independent", action="store_true", help="verify 120 FPS with an independent fixed bitrate")
+    parser.add_argument("--stable-gop", action="store_true", help="check periodic and on-demand IDRs on stable and recovering paths")
     parser.add_argument("--slow-pipe", action="store_true", help="check 30/60 FPS media timestamps during sustained slow reads")
     parser.add_argument("--uhd", action="store_true", help="verify the actual 4K 30 FPS H.264 picture dimensions")
     parser.add_argument("--resolution", action="store_true", help="verify live H.264 resolution changes and keyframes")
@@ -584,6 +635,8 @@ if __name__ == "__main__":
     if args.independent:
         verify_rate_change(encoder)
         verify_full_resolution(encoder, high_refresh=True, independent=True)
+    if args.stable_gop:
+        verify_stable_gop(encoder)
     if args.uhd:
         verify_uhd(encoder)
     if args.resolution:

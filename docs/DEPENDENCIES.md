@@ -19,6 +19,10 @@ Windows 控制端使用 Microsoft WebView2 SDK `1.0.3856.49`。构建脚本固�
 
 主机直接使用现有的 Pion RTCP v1.2.20（MIT）解析视频反馈，版本及校验值沿用原依赖。 [Pion RTCP](https://github.com/pion/rtcp/tree/v1.2.20)
 
+主机直接引用 [Pion ICE v4.4.9](https://github.com/pion/ice/tree/v4.4.9)（MIT）识别候选对暂时丢失。该模块由间接依赖改为直接依赖，沿用原版本和散列。GDI、D3D11 和 Media Foundation 均使用 Windows 系统接口。
+
+本轮查阅了 [Queqiao 项目说明](https://github.com/GuoWQ222/Queqiao/tree/d5e20b7a42097c64937d5aac4be38d992e9d7fbf)，用于对照远程桌面的连接和编解码方案。上游保留所有权利，未引入其源码、资源或二进制文件。
+
 可选账号目录使用 [bbolt v1.4.3](https://github.com/etcd-io/bbolt/tree/v1.4.3)（MIT）持久化账号与设备。密码校验使用现有 [golang.org/x/crypto v0.48.0](https://pkg.go.dev/golang.org/x/crypto@v0.48.0/argon2)（BSD-3-Clause）的 Argon2id。
 
 Windows 音频采集静态链接 libopus 1.6。CMake 校验上游源码归档的 SHA-256。Windows 制品附带 `libopus-COPYING.txt`，保留上游的三条款 BSD 许可证及专利许可声明。 [版本和校验值](https://github.com/xiph/opus/blob/main/releases.sha2) · [Opus 许可证](https://opus-codec.org/license/)

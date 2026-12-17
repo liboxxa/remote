@@ -1,6 +1,6 @@
 # Remote
 
-Remote 面向 Android 手机和平板控制 Windows 10/11，目标是高清、低延迟、稳定的局域网和公网远程桌面。当前支持经 Windows 主机确认的局域网观看和键鼠控制，跨网邀请、ICE 和 TURN 已进入集成验证。试用客户端沿用 Romate 安装和更新标识。
+Remote 支持 Android 手机、平板和 Windows 电脑远程观看及控制 Windows 10/11。设备连接优先通过 ICE 直连，受网络限制时可使用 TURN 中继。试用客户端沿用 Romate 安装和更新标识。
 
 - [进度](docs/PROGRESS.md) · [任务](docs/TASKS.md) · [交接](docs/HANDOFF.md) · [路线](docs/ROADMAP.md)
 - [背景](docs/PROJECT_BACKGROUND.md) · [需求](docs/REQUIREMENTS.md) · [架构](docs/ARCHITECTURE.md) · [技术选型](docs/TECH_STACK.md)
@@ -10,6 +10,9 @@ Remote 面向 Android 手机和平板控制 Windows 10/11，目标是高清、�
 
 
 ## 快速启动
+
+- 建议控制端和被控端一起更新，重新连接后先试用自动画质、自动帧率和自动分辨率。需要看细字时可把分辨率设为「最高」，保留自动帧率。网络中断时输入会暂停并释放，原授权内恢复后需要新心跳、画面和输入同步。Windows 被控端可随时断开。
+- 没有 NVIDIA 显卡时，主机会试用 Windows 注册的硬件 H.264 编码器，再按需使用软件编码。没有可用的桌面复制接口时可用 GDI 采集普通交互桌面。仍需可用的显示器、系统 H.264 编解码组件及接收端 WebView。Windows 控制端使用 WebView2。[兼容性与上限](docs/MEDIA_PIPELINE.md)
 
 - 试用者可下载 Windows MSI 和 Android APK。Windows 安装后从开始菜单打开 Romate。 [试用包](docs/BUILD_GUIDE.md#双端试用包)
 - 配置签名更新渠道的构建可在「设置 → 版本与更新」查看当前和最新版本，并下载经校验的新版。 [发布与更新](docs/BUILD_GUIDE.md#签名更新包)

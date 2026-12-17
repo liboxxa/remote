@@ -43,7 +43,6 @@ public:
     bool masked = false;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> shape;
 
-private:
     static bool hasMouse() {
         if (!GetSystemMetrics(SM_MOUSEPRESENT)) return false;
         UINT count = 0;
@@ -56,6 +55,7 @@ private:
         return false;
     }
 
+private:
     static bool pixels(HDC dc, HBITMAP bitmap, UINT width, UINT height, std::vector<uint32_t>& data) {
         BITMAPINFO info{};
         info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);

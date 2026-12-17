@@ -1,9 +1,40 @@
 package main
 
 import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"io"
+	"net/url"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/liboxxa/romate/internal/rendezvous"
 )
+
+func TestRestartRetriesOnlyTransientExchanges(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, err := range []error{
+			&url.Error{Op: "Get", Err: &tls.CertificateVerificationError{Err: errors.New("untrusted certificate")}},
+			errors.New("invalid ICE configuration"), context.Canceled,
+			&rendezvous.StatusError{Code: 401}, &rendezvous.StatusError{Code: 409}, &rendezvous.StatusError{Code: 501},
+		} {
+			before := time.Now()
+			if got := waitOnRestartError(t.Context(), err); got != err || time.Since(before) != 0 {
+				t.Errorf("permanent error %v was retried", err)
+			}
+		}
+		for _, err := range []error{io.ErrUnexpectedEOF, context.DeadlineExceeded,
+			&rendezvous.StatusError{Code: 408}, &rendezvous.StatusError{Code: 503}} {
+			before := time.Now()
+			if got := waitOnRestartError(t.Context(), err); got != nil || time.Since(before) != 500*time.Millisecond {
+				t.Errorf("transient exchange %v was not retried with backoff", err)
+			}
+		}
+	})
+}
 
 func TestRestartPreservesApprovedDescription(t *testing.T) {
 	initial := "v=0\r\na=group:BUNDLE 0 1\r\n" +

@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"log"
-	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -93,9 +92,16 @@ func answerRestart(parent context.Context, client rendezvous.Client, key rendezv
 	}
 	ctx, cancel := context.WithTimeout(parent, 14*time.Second)
 	defer cancel()
-	fresh, err := client.Candidates(ctx, key.ID, host)
-	if err != nil {
-		return err
+	var fresh rendezvous.Configuration
+	for {
+		config, err := client.Candidates(ctx, key.ID, host)
+		if err == nil {
+			fresh = config
+			break
+		}
+		if err := waitOnRestartError(ctx, err); err != nil {
+			return err
+		}
 	}
 	config := peer.GetConfiguration()
 	config.ICEServers = iceServers(fresh)
@@ -129,8 +135,7 @@ func answerRestart(parent context.Context, client rendezvous.Client, key rendezv
 }
 
 func waitOnRestartError(ctx context.Context, err error) error {
-	var status *rendezvous.StatusError
-	if errors.As(err, &status) && status.Code < http.StatusInternalServerError {
+	if !rendezvous.TemporaryExchangeError(err) {
 		return err
 	}
 	timer := time.NewTimer(500 * time.Millisecond)

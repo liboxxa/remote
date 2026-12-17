@@ -49,6 +49,7 @@ namespace Romate.Desktop
             try
             {
                 Directory.CreateDirectory(arguments[0]);
+                TestControllerProfileReuse(arguments[0]);
                 var controller = new DesktopHost(window, false);
                 TestLocalDeviceCard(arguments[0]);
                 TestDeviceAliases(arguments[0]);
@@ -344,6 +345,29 @@ namespace Romate.Desktop
                 application.Shutdown();
             }
             Console.WriteLine("Windows rendered a readable update dialog and the current version on the home footer.");
+        }
+
+        private static void TestControllerProfileReuse(string output)
+        {
+            var profile = Path.Combine(output, "controller-folders-" + Guid.NewGuid().ToString("N"));
+            var primary = Path.Combine(profile, "controller-web");
+            var alternate = primary + "-2";
+            if (ControllerWindow.BrowserDirectory(profile) != primary)
+                throw new InvalidOperationException("Unexpected initial browser folder.");
+            Directory.CreateDirectory(primary);
+            Directory.SetLastWriteTimeUtc(primary, DateTime.UtcNow.AddSeconds(-2));
+            if (ControllerWindow.BrowserDirectory(profile) != alternate)
+                throw new InvalidOperationException("Immediate reopen used a shutting-down browser folder.");
+            Directory.CreateDirectory(alternate);
+            if (ControllerWindow.BrowserDirectory(profile) != primary)
+                throw new InvalidOperationException("Quick reopens must reuse the older of two folders.");
+            Directory.SetLastWriteTimeUtc(alternate, DateTime.UtcNow.AddMinutes(-2));
+            Directory.SetLastWriteTimeUtc(primary, DateTime.UtcNow.AddMinutes(-1));
+            if (ControllerWindow.BrowserDirectory(profile) != primary)
+                throw new InvalidOperationException("A normal open should reuse the primary browser folder.");
+            Directory.Delete(alternate);
+            Directory.Delete(primary);
+            Directory.Delete(profile);
         }
 
         private static void TestLocalDeviceCard(string output)
