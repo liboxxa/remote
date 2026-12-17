@@ -83,7 +83,7 @@ namespace Romate.Desktop
                 }
                 if ((!status.Text.StartsWith("键鼠控制") && !status.Text.StartsWith("仅观看")) || !status.Text.Contains(" FPS")) return;
                 string faults = values.ContainsKey("faults") ? (string)values["faults"] : "";
-                if (faults.Length != 0 && (File.ReadAllText(faults) != "NMC" || !status.Text.StartsWith("键鼠控制"))) return;
+                if (faults.Length != 0 && (ReadLiveLog(faults) != "NMC" || !status.Text.StartsWith("键鼠控制"))) return;
                 timer.Stop();
                 bool viewing = values.ContainsKey("viewOnly") && (bool)values["viewOnly"];
                 bool inputExpected = !viewing;
@@ -239,7 +239,7 @@ namespace Romate.Desktop
 
         private static async Task VerifyInput(WebView2 browser, int x, int y, int width, int height, string events, bool measure)
         {
-            string first = File.ReadAllLines(events)[0];
+            string first = ReadLiveLog(events).Split('\n')[0].TrimEnd('\r');
             if (!first.StartsWith("window ", StringComparison.Ordinal))
                 throw new InvalidOperationException("Missing test editor window.");
             var editor = new IntPtr(Int64.Parse(first.Substring(7), CultureInfo.InvariantCulture));
@@ -524,11 +524,20 @@ namespace Romate.Desktop
                 throw new InvalidOperationException("Test editor is no longer the input target. Stopping before input.");
         }
 
+        // The editor and the encoder fixture append while the viewer polls.
+        // An ordinary ReadAllLines handle denies the writer access on Windows.
+        private static string ReadLiveLog(string path)
+        {
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            using (var reader = new StreamReader(stream))
+                return reader.ReadToEnd();
+        }
+
         private static async Task AwaitEvent(string file, string wanted)
         {
             var until = DateTime.UtcNow.AddSeconds(6);
             while (DateTime.UtcNow < until) {
-                if (Array.IndexOf(File.ReadAllLines(file), wanted) >= 0) return;
+                if (Array.IndexOf(ReadLiveLog(file).Split('\r', '\n'), wanted) >= 0) return;
                 await Task.Delay(50);
             }
             throw new InvalidOperationException("Missing event in the dedicated editor: " + wanted);
