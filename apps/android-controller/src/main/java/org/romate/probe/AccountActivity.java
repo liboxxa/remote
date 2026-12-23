@@ -134,9 +134,14 @@ public final class AccountActivity extends Activity {
         appearance.lightBars(getWindow());
         vault = new AccountVault(this);
         deviceAliases = getSharedPreferences("device-aliases-v1", MODE_PRIVATE);
-        automatic = trialClient();
+        var config = trialConfiguration();
+        if (config != null) {
+            automatic = new AccountClient(config.getProperty("origin"), config.getProperty("fingerprint"),
+                    getSharedPreferences(DirectorySessionActivity.RECENT_DEVICES, MODE_PRIVATE));
+            migrateDeviceAliases(config);
+        }
         status.setText("正在打开设备列表…");
-        work(vault::load, restored -> {
+        work(() -> vault.load(config), restored -> {
             if (restored != null) showDevices(restored);
             else if (automatic != null) showDevices(automatic);
             else showLogin();
@@ -202,11 +207,21 @@ public final class AccountActivity extends Activity {
         return true;
     }
 
-    private AccountClient trialClient() {
-        var config = trialConfiguration();
-        if (config == null) return null;
-        return new AccountClient(config.getProperty("origin"), config.getProperty("fingerprint"),
-                getSharedPreferences(DirectorySessionActivity.RECENT_DEVICES, MODE_PRIVATE));
+    private void migrateDeviceAliases(Properties config) {
+        String previous = config.getProperty("previousOrigin");
+        if (previous == null || previous.equals(config.getProperty("origin"))) return;
+        String prefix = previous + "/";
+        var changes = deviceAliases.edit();
+        for (var entry : deviceAliases.getAll().entrySet()) {
+            String key = entry.getKey();
+            if (!key.startsWith(prefix) || !(entry.getValue() instanceof String name)) continue;
+            String id = key.substring(prefix.length());
+            if (!id.matches("[1-9][0-9]{8}|[A-Za-z0-9_-]{22}")) continue;
+            String target = automatic.deviceAliasKey(id);
+            if (!deviceAliases.contains(target)) changes.putString(target, name);
+            changes.remove(key);
+        }
+        changes.apply();
     }
 
     private Properties trialConfiguration() {
@@ -215,6 +230,10 @@ public final class AccountActivity extends Activity {
             config.load(stream);
             SignalHttp.origin(config.getProperty("origin", ""));
             var fingerprint = config.getProperty("fingerprint", "");
+            if (config.containsKey("previousOrigin")) {
+                SignalHttp.origin(config.getProperty("previousOrigin"));
+                if (!config.getProperty("previousFingerprint", "").matches("[a-f0-9]{64}")) return null;
+            }
             return fingerprint.matches("[a-f0-9]{64}") ? config : null;
         } catch (Exception missing) {
             return null;

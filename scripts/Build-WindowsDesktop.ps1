@@ -3,6 +3,7 @@ param(
     [switch]$Smoke,
     [string]$SignalOriginFile,
     [string]$SignalCertificate,
+    [string]$SignalMigrationFile,
     [ValidatePattern('^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,4})$')]
     [string]$Version = '0.0.0',
     [string]$UpdateConfig,
@@ -61,7 +62,10 @@ $compilerArguments += '/resource:' + (Join-Path $source 'MainWindow.xaml') + ',R
 if ($SignalOriginFile -and $SignalCertificate) {
     $compilerArguments += '/resource:' + (Resolve-Path -LiteralPath $SignalOriginFile).Path + ',Romate.SignalOrigin'
     $compilerArguments += '/resource:' + (Resolve-Path -LiteralPath $SignalCertificate).Path + ',Romate.SignalCertificate'
-} elseif ($SignalOriginFile -or $SignalCertificate) {
+    if ($SignalMigrationFile) {
+        $compilerArguments += '/resource:' + (Resolve-Path -LiteralPath $SignalMigrationFile).Path + ',Romate.SignalMigration'
+    }
+} elseif ($SignalOriginFile -or $SignalCertificate -or $SignalMigrationFile) {
     throw 'Supply both the signal origin file and its public certificate.'
 }
 if ($UpdateConfig) {

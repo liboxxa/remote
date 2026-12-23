@@ -38,6 +38,20 @@ namespace Romate.Desktop
                     if (entries != null) controllerDevices = entries.Where(entry => entry != null && entry.Length <= 522 &&
                         AliasDeviceCode.IsMatch(entry.Split('\n').Last())).Distinct().Take(64).ToList();
                 } finally { Array.Clear(clear, 0, clear.Length); }
+                if (previousTrialOrigin != null && previousTrialOrigin != migratedTrialOrigin)
+                {
+                    string prefix = previousTrialOrigin + "\n";
+                    var migrated = new List<string>();
+                    foreach (string entry in controllerDevices)
+                    {
+                        if (!entry.StartsWith(prefix, StringComparison.Ordinal) ||
+                            !AliasDeviceCode.IsMatch(entry.Substring(prefix.Length))) { migrated.Add(entry); continue; }
+                        string suffix = entry.Substring(previousTrialOrigin.Length);
+                        CopyTrialCredential(ProfileDirectory, "controller-access-", suffix);
+                        migrated.Add(migratedTrialOrigin + suffix);
+                    }
+                    if (!migrated.SequenceEqual(controllerDevices)) SaveControllerDevices(migrated.Distinct().ToList());
+                }
             } catch (Exception error) { if (!ProfileError(error)) throw; }
         }
 
@@ -47,6 +61,11 @@ namespace Romate.Desktop
             string key = ControllerOrigin(origin) + "\n" + code;
             if (controllerDevices.Count != 0 && controllerDevices[0] == key) return;
             var updated = (new[] { key }).Concat(controllerDevices.Where(entry => entry != key)).Take(64).ToList();
+            SaveControllerDevices(updated);
+        }
+
+        private void SaveControllerDevices(List<string> updated)
+        {
             string candidate = ControllerDevicesPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try {
                 Directory.CreateDirectory(ProfileDirectory);
@@ -79,11 +98,33 @@ namespace Romate.Desktop
         private string DeviceAliasKey(string code)
         {
             if (deviceCode == null || !AliasDeviceCode.IsMatch(code)) return null;
-            string signal = Ui<TextBox>("SignalAddress").Text.Trim();
-            Uri endpoint;
-            if (Uri.TryCreate(signal, UriKind.Absolute, out endpoint)) signal = endpoint.GetLeftPart(UriPartial.Authority);
+            return DeviceAliasKey(ControllerOrigin(Ui<TextBox>("SignalAddress").Text.Trim()), code);
+        }
+
+        private string DeviceAliasKey(string signal, string code)
+        {
             using (var sha = SHA256.Create())
                 return Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(signal + "\n" + deviceCode + "\n" + code)));
+        }
+
+        private void MigrateTrialAliases()
+        {
+            if (previousTrialOrigin == null || previousTrialOrigin == migratedTrialOrigin || deviceAliases.Count == 0 ||
+                Ui<TextBox>("SignalAddress").Text.Trim() != migratedTrialOrigin) return;
+            var updated = new Dictionary<string, string>(deviceAliases);
+            foreach (var entry in ControllerRows())
+            {
+                string code = Text(entry, "code");
+                if (!AliasDeviceCode.IsMatch(code)) continue;
+                string prior = DeviceAliasKey(previousTrialOrigin, code);
+                string next = DeviceAliasKey(migratedTrialOrigin, code);
+                string name;
+                if (!updated.TryGetValue(prior, out name)) continue;
+                if (!updated.ContainsKey(next)) updated[next] = name;
+                updated.Remove(prior);
+            }
+            if (updated.Count != deviceAliases.Count || deviceAliases.Keys.Any(key => !updated.ContainsKey(key)))
+                SaveDeviceAliases(updated);
         }
 
         private string DisplayDeviceName(string code, string original)
@@ -126,7 +167,11 @@ namespace Romate.Desktop
             if (name.Length == 0) updated.Remove(key);
             else updated[key] = name;
             if (updated.Count > MaxDeviceAliases) return false;
+            return SaveDeviceAliases(updated);
+        }
 
+        private bool SaveDeviceAliases(Dictionary<string, string> updated)
+        {
             string candidate = AliasPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {

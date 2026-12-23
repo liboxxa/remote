@@ -60,7 +60,13 @@ unset secret
 chgrp romate-turn "$config"
 chmod 0640 "$config"
 mv -f -- "$config" /etc/romate-turn/turnserver.conf
-install -m 0644 "$source_dir/romate-turn.service" /etc/systemd/system/romate-turn.service
+# systemd 255 无法把末级符号链接用作 RootDirectory。保留只读隔离并固定到校验过的镜像目录。
+unit=$(mktemp /etc/systemd/system/.romate-turn.XXXXXXXX)
+trap 'rm -f -- "$unit"' EXIT
+sed "s|^RootDirectory=/opt/romate-turn/rootfs$|RootDirectory=$rootfs|" "$source_dir/romate-turn.service" > "$unit"
+grep -Fxq "RootDirectory=$rootfs" "$unit"
+chmod 0644 "$unit"
+mv -f -- "$unit" /etc/systemd/system/romate-turn.service
 systemctl daemon-reload
 systemctl enable romate-turn.service
 systemctl restart romate-turn.service

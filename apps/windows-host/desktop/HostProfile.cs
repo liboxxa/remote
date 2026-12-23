@@ -13,6 +13,66 @@ namespace Romate.Desktop
         private static readonly string DefaultProfileDirectory = WindowsUpdateInstall.ProfileDirectory;
         private readonly string ProfileDirectory;
         private string ProfilePath { get { return Path.Combine(ProfileDirectory, "host-settings.dpapi"); } }
+        private string previousTrialOrigin, migratedTrialOrigin;
+
+        private static string CredentialHash(string value)
+        {
+            using (var sha = SHA256.Create())
+                return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(value))).Replace("-", "").ToLowerInvariant();
+        }
+
+        // 登记凭证和控制端记录由 Go 按 HTTPS 地址分开保存。只复制原有密文，保留原件用于回退。
+        private void CopyTrialCredential(string directory, string prefix, string suffix)
+        {
+            string source = Path.Combine(directory, prefix + CredentialHash(previousTrialOrigin + suffix) + ".dpapi");
+            string target = Path.Combine(directory, prefix + CredentialHash(migratedTrialOrigin + suffix) + ".dpapi");
+            if (File.Exists(target) || !File.Exists(source)) return;
+            var info = new FileInfo(source);
+            if (info.Length == 0 || info.Length > 8192 || (info.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException("Invalid saved device credential.");
+            string temp = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try {
+                File.Copy(source, temp);
+                try { File.Move(temp, target); }
+                catch (IOException) { if (!File.Exists(target)) throw; }
+            } finally { File.Delete(temp); }
+        }
+
+        private void MigrateTrialProfile(HostProfile saved)
+        {
+            string next = Ui<TextBox>("SignalAddress").Text;
+            string certificate = Ui<TextBox>("CertificatePath").Text;
+            if (next.Length == 0 || certificate.Length == 0 || String.IsNullOrEmpty(saved.Signal)) return;
+            using (var resource = typeof(DesktopHost).Assembly.GetManifestResourceStream("Romate.SignalMigration"))
+            {
+                if (resource == null) return;
+                using (var reader = new StreamReader(resource, Encoding.ASCII))
+                {
+                    string origin = reader.ReadLine();
+                    string pemHash = reader.ReadLine();
+                    if (String.IsNullOrEmpty(origin) || String.IsNullOrEmpty(pemHash)) return;
+                    string previousPath = Path.Combine(ProfileDirectory, "signal-" + pemHash + ".pem");
+                    bool legacy = saved.Signal == origin && String.Equals(saved.Certificate, previousPath, StringComparison.OrdinalIgnoreCase);
+                    bool current = saved.Signal == next && String.Equals(saved.Certificate, certificate, StringComparison.OrdinalIgnoreCase);
+                    if (!legacy && !current) return;
+                    if (legacy && File.Exists(previousPath)) {
+                        if (new FileInfo(previousPath).Length > 65536) return;
+                        using (var sha = SHA256.Create())
+                            if (BitConverter.ToString(sha.ComputeHash(File.ReadAllBytes(previousPath))).Replace("-", "") != pemHash) return;
+                    }
+                    previousTrialOrigin = origin;
+                    migratedTrialOrigin = next;
+                    if (!legacy) return;
+                    if (String.IsNullOrEmpty(saved.Registration) && String.IsNullOrEmpty(Environment.GetEnvironmentVariable("ROMATE_DEVICE_TOKEN"))) {
+                        string directory = String.IsNullOrWhiteSpace(saved.DeviceDirectory)
+                            ? Path.Combine(ProfileDirectory, "identity") : saved.DeviceDirectory;
+                        CopyTrialCredential(directory, "registration-", "");
+                    }
+                    saved.Signal = next;
+                    saved.Certificate = certificate;
+                }
+            }
+        }
 
         private void ApplyTrialSignal()
         {
@@ -92,6 +152,12 @@ namespace Romate.Desktop
                 try { saved = json.Deserialize<HostProfile>(Encoding.UTF8.GetString(clear)); }
                 finally { Array.Clear(clear, 0, clear.Length); }
                 if (saved == null || saved.Mode < 0 || saved.Mode > 2) throw new InvalidDataException();
+                try { MigrateTrialProfile(saved); }
+                catch (Exception error) {
+                    if (!ProfileError(error)) throw;
+                    previousTrialOrigin = migratedTrialOrigin = null;
+                    Detail("无法迁移旧服务登记，已保留原设置。");
+                }
                 bool restoreTrialDefaults = !String.IsNullOrWhiteSpace(Ui<TextBox>("SignalAddress").Text) &&
                     String.IsNullOrWhiteSpace(saved.Signal) && String.IsNullOrWhiteSpace(saved.Registration) &&
                     (saved.Mode == 0 || saved.Mode == 2);

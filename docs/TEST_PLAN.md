@@ -1,5 +1,12 @@
 # 测试计划
 
+## 试用服务器迁移
+
+1. 使用只读副本检查 bbolt 页和各索引。逐条比对旧账号、设备、九位设备号及自动登记。已记住的登录续期后，确认密钥索引、账号及控制端相同，允许有效期向后延长。核对切换期间的新增或撤销。
+2. 由 `Build-WindowsDesktop.ps1 -Smoke` 传入本次 `-SignalOriginFile`、`-SignalCertificate`、`-SignalMigrationFile`。运行 `Romate.DesktopSmoke.exe <隔离目录> --signal-migration`。覆盖旧渠道、不同地址、不同证书、已有新凭证和原证书文件被改写。检查迁移前后权限、原配置和受保护的登记记录。
+3. 分别从旧、新更新站下载清单和安装包。逐站检查 TLS 身份、签名、版本、长度、摘要及签发原件。测试 Windows 闲时更新和隔离 Android 应用内更新。重启后核对信令目标及版本检查地址。小屏列表超出可视区域时滚动到错误提示，或临时扩大隔离模拟器高度，结束后恢复。
+4. 通过公网信令取得短期 TURN 凭证。强制两端 Pion 分别走 UDP 和 TCP，中继数据通道消息及 H.264 RTP。用 `Test-SavedDeviceEmulator.py --automatic --relay-udp-port 3478` 配合新信令参数复验直连、UDP 中继、拒绝错误密码、仅观看批准、断开和原 ID 重连。
+
 ## 双端直连、换路和纯 CPU 兼容性
 
 使用独立目录和专用测试设备。一次只运行一个桌面、编码或模拟器集成场景，避免测试夹具抢占鼠标、GPU 或同一份应用数据。Windows 侧需要 Release 编码器、主机、音频进程和 `Build-WindowsDesktop.ps1 -Smoke`。另外构建 `romate-signaling.exe` 与[测试 TURN](BUILD_GUIDE.md#在模拟器验证-turn-兜底)。故障注入可执行文件始终与发行制品分开。

@@ -76,11 +76,29 @@ out/romate-release.exe sign -key 'C:/private/romate-release.pem' -packages out/r
 #### 已有渠道发布下一版
 
 1. 在原发布机上确定新的三段版本号和更高的 `AndroidVersionCode`。例如从 0.1.24、26 升到 0.1.25、27。沿用现有 MSI 产品族、Android 应用签名和发布清单签名私钥。
-2. 运行 `Build-TrialPackages.ps1`，传入新的 `-Version`、`-AndroidVersionCode` 以及现有信令地址、信令公开证书和更新公开配置。试用渠道 0.1.24 的公钥配置位于发布机的 `out/update-renewal/public-config.json`。
+2. 运行 `Build-TrialPackages.ps1`，传入新的 `-Version`、`-AndroidVersionCode` 和当前渠道配置。0.1.50 起使用下文的新机资料。旧的 `out/update-renewal/public-config.json` 只用于核对旧渠道。支持从 0.1.49 及以前的安装直接升级时，继续传入上一个信令地址和公开证书。
 3. 准备 UTF-8 更新说明，用 `romate-release sign` 生成同目录的 `latest.rmu`。两端安装包和签名清单这三个文件一起上传到服务器暂存目录。发布清单私钥与 Android 应用签名私钥保留在发布机。
 4. 在服务器运行 `romate-release publish`。发布工具验证签名、摘要和版本递增，先写入两个安装包，再切换公开清单。常规发版无需重启信令、中继或更新服务。
    每次提升产品版本后，从客户端配置的公网 HTTPS 地址重新下载 `latest.rmu` 和其中对应的两个版本化安装包。使用现有渠道公钥校验清单，核对版本、Android versionCode、双端包长度及 SHA-256，并确认公网文件与本次签发的制品一致。
 5. 用有安装旧版的 Windows 与隔离 Android 模拟器在公网检查版本，至少走一次覆盖安装和重启后版本核对。 [发布命令](DEPLOYMENT.md#更新分发服务) · [验收](TEST_PLAN.md#签名更新验收)
+
+#### 迁移后构建参数
+
+本机发布资料放在当前用户的 `Romate.ReleasePublisher` 目录。部署目标见其中的 `deployment.json`。核对 SSH 主机指纹，使用专用公钥登录。签发密钥保留在发布机，向服务器传输公开配置和签发制品。以下参数适用于已准备好 Windows 主机与采集程序的发布目录，版本和 Android 版本码使用待发布的新值。
+
+```powershell
+$channel = Join-Path $env:LOCALAPPDATA 'Romate.ReleasePublisher/trial-20261223'
+$settings = @{
+    SignalOrigin = (Get-Content -LiteralPath "$channel/signal-origin.txt" -Raw).Trim()
+    SignalCertificate = "$channel/signal-cert.pem"
+    PreviousSignalOrigin = (Get-Content -LiteralPath "$channel/previous-signal-origin.txt" -Raw).Trim()
+    PreviousSignalCertificate = "$channel/previous-signal-cert.pem"
+    UpdateConfig = "$channel/public-config.json"
+}
+./scripts/Build-TrialPackages.ps1 @settings -Version $version -AndroidVersionCode $androidCode -BinaryDirectory $payload
+```
+
+两个迁移参数成对使用。保留原公开 PEM 的字节及换行，Windows 用它定位旧配置，Android 用 DER 指纹校验原服务。自建服务打包时按自己的迁移关系设置。常规发版只发布至现行更新渠道。[迁移验收](TEST_PLAN.md#试用服务器迁移)
 
 ## Windows 控制端
 

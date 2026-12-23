@@ -11,6 +11,8 @@ param(
     [string]$WixPackage,
     [uri]$SignalOrigin,
     [string]$SignalCertificate,
+    [uri]$PreviousSignalOrigin,
+    [string]$PreviousSignalCertificate,
     [string]$UpdateConfig
 )
 
@@ -34,7 +36,7 @@ try {
         $desktopArgs.UpdateConfig = $UpdateConfig
         $androidArgs.UpdateConfig = $UpdateConfig
     }
-    if ($SignalOrigin -or $SignalCertificate) {
+    if ($SignalOrigin -or $SignalCertificate -or $PreviousSignalOrigin -or $PreviousSignalCertificate) {
         if (!$SignalOrigin -or !$SignalCertificate -or $SignalOrigin.Scheme -ne 'https' -or
             $SignalOrigin.UserInfo -or $SignalOrigin.Query -or $SignalOrigin.Fragment -or
             $SignalOrigin.AbsolutePath -ne '/' -or $SignalOrigin.Port -eq 0) {
@@ -53,7 +55,28 @@ try {
         $originFile = Join-Path $staging 'signal-origin.txt'
         $properties = Join-Path $staging 'romate-signal.properties'
         Set-Content -LiteralPath $originFile -Encoding ascii -Value $origin
-        Set-Content -LiteralPath $properties -Encoding ascii -Value @("origin=$origin","fingerprint=$pin")
+        $signalSettings = @("origin=$origin","fingerprint=$pin")
+        if ($PreviousSignalOrigin -or $PreviousSignalCertificate) {
+            if (!$PreviousSignalOrigin -or !$PreviousSignalCertificate -or $PreviousSignalOrigin.Scheme -ne 'https' -or
+                $PreviousSignalOrigin.UserInfo -or $PreviousSignalOrigin.Query -or $PreviousSignalOrigin.Fragment -or
+                $PreviousSignalOrigin.AbsolutePath -ne '/' -or $PreviousSignalOrigin.Port -eq 0) {
+                throw 'Supply both the previous HTTPS origin and the previous public signal certificate.'
+            }
+            $previous = $PreviousSignalOrigin.GetLeftPart([UriPartial]::Authority)
+            $previousFile = (Resolve-Path -LiteralPath $PreviousSignalCertificate).Path
+            if ([IO.File]::ReadAllText($previousFile) -notmatch '\A\s*-----BEGIN CERTIFICATE-----\s*([A-Za-z0-9+/=\s]+?)\s*-----END CERTIFICATE-----\s*\z') {
+                throw 'The previous certificate file must contain exactly one public certificate.'
+            }
+            $previousDer = [Convert]::FromBase64String($Matches[1])
+            $sha = [Security.Cryptography.SHA256]::Create()
+            try { $previousPin = ([BitConverter]::ToString($sha.ComputeHash($previousDer))).Replace('-', '').ToLowerInvariant() }
+            finally { $sha.Dispose() }
+            $signalSettings += @("previousOrigin=$previous","previousFingerprint=$previousPin")
+            $migration = Join-Path $staging 'signal-migration.txt'
+            Set-Content -LiteralPath $migration -Encoding ascii -Value @($previous, (Get-FileHash -LiteralPath $previousFile -Algorithm SHA256).Hash)
+            $desktopArgs.SignalMigrationFile = $migration
+        }
+        Set-Content -LiteralPath $properties -Encoding ascii -Value $signalSettings
         $desktopArgs.SignalOriginFile = $originFile
         $desktopArgs.SignalCertificate = $certificate
         $androidArgs.SignalProperties = $properties

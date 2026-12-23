@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Properties;
 
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
@@ -29,7 +30,7 @@ final class AccountVault {
         windowsAccess = context.getSharedPreferences("windows-access-v1", Context.MODE_PRIVATE);
     }
 
-    AccountClient load() {
+    AccountClient load(Properties trial) {
         String sealed = preferences.getString(ENTRY, "");
         if (sealed.isEmpty()) return null;
         try {
@@ -40,7 +41,16 @@ final class AccountVault {
             cipher.init(Cipher.DECRYPT_MODE, key(false), new GCMParameterSpec(128, box, 0, 12));
             byte[] plaintext = cipher.doFinal(box, 12, box.length - 12);
             try {
-                return new AccountClient(new JSONObject(new String(plaintext, StandardCharsets.UTF_8)));
+                var saved = new JSONObject(new String(plaintext, StandardCharsets.UTF_8));
+                if (trial != null && saved.getString("origin").equals(trial.getProperty("previousOrigin")) &&
+                        saved.getString("pin").equals(trial.getProperty("previousFingerprint"))) {
+                    saved.put("origin", trial.getProperty("origin")).put("pin", trial.getProperty("fingerprint"));
+                    var migrated = new AccountClient(saved);
+                    // 保留原会话字段。续期之前 AccountClient 会主动清空内存中的短期登录令牌。
+                    try { saveSession(saved); } catch (Exception unavailable) { /* 下次启动重试迁移。 */ }
+                    return migrated;
+                }
+                return new AccountClient(saved);
             } finally {
                 Arrays.fill(plaintext, (byte) 0);
             }
@@ -51,9 +61,13 @@ final class AccountVault {
     }
 
     void save(AccountClient client) throws Exception {
+        saveSession(client.savedSession());
+    }
+
+    private void saveSession(JSONObject session) throws Exception {
         var cipher = Cipher.getInstance(TRANSFORM);
         cipher.init(Cipher.ENCRYPT_MODE, key(true));
-        byte[] plaintext = client.savedSession().toString().getBytes(StandardCharsets.UTF_8);
+        byte[] plaintext = session.toString().getBytes(StandardCharsets.UTF_8);
         try {
             byte[] nonce = cipher.getIV();
             if (nonce.length != 12) throw new IllegalStateException("unsupported IV size");

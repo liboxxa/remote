@@ -24,6 +24,13 @@ namespace Romate.Desktop
         {
             if (arguments.Length == 2 && arguments[1] == "--controller-session")
                 return WindowsControllerSmoke.Run(arguments[0]);
+            if (arguments.Length == 2 && arguments[1] == "--signal-migration")
+            {
+                var application = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                try { TestSignalMigration(arguments[0]); }
+                finally { application.Shutdown(); }
+                return 0;
+            }
             if (arguments.Length == 3 && arguments[1] == "--release-feed")
             {
                 TestReleaseFeed(arguments[0], arguments[2]);
@@ -656,6 +663,71 @@ namespace Romate.Desktop
             timer.Tick += delegate { timer.Stop(); frame.Continue = false; };
             timer.Start();
             Dispatcher.PushFrame(frame);
+        }
+
+        private static string Digest(string text)
+        {
+            using (var sha = SHA256.Create())
+                return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(text))).Replace("-", "").ToLowerInvariant();
+        }
+
+        private static void WriteProtected(string path, object value)
+        {
+            string json = new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(value);
+            File.WriteAllBytes(path, ProtectedData.Protect(Encoding.UTF8.GetBytes(json), null, DataProtectionScope.CurrentUser));
+        }
+
+        private static void TestSignalMigration(string output)
+        {
+            var assembly = typeof(DesktopHost).Assembly;
+            string oldOrigin, fileHash, next;
+            using (var reader = new StreamReader(assembly.GetManifestResourceStream("Romate.SignalMigration")))
+            {
+                oldOrigin = reader.ReadLine();
+                fileHash = reader.ReadLine();
+            }
+            using (var reader = new StreamReader(assembly.GetManifestResourceStream("Romate.SignalOrigin")))
+                next = reader.ReadToEnd().Trim();
+            const string code = "789123456";
+            foreach (var scenario in new[] { "upgrade", "custom", "other-certificate", "existing", "tampered" })
+            {
+                string directory = Path.Combine(output, scenario + "-" + Guid.NewGuid().ToString("N"));
+                string identity = Directory.CreateDirectory(Path.Combine(directory, "identity")).FullName;
+                string source = scenario == "custom" ? "https://test.invalid:8443" : oldOrigin;
+                string cert = Path.Combine(directory, scenario == "other-certificate" ? "custom.pem" : "signal-" + fileHash + ".pem");
+                if (scenario == "tampered") File.WriteAllText(cert, "unexpected");
+                string profile = Path.Combine(directory, "host-settings.dpapi");
+                WriteProtected(profile, new DesktopHost.HostProfile { Mode = 2, Signal = source, Certificate = cert,
+                    Control = false, Clipboard = false, PasswordAccess = true, Port = "9450" });
+                byte[] original = File.ReadAllBytes(profile);
+                string previous = Path.Combine(identity, "registration-" + Digest(oldOrigin) + ".dpapi");
+                string target = Path.Combine(identity, "registration-" + Digest(next) + ".dpapi");
+                WriteProtected(previous, "previous");
+                if (scenario == "existing") WriteProtected(target, "existing");
+                byte[] expected = File.ReadAllBytes(File.Exists(target) ? target : previous);
+                WriteProtected(Path.Combine(directory, "controller-devices.dpapi"), new[] { oldOrigin + "\n" + code });
+                string access = Path.Combine(directory, "controller-access-" + Digest(oldOrigin + "\n" + code) + ".dpapi");
+                string copied = Path.Combine(directory, "controller-access-" + Digest(next + "\n" + code) + ".dpapi");
+                WriteProtected(access, "protected test record");
+                var view = DesktopHost.LoadWindow();
+                var controller = new DesktopHost(view, true, directory, false);
+                try
+                {
+                    bool migrate = scenario == "upgrade" || scenario == "existing";
+                    if (((TextBox)view.FindName("SignalAddress")).Text != (migrate ? next : source) ||
+                        (((TextBox)view.FindName("CertificatePath")).Text == cert) == migrate ||
+                        ((CheckBox)view.FindName("EnableControl")).IsChecked != false ||
+                        ((CheckBox)view.FindName("EnableClipboard")).IsChecked != false ||
+                        ((CheckBox)view.FindName("PasswordAccess")).IsChecked != true ||
+                        File.Exists(target) != migrate || File.Exists(copied) != migrate ||
+                        !File.Exists(previous) || !System.Linq.Enumerable.SequenceEqual(original, File.ReadAllBytes(profile)) ||
+                        (migrate && (!System.Linq.Enumerable.SequenceEqual(expected, File.ReadAllBytes(target)) ||
+                         !System.Linq.Enumerable.SequenceEqual(File.ReadAllBytes(access), File.ReadAllBytes(copied)))))
+                        throw new InvalidOperationException("Signal migration failed for " + scenario);
+                }
+                finally { controller.Exit(); }
+            }
+            Console.WriteLine("Windows migrated protected trial identities and retained custom settings and existing records.");
         }
 
         private static void TestTrialSetup(string outputDirectory)

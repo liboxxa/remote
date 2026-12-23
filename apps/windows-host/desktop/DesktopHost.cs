@@ -732,6 +732,7 @@ namespace Romate.Desktop
             Ui<Button>("CopyDeviceLink").IsEnabled = true;
             object entries;
             dashboardDevices = dashboard.TryGetValue("devices", out entries) ? entries as System.Collections.IEnumerable : null;
+            MigrateTrialAliases();
             RenderDeviceRows();
         }
 
