@@ -391,24 +391,41 @@
                                 </WrapPanel>
                             </StackPanel>
                         </StackPanel>
-                        <StackPanel x:Name="Approval" Visibility="Collapsed">
-                            <TextBlock Text="确认连接请求" FontSize="19" FontWeight="SemiBold" />
-                            <TextBlock Text="核对 Android 上显示的代码" Foreground="{StaticResource Muted}" Margin="0,10,0,0" />
-                            <Border Background="#F0F4FC" BorderBrush="#D6E1F3" BorderThickness="1" CornerRadius="8" Margin="0,11,0,11" Padding="13,7">
-                                <TextBlock x:Name="ApprovalCode" FontFamily="Consolas" FontSize="29" Foreground="{StaticResource Accent}" />
-                            </Border>
-                            <TextBlock x:Name="ApprovalPeer" Foreground="{StaticResource Muted}" TextTrimming="CharacterEllipsis" MaxHeight="38" />
-                            <TextBlock Text="这次连接的权限" Style="{StaticResource FieldLabel}" Margin="0,12,0,1" />
-                            <CheckBox x:Name="GrantControl" Content="允许键鼠控制和隐私屏" />
-                            <CheckBox x:Name="GrantAudio" Content="分享系统声音（远程控制时本机静音）" />
-                            <CheckBox x:Name="GrantClipboard" Content="允许交换剪贴板文字" />
-                            <CheckBox x:Name="GrantFiles" Content="允许双向文件传输" />
-                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
+                        <Grid x:Name="Approval" Visibility="Collapsed">
+                            <Grid.RowDefinitions><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                            <ScrollViewer x:Name="ApprovalDetails" Style="{StaticResource CardScroll}">
+                                <StackPanel>
+                                    <TextBlock Text="确认连接请求" FontSize="19" FontWeight="SemiBold" />
+                                    <Border Background="#F0F4FC" BorderBrush="#D6E1F3" BorderThickness="1" CornerRadius="8"
+                                            Margin="0,8,0,7" Padding="10,5">
+                                        <DockPanel>
+                                            <TextBlock Text="核对码" VerticalAlignment="Center" Foreground="{StaticResource Muted}" Margin="0,0,8,0" />
+                                            <TextBlock x:Name="ApprovalCode" FontFamily="Consolas" FontSize="25" TextWrapping="NoWrap"
+                                                       HorizontalAlignment="Right" Foreground="{StaticResource Accent}" />
+                                        </DockPanel>
+                                    </Border>
+                                    <TextBlock x:Name="ApprovalPeer" Foreground="{StaticResource Muted}" TextTrimming="CharacterEllipsis" MaxHeight="38" />
+                                    <TextBlock Text="请核对两端代码，再选择权限" Style="{StaticResource FieldLabel}" Margin="0,9,0,0" />
+                                    <CheckBox x:Name="GrantControl" Content="允许键鼠控制和隐私屏" />
+                                    <CheckBox x:Name="GrantAudio" Content="分享系统声音（控制时本机静音）" />
+                                    <CheckBox x:Name="GrantClipboard" Content="允许交换剪贴板文字" />
+                                    <CheckBox x:Name="GrantFiles" Content="允许双向文件传输" />
+                                </StackPanel>
+                            </ScrollViewer>
+                            <StackPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,10,0,0">
                                 <Button x:Name="Decline" Content="拒绝" Margin="0,0,8,0" />
                                 <Button x:Name="Approve" Content="允许连接" Style="{StaticResource Primary}" />
                             </StackPanel>
-                        </StackPanel>
-                        <TextBlock x:Name="Detail" Grid.Row="1" Foreground="{StaticResource Muted}" FontSize="12" Margin="0,10,0,0" MaxHeight="61" TextTrimming="CharacterEllipsis" />
+                        </Grid>
+                        <TextBlock x:Name="Detail" Grid.Row="1" Foreground="{StaticResource Muted}" FontSize="12" Margin="0,10,0,0" MaxHeight="61" TextTrimming="CharacterEllipsis">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+                                    <Style.Triggers>
+                                        <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed" /></Trigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
                     </Grid>
                 </Border>
             </Grid>

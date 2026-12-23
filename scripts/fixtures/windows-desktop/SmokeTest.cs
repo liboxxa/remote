@@ -91,9 +91,13 @@ namespace Romate.Desktop
                     files.Visibility != Visibility.Visible)
                     throw new InvalidOperationException("A new request must show its code with unselected permissions.");
                 Capture(target, Path.Combine(arguments[0], "approval.png"));
+                CheckApprovalButtons(window, target, arguments[0]);
                 if (controller.TakeDecision(true) != "allow cafe1234" || controller.TakeDecision(true) != null)
                     throw new InvalidOperationException("An approval reused its code or granted extra permissions.");
                 controller.Receive(request);
+                target.UpdateLayout();
+                if (((ScrollViewer)window.FindName("ApprovalDetails")).VerticalOffset != 0)
+                    throw new InvalidOperationException("A new request did not restore the approval code.");
                 control.IsChecked = true;
                 audio.IsChecked = true;
                 clipboard.IsChecked = true;
@@ -857,6 +861,41 @@ namespace Romate.Desktop
                 var detail = ((TextBlock)window.FindName("Detail")).Text;
                 throw new InvalidOperationException("The desktop app timed out in state " + current.Text +
                     " while waiting for " + expected + ". " + detail);
+            }
+        }
+
+        private static void CheckApprovalButtons(Window window, FrameworkElement content, string output)
+        {
+            var options = (ScrollViewer)window.FindName("ApprovalDetails");
+            foreach (var size in new[] { new Size(624, 461), new Size(784, 521), new Size(624, 400) })
+            {
+                options.ScrollToTop();
+                Capture(content, Path.Combine(output, "approval-" + size.Height + ".png"),
+                    (int)size.Width, (int)size.Height);
+                CheckApprovalHit(content, (FrameworkElement)window.FindName("ApprovalCode"), size);
+                options.ScrollToBottom();
+                content.UpdateLayout();
+                CheckApprovalHit(content, (FrameworkElement)window.FindName("GrantFiles"), size);
+                foreach (var name in new[] { "Decline", "Approve" })
+                {
+                    var button = (Button)window.FindName(name);
+                    if (button.ActualWidth < 40 || button.ActualHeight < 30)
+                        throw new InvalidOperationException("Missing approval action " + name);
+                    CheckApprovalHit(content, button, size);
+                }
+            }
+            Console.WriteLine("Approval code, last permission and both actions reachable at three client sizes.");
+        }
+
+        private static void CheckApprovalHit(FrameworkElement content, FrameworkElement element, Size size)
+        {
+            foreach (var y in new[] { 3, element.ActualHeight / 2, element.ActualHeight - 3 })
+            {
+                var x = element is CheckBox ? 8 : element.ActualWidth / 2;
+                var point = element.TranslatePoint(new Point(x, y), content);
+                var hit = VisualTreeHelper.HitTest(content, point);
+                if (hit == null || (hit.VisualHit != element && !element.IsAncestorOf(hit.VisualHit)))
+                    throw new InvalidOperationException(element.Name + " clipped at client size " + size);
             }
         }
 

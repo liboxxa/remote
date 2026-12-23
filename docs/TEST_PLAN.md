@@ -1,5 +1,9 @@
 # 测试计划
 
+## Windows 连接请求按钮
+
+运行 `Build-WindowsDesktop.ps1 -Smoke`，在独立目录启动测试程序。使用四项权限的申请，分别布置 624×461、784×521 和 624×400 三种客户区。核对顶部的八位核对码和滚至底部的文件权限可见。「拒绝」和「允许连接」上、中、下三个位置均应命中对应按钮或其子控件。下一次申请应回到核对码，既有权限默认值和一次性授权语义保持不变。另测一项和三项权限及较长的设备名称。
+
 ## 0.1.51 直连、拥塞与点击
 
 1. `go test ./apps/windows-host/lan -run 'TestDelayedNATPunch|TestMixedNATPunch|TestDirectOfferGuards' -count=5 -v` 在两个独立端口受限 NAT 间模拟 2.3 秒阻断与应答延迟、首 550 ms 只能中继、直连持续中断。STUN 不受影响。检查数据通道确实打开，前两组直连，第三组走 TURN。再查单端对称 NAT 和地址过滤组合的两个方向及双端对称 NAT。用 `Test-IceRecovery.py` 在专用 AVD 做两轮端口替换、TURN UDP 和 TURN TCP 兜底。

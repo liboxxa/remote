@@ -602,7 +602,8 @@ namespace Romate.Desktop
                     files.Visibility = Flag(data, "files") ? Visibility.Visible : Visibility.Collapsed;
                     Ui<StackPanel>("SessionOverview").Visibility = Visibility.Collapsed;
                     Ui<ScrollViewer>("SavedDevices").Visibility = Visibility.Collapsed;
-                    Ui<StackPanel>("Approval").Visibility = Visibility.Visible;
+                    Ui<Grid>("Approval").Visibility = Visibility.Visible;
+                    Ui<ScrollViewer>("ApprovalDetails").ScrollToTop();
                     if (rememberSettings) Activate();
                     break;
                 case "connecting":
@@ -1011,7 +1012,7 @@ namespace Romate.Desktop
             Ui<TextBlock>("InviteText").Text = "";
             Ui<Border>("InvitationBox").Visibility = Visibility.Collapsed;
             Ui<Button>("CopyInvitation").Visibility = Visibility.Collapsed;
-            Ui<StackPanel>("Approval").Visibility = Visibility.Collapsed;
+            Ui<Grid>("Approval").Visibility = Visibility.Collapsed;
             bool showSession = title.Length != 0;
             Ui<StackPanel>("SessionOverview").Visibility = showSession ? Visibility.Visible : Visibility.Collapsed;
             Ui<ScrollViewer>("SavedDevices").Visibility = showSession ? Visibility.Collapsed : Visibility.Visible;
