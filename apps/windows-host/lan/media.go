@@ -230,6 +230,14 @@ func processMedia(executable string, diagnostics io.Writer, quality *videoQualit
 				qhd1600 = "1"
 			}
 			process.Env = append(process.Env, "ROMATE_VIDEO_QHD1600="+qhd1600)
+			qhd120, qhd1600At120 := "0", "0"
+			if modes&videoQuadHD120 != 0 {
+				qhd120 = "1"
+			}
+			if modes&videoQHD1600At120 != 0 {
+				qhd1600At120 = "1"
+			}
+			process.Env = append(process.Env, "ROMATE_VIDEO_QHD120="+qhd120, "ROMATE_VIDEO_QHD1600_120="+qhd1600At120)
 			if modes&videoResize != 0 {
 				process.Env = append(process.Env, "ROMATE_VIDEO_RESOLUTION=1")
 			} else {
@@ -335,7 +343,8 @@ func readVideoFrames(input io.Reader, offered videoModes, write func(media.Sampl
 		modes = videoModes(binary.LittleEndian.Uint32(options[:]))
 		large := modes & (videoQuadHD | videoUltraHD)
 		independent := version == "RMA6" || version == "RMA7"
-		if modes & ^(videoFullHD|videoHighRefresh|videoQuadHD|videoUltraHD|videoUltraHD60|videoUltraHD120) != 0 ||
+		if modes & ^(videoFullHD|videoHighRefresh|videoQuadHD|videoQuadHD120|videoUltraHD|videoUltraHD60|videoUltraHD120) != 0 ||
+			(modes&videoQuadHD120 != 0 && modes&videoQuadHD == 0) ||
 			(modes&videoUltraHD120 != 0 && modes&videoUltraHD60 == 0) ||
 			(large != 0 && (!independent || large == videoQuadHD|videoUltraHD || modes&(videoFullHD|videoHighRefresh) != 0)) ||
 			(modes&videoUltraHD60 != 0 && modes&videoUltraHD == 0) {
@@ -361,7 +370,7 @@ func readVideoFrames(input io.Reader, offered videoModes, write func(media.Sampl
 	}
 	if modes&videoQuadHD != 0 {
 		maxWidth, maxHeight = 2560, 1440
-		if offered&videoQHD1600 != 0 {
+		if offered&videoQHD1600 != 0 && (modes&videoQuadHD120 == 0 || offered&videoQHD1600At120 != 0) {
 			maxHeight = 1600
 		}
 	}

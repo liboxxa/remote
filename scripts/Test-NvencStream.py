@@ -553,9 +553,14 @@ def verify_large_60(encoder, uhd, tall=False):
             child.terminate()
 
 
-def verify_uhd120(encoder, software):
+def verify_large_120(encoder, software, height):
+    uhd = height == 2160
+    width, level, flags = (3840, 60, 8 | 64 | 512) if uhd else (2560, 52, 32 | 1024)
+    size = f"{width}x{height}"
     environment = {**os.environ, "ROMATE_VIDEO_SETTINGS": "1", "ROMATE_VIDEO_HFR": "1",
-                   "ROMATE_VIDEO_UHD": "1", "ROMATE_VIDEO_UHD60": "1", "ROMATE_VIDEO_UHD120": "1",
+                   "ROMATE_VIDEO_QHD": "1", "ROMATE_VIDEO_QHD120": "1",
+                   "ROMATE_VIDEO_QHD1600": str(int(height == 1600)), "ROMATE_VIDEO_QHD1600_120": str(int(height == 1600)),
+                   "ROMATE_VIDEO_UHD": str(int(uhd)), "ROMATE_VIDEO_UHD60": str(int(uhd)), "ROMATE_VIDEO_UHD120": str(int(uhd)),
                    "ROMATE_VIDEO_RESOLUTION": "0", "ROMATE_VIDEO_SOFTWARE": str(int(software))}
     with subprocess.Popen([str(encoder), "--stream-test-pattern"], env=environment,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
@@ -563,8 +568,8 @@ def verify_uhd120(encoder, software):
         watchdog.start()
         try:
             header = struct.unpack("<4sIII", child.stdout.read(16))
-            if header != (b"RMA6", 3840, 2160, 8 | 64 | 512):
-                raise RuntimeError(f"4K120 not negotiated: {header}")
+            if header != (b"RMA6", width, height, flags):
+                raise RuntimeError(f"{size} at 120 FPS not negotiated: {header}")
             child.stdin.write(b"DIi")  # Select the highest bitrate, 120 FPS and a keyframe.
             child.stdin.flush()
             count = 0
@@ -572,22 +577,22 @@ def verify_uhd120(encoder, software):
             while count < 240:
                 length, fps, gap, rate = struct.unpack("<4I", child.stdout.read(16))
                 if not 0 < length <= 1024 * 1024 or gap > 10_000_000:
-                    raise RuntimeError("Invalid 4K120 access unit")
+                    raise RuntimeError(f"Invalid {size} access unit")
                 data = child.stdout.read(length)
                 if len(data) != length:
                     raise RuntimeError("Incomplete access unit")
                 if fps != 3 or rate != 3:
                     if started is not None:
-                        raise RuntimeError("4K120 selection changed during the test")
+                        raise RuntimeError(f"{size} 120 FPS selection changed during the test")
                     continue
                 if started is None:
-                    if baseline_h264_size(data, 60) != (3840, 2160):
-                        raise RuntimeError("The selected stream was not a 4K Level 6.0 keyframe")
+                    if baseline_h264_size(data, level) != (width, height):
+                        raise RuntimeError(f"Keyframe did not match {size} at Level {level / 10:.1f}")
                     started = time.monotonic()
                 else:
                     count += 1
             actual = count / (time.monotonic() - started)
-            print(f"3840x2160 Level 6.0, 120 FPS selected, {actual:.1f} frames/s encoded", flush=True)
+            print(f"{size} Level {level / 10:.1f}, 120 FPS selected, {actual:.1f} frames/s encoded", flush=True)
             if not software and actual < 110:
                 raise RuntimeError("Hardware did not sustain the requested cadence")
         finally:
@@ -607,18 +612,23 @@ if __name__ == "__main__":
     parser.add_argument("--uhd", action="store_true", help="verify the actual 4K 30 FPS H.264 picture dimensions")
     parser.add_argument("--resolution", action="store_true", help="verify live H.264 resolution changes and keyframes")
     parser.add_argument("--qhd60", action="store_true", help="verify native 1440p encoding at 60 FPS")
+    parser.add_argument("--qhd120", action="store_true", help="verify negotiated 1440p120 and 1600p120 modes")
     parser.add_argument("--uhd60", action="store_true", help="verify native 4K encoding at 60 FPS")
     parser.add_argument("--software", action="store_true", help="verify the Windows Media Foundation software path")
     parser.add_argument("--shared-cpu", action="store_true", help="compare actual 1080p software throughput at 60 and 30 FPS on a shared CPU")
     parser.add_argument("--uhd120", action="store_true", help="verify negotiated 4K120 and measure encoding throughput")
     args = parser.parse_args()
-    if args.shared_cpu and (not args.software or args.uhd120):
+    if args.shared_cpu and (not args.software or args.uhd120 or args.qhd120):
         parser.error("--shared-cpu requires the --software 1080p check")
     encoder = args.encoder.resolve(strict=True)
     if args.slow_pipe:
         verify_slow_pipe(encoder, args.software)
-    if args.uhd120:
-        verify_uhd120(encoder, args.software)
+    if args.qhd120 or args.uhd120:
+        if args.qhd120:
+            for height in (1440, 1600):
+                verify_large_120(encoder, args.software, height)
+        if args.uhd120:
+            verify_large_120(encoder, args.software, 2160)
     elif args.software:
         verify_software(encoder)
         verify_full_resolution(encoder, high_refresh=False, independent=True, software=True, shared_cpu=args.shared_cpu)

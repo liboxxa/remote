@@ -26,12 +26,13 @@ func prepareSession(request, lifetime context.Context, stop context.CancelFunc, 
 	if err != nil {
 		return "", nil, err
 	}
-	return prepareSessionWithPeer(request, lifetime, stop, peer, sources, offerSDP, factory, nil, report)
+	return prepareSessionWithPeer(request, lifetime, stop, &sessionPeer{PeerConnection: peer}, sources, offerSDP, factory, nil, report)
 }
 
-func prepareSessionWithPeer(request, lifetime context.Context, stop context.CancelFunc, peer *webrtc.PeerConnection,
+func prepareSessionWithPeer(request, lifetime context.Context, stop context.CancelFunc, link *sessionPeer,
 	sources sessionSources, offerSDP string, factory inputFactory, restart chan<- restartRequest,
 	report hostEvents) (string, <-chan struct{}, error) {
+	peer := link.PeerConnection
 	negotiated := false
 	defer func() {
 		if !negotiated {
@@ -96,7 +97,7 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 		}
 		return stamp, err
 	}
-	answer, err := answerPeer(request, peer, offerSDP)
+	answer, err := link.answer(request, offerSDP)
 	if err != nil {
 		return "", nil, err
 	}
@@ -186,6 +187,9 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 			return
 		}
 		input.start(device)
+		if d, ok := device.(privacyProvider); ok && d.privacyScreen() != nil {
+			go recovery.observePrivacy(d.privacyScreen())
+		}
 		log.Print("Connected. Screen sharing is active. Remote keyboard and mouse approved. Type 'stop' to end.")
 		recovery.sharing(true)
 		var granted sync.Once

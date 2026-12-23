@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
+	"github.com/pion/ice/v4"
 	"github.com/pion/interceptor"
 	"github.com/pion/interceptor/pkg/nack"
 	"github.com/pion/sdp/v3"
@@ -34,6 +37,7 @@ func receiverVideoModes(offer string) videoModes {
 	ultraHD120, _ := description.Attribute("x-romate-uhd120")
 	quadHD, _ := description.Attribute("x-romate-qhd")
 	qhd1600, _ := description.Attribute("x-romate-qhd1600")
+	qhd120, _ := description.Attribute("x-romate-qhd120")
 	fastDisplay, _ := description.Attribute("x-romate-high-refresh")
 	resolution, _ := description.Attribute("x-romate-resolution")
 	embeddedCursor, _ := description.Attribute("x-romate-video-cursor")
@@ -90,6 +94,12 @@ func receiverVideoModes(offer string) videoModes {
 						if qhd1600 == "1" {
 							modes |= videoQHD1600
 						}
+						if level52 && highRefresh && (qhd120 == "1440" || qhd120 == "1600" && qhd1600 == "1") {
+							modes |= videoQuadHD120
+							if qhd120 == "1600" {
+								modes |= videoQHD1600At120
+							}
+						}
 					}
 					if resolution == "1" {
 						modes |= videoResize
@@ -141,6 +151,113 @@ func newMediaPeer(settings webrtc.SettingEngine, config webrtc.Configuration) (*
 	}
 	api := webrtc.NewAPI(webrtc.WithSettingEngine(settings), webrtc.WithMediaEngine(codecs), webrtc.WithInterceptorRegistry(registry))
 	return api.NewPeerConnection(config)
+}
+
+type sessionPeer struct {
+	*webrtc.PeerConnection
+	pending atomic.Pointer[deferredRelays]
+}
+
+type deferredRelays struct {
+	candidates []webrtc.ICECandidateInit
+	addresses  map[netip.Addr]bool
+}
+
+// A STUN mapping may already admit packets from a TURN server on the same
+// IP. Otherwise the first inbound check can reintroduce a deferred relay
+// as a peer-reflexive address. Never suppress an advertised direct IP.
+func (p *sessionPeer) allowRemote(ip net.IP) bool {
+	if !ip.IsGlobalUnicast() {
+		return false
+	}
+	if later := p.pending.Load(); later != nil {
+		addr, ok := netip.AddrFromSlice(ip)
+		return ok && !later.addresses[addr.Unmap()]
+	}
+	return true
+}
+
+// Defer only valid remote UDP relays. Pion sends connectivity checks as
+// soon as it knows the offer, which can open a port-restricted NAT to the
+// controller's TURN server before the controller knows our direct address.
+// Keep the original offer intact for approval and session verification.
+func directOffer(offer string) (string, *deferredRelays) {
+	if !strings.Contains(offer, " typ relay") {
+		return offer, nil
+	}
+	var first strings.Builder
+	later := &deferredRelays{addresses: make(map[netip.Addr]bool)}
+	directIPs := make(map[netip.Addr]bool)
+	var direct, end bool
+	for line := range strings.SplitAfterSeq(offer, "\n") {
+		value := strings.TrimRight(line, "\r\n")
+		if value == "a=end-of-candidates" {
+			end = true
+			continue
+		}
+		if candidate, ok := strings.CutPrefix(value, "a=candidate:"); ok {
+			c, err := ice.UnmarshalCandidate(candidate)
+			if err == nil && c.NetworkType().IsUDP() {
+				addr, addrErr := netip.ParseAddr(c.Address())
+				if c.Type() == ice.CandidateTypeRelay {
+					if len(later.candidates) >= 32 || addrErr != nil {
+						return offer, nil
+					}
+					later.candidates = append(later.candidates, webrtc.ICECandidateInit{Candidate: value[2:]})
+					later.addresses[addr.Unmap()] = true
+					continue
+				}
+				if addrErr == nil {
+					directIPs[addr.Unmap()] = true
+				}
+				direct = direct || c.Component() == 1
+			}
+		}
+		first.WriteString(line)
+	}
+	if !direct || len(later.candidates) == 0 {
+		return offer, nil
+	}
+	for ip := range directIPs {
+		delete(later.addresses, ip)
+	}
+	if end {
+		later.candidates = append(later.candidates, webrtc.ICECandidateInit{})
+	}
+	return first.String(), later
+}
+
+func (peer *sessionPeer) answer(ctx context.Context, offerSDP string) (string, error) {
+	var deferred *deferredRelays
+	if config := peer.GetConfiguration(); len(config.ICEServers) > 0 && config.ICETransportPolicy != webrtc.ICETransportPolicyRelay {
+		offerSDP, deferred = directOffer(offerSDP)
+	}
+	peer.pending.Store(deferred)
+	sdp, err := answerPeer(ctx, peer.PeerConnection, offerSDP)
+	if deferred == nil || err != nil {
+		peer.pending.CompareAndSwap(deferred, nil)
+		return sdp, err
+	}
+	generation := peer.RemoteDescription()
+	addRelays := func() {
+		// A newer offer owns its own filter, even if its answer is still gathering.
+		if !peer.pending.CompareAndSwap(deferred, nil) {
+			return
+		}
+		for _, item := range deferred.candidates {
+			if peer.RemoteDescription() != generation || peer.SignalingState() != webrtc.SignalingStateStable {
+				return
+			}
+			_ = peer.AddICECandidate(item)
+		}
+	}
+	if strings.Contains(sdp, " typ host") || strings.Contains(sdp, " typ srflx") {
+		// Include time for the non-trickle answer to reach the controller.
+		time.AfterFunc(1500*time.Millisecond, addRelays)
+	} else {
+		addRelays()
+	}
+	return sdp, nil
 }
 
 func answerPeer(ctx context.Context, peer *webrtc.PeerConnection, offerSDP string) (string, error) {
@@ -214,7 +331,7 @@ func gatherAnswer(ctx context.Context, peer *webrtc.PeerConnection, gathered, ch
 		next := start.Add(4500 * time.Millisecond)
 		if (mapped || !wantSTUN && strings.Contains(local.SDP, " typ host")) && (relay || !wantTURN) {
 			next = time.Now().Add(350 * time.Millisecond)
-		} else if mapped || relay {
+		} else if mapped || relay && !wantSTUN {
 			next = start.Add(3 * time.Second)
 		}
 		if next.Before(until) {
@@ -224,17 +341,19 @@ func gatherAnswer(ctx context.Context, peer *webrtc.PeerConnection, gathered, ch
 	}
 }
 
-func newConfiguredWANPeer(iceServers []webrtc.ICEServer) (*webrtc.PeerConnection, error) {
+func (peer *sessionPeer) wanSettings() webrtc.SettingEngine {
 	settings := webrtc.SettingEngine{}
 	settings.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4, webrtc.NetworkTypeUDP6})
 	settings.SetIPFilter(func(candidate net.IP) bool {
 		return candidate.IsGlobalUnicast()
 	})
-	settings.SetRemoteIPFilter(func(candidate net.IP) bool {
-		return candidate.IsGlobalUnicast()
-	})
+	settings.SetRemoteIPFilter(peer.allowRemote)
 	settings.SetRelayAcceptanceMinWait(1500 * time.Millisecond)
+	// Pion can already be checking pairs while the answer is gathering
+	// and crossing the signaling server. Seven checks (~1.4 s) can expire
+	// before the controlling browser starts punching its side of the NAT.
+	settings.SetICEMaxBindingRequests(24)
 	settings.SetSCTPMaxMessageSize(1024)
 	settings.SetICETimeouts(4*time.Second, 22*time.Second, time.Second)
-	return newMediaPeer(settings, webrtc.Configuration{ICEServers: iceServers})
+	return settings
 }

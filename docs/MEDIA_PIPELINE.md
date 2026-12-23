@@ -1,5 +1,17 @@
 # 媒体链路
 
+## 0.1.51 的自动调节与 Android 最高档
+
+独立画质反馈保留每条路径近期的往返时延和抖动缓冲低值。连续两个窗口 RTT 比低值高至少 75 ms，且解码前平均缓冲达到 80 ms 并比低值高至少 45 ms 时，先减自动码率，保留帧率与尺寸。单次反馈同时满足丢包至少 10%、每秒 NACK 至少 20 次、缓冲至少 200 ms 时可立即减一档。路径重置或反馈中断超过 3 秒会丢弃旧基线。固定高 RTT 本身不会触发排队判定。
+
+播放开始后，若窗口内有至少 32 个包、无新解码帧且达到上述丢包和 NACK 阈值，接收端用 `-1` 标记缺失的缓冲和掉帧数据，仍报告拥塞。连续 2.5 秒满足条件就复用原卡顿救援请求及冷却时间。手选档位保留，暂停与切屏不触发这条新路径。参考 [WebRTC 累计缓冲时间](https://www.w3.org/TR/webrtc-stats/#dom-rtcinboundrtpstreamstats-jitterbufferdelay) 与 [实时媒体拥塞控制目标](https://www.rfc-editor.org/rfc/rfc8836)。
+
+Android「画质」内的「全部最高」按本轮协商选择最高可用码率、帧率及最高分辨率，「全部自动」一起恢复。高刷检查包含当前模式可无缝切换的替代刷新率。1440p120、1600p120 和 4K60/120 要求硬解、尺寸和速率、码率及 AVC 档级均满足。优先使用厂商性能点，缺少表格时要求同尺寸实测帧率范围下限至少达到目标减 1 FPS。有明确较低性能点或缺乏证据时不开放相应高档。参考 [Android 能力与性能估计](https://developer.android.com/reference/android/media/MediaCodecInfo.VideoCapabilities) 与 [刷新率选择](https://developer.android.com/media/optimize/performance/frame-rate)。
+
+支持 AVC Level 5.2 的 Android 控制端可以单独声明 2560×1440 或 2560×1600 的 120 FPS 能力，最高目标码率 48 Mbps。主机按原屏比例缩放，先试双方可用的 4K120，再试 2K120。NVENC 使用 P2，Media Foundation 仍需试编并检查关键帧。保留原有 60 FPS 及低档。实际发送和解码速度以会话测量为准。[协议](PROTOCOL.md#会话内画质)
+
+## 采集与编码
+
 Windows 用 Win32 枚举最多 16 个活动显示器，按显示器句柄、名称和物理区域匹配 DXGI 输出。正常路径通过 Desktop Duplication 获取 D3D11 纹理。驱动当前屏幕的 NVIDIA 适配器优先使用 NVENC。其他适配器或 NVENC 不可用时，Windows 在 Media Foundation 注册的硬件 H.264 编码器上逐档试编，直至 720p30，再试系统软件编码。Android WebView 和 Windows WebView2 使用本机解码组件。
 
 没有可用的硬件适配器、D3D11 或桌面复制接口，或桌面复制实例已满时，使用 GDI 读取已选显示器，最高限制在 1920×1080。每次复制前后都要求交互窗口站 `WinSta0`、当前接收输入的 `Default` 桌面以及原显示器名称和物理区域。拒绝访问或丢失桌面时暂停采集。锁屏、安全桌面、无活动显示器和缺少系统媒体组件仍会限制使用。

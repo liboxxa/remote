@@ -13,6 +13,63 @@ import (
 	"github.com/pion/webrtc/v4/pkg/media"
 )
 
+func TestGrowingQueueBeforePacketLoss(t *testing.T) {
+	q := newVideoQuality()
+	const modes = videoIndependent | videoResize | videoFullHD
+	q.settingsFrame(2, 2, modes)
+	now := time.Unix(100, 0)
+	for i, report := range []string{"0/45/20", "0/50/22", "0/160/95", "0/240/142"} {
+		q.command("net/"+report+"/0/0/200", now.Add(time.Duration(i)*time.Second))
+	}
+	_, rate, fps, _, _ := q.settingsFrame(2, 2, modes)
+	if rate != 1 || fps != 2 || q.spatial.tier != 2 {
+		t.Fatalf("rising delay should cut bitrate first, got rate/fps/size %d/%d/%d", rate, fps, q.spatial.tier)
+	}
+	q.resetPathFeedback()
+	for i := range 3 {
+		q.command("net/0/245/96/0/0/200", now.Add(time.Duration(i+5)*time.Second))
+	}
+	if q.target != 1 {
+		t.Fatal("path change must discard the old delay baseline")
+	}
+}
+
+func TestSevereCongestionReducesRateBeforeResolution(t *testing.T) {
+	q := newVideoQuality()
+	const modes = videoIndependent | videoResize | videoFullHD
+	q.settingsFrame(2, 2, modes)
+	now := time.Unix(100, 0)
+	q.command("net/105/260/260/42/90/200", now)
+	if q.target != 1 || q.fpsTarget.tier != 2 || q.spatial.tier != 2 {
+		t.Fatalf("first severe report did not protect detail and reduce traffic: %d/%d/%d", q.target, q.fpsTarget.tier, q.spatial.tier)
+	}
+	q.command("settings/2/4", now)
+	q.command("net/105/260/260/42/90/200", now.Add(time.Second))
+	_, rate, fps, _, _ := q.settingsFrame(2, 2, modes)
+	if rate != 2 || fps != 4 {
+		t.Fatal("manual selections must survive congestion")
+	}
+}
+
+func TestIncompleteFramesOnlyBackOffOnCorroboratedLoss(t *testing.T) {
+	for _, tc := range []struct {
+		report string
+		want   int
+	}{
+		{"net/200/30/-1/44/-1", 1},
+		{"net/200/30/-1/1/-1", 2},
+		{"net/5/30/-1/44/-1", 2},
+		{"net/200/30/18/44/0", 2},
+	} {
+		q := newVideoQuality()
+		q.settingsFrame(2, 2, videoIndependent|videoResize|videoFullHD)
+		q.command(tc.report, time.Unix(100, 0))
+		if q.target != tc.want || q.spatial.tier != 2 || q.fpsTarget.tier != 2 {
+			t.Errorf("%s changed rate/fps/size to %d/%d/%d", tc.report, q.target, q.fpsTarget.tier, q.spatial.tier)
+		}
+	}
+}
+
 func TestVideoQualityTracksLossAndHonorsManualSelection(t *testing.T) {
 	quality := newVideoQuality()
 	now := time.Unix(100, 0)

@@ -139,6 +139,38 @@ func TestNVENCQuadHD60WebRTC(t *testing.T) {
 	testNVENCWebRTC(t, quality60, "e033", "4", "a=x-romate-qhd:1\r\n")
 }
 
+func TestQuadHD120RequiresExplicitLevelRefreshAndSize(t *testing.T) {
+	const offer = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n" +
+		"a=x-romate-video-settings:1\r\na=x-romate-high-refresh:1\r\na=x-romate-qhd:1\r\n" +
+		"a=x-romate-qhd1600:1\r\na=x-romate-qhd120:1600\r\n" +
+		"m=video 9 UDP/TLS/RTP/SAVPF 102\r\na=recvonly\r\na=rtpmap:102 H264/90000\r\n" +
+		"a=fmtp:102 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f;max-recv-level=e034\r\n"
+	const tall = videoIndependent | videoQuadHD | videoQHD1600 | videoHighRefresh | videoQuadHD120 | videoQHD1600At120
+	if got := receiverVideoModes(offer); got != tall {
+		t.Fatalf("missing 1600p120 capabilities: %v", got)
+	}
+	if got := receiverVideoModes(strings.Replace(offer, "qhd120:1600", "qhd120:1440", 1)); got != tall&^videoQHD1600At120 {
+		t.Fatalf("1600p60 must not grant 1600p120: %v", got)
+	}
+	for _, missing := range []string{"video-settings:1", "high-refresh:1", "qhd:1", "qhd1600:1", "qhd120:1600", "e034"} {
+		if receiverVideoModes(strings.Replace(offer, missing, "absent", 1))&(videoQuadHD120|videoQHD1600At120) != 0 {
+			t.Fatalf("accepted high refresh without %s", missing)
+		}
+	}
+}
+
+func TestNVENCQuadHD120WebRTC(t *testing.T) {
+	for _, height := range []string{"1440", "1600"} {
+		t.Run(height, func(t *testing.T) {
+			extra := "a=x-romate-qhd:1\r\na=x-romate-high-refresh:1\r\na=x-romate-qhd120:" + height + "\r\n"
+			if height == "1600" {
+				extra += "a=x-romate-qhd1600:1\r\n"
+			}
+			testNVENCWebRTC(t, quality120, "e034", "34", extra)
+		})
+	}
+}
+
 func TestNVENCUltraHD120WebRTC(t *testing.T) {
 	testNVENCWebRTC(t, quality120, "e03c", "34", "a=x-romate-uhd:1\r\na=x-romate-uhd60:1\r\na=x-romate-uhd120:1\r\na=x-romate-high-refresh:1\r\n")
 }
@@ -275,10 +307,14 @@ func testNVENCWebRTC(t *testing.T, tier int, level, ceiling, highResolution stri
 		}
 		if tier == quality60 || tier == quality120 {
 			fps := strconv.Itoa(tier)
-			if err := control.SendText("quality/settings/2/" + fps); err != nil {
+			rate := "2"
+			if strings.Contains(highResolution, "x-romate-qhd120:") {
+				rate = fps // exercise the full 48 Mbps/120 FPS preset
+			}
+			if err := control.SendText("quality/settings/" + rate + "/" + fps); err != nil {
 				t.Fatal(err)
 			}
-			waitStatus("quality/settings/2/" + fps + "/2/" + fps + "/" + ceiling)
+			waitStatus("quality/settings/" + rate + "/" + fps + "/" + rate + "/" + fps + "/" + ceiling)
 		}
 	} else {
 		waitStatus("quality/a/2/" + ceiling)

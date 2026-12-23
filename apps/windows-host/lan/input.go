@@ -23,9 +23,11 @@ const (
 
 var errInputPacket = errors.New("invalid remote input packet")
 
+type inputPoint struct{ x, y uint16 }
+
 type inputDevice interface {
 	key(code byte, down bool) (bool, error)
-	button(button byte, down bool) (bool, error)
+	button(button byte, down bool, at *inputPoint) (bool, error)
 	move(x, y uint16) error
 	wheel(steps int8) error
 	text(text string) error
@@ -93,6 +95,11 @@ func (r *remoteInput) suspend() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.enabled = false
+	if d, ok := r.device.(privacyProvider); ok && d.privacyScreen() != nil {
+		// A resize or ICE restart pauses input without ending the approved
+		// session. Keep an existing screen covered and discard stale opens.
+		d.privacyScreen().want.CompareAndSwap(privacyOpen, 0)
+	}
 	if r.device != nil {
 		return r.release()
 	}
@@ -162,15 +169,16 @@ func (r *remoteInput) pointerAction(data []byte) error {
 	if !r.nextEpoch(binary.LittleEndian.Uint32(data[1:5])) {
 		return errInputPacket
 	}
-	if err := r.device.move(binary.LittleEndian.Uint16(data[5:7]), binary.LittleEndian.Uint16(data[7:9])); err != nil {
-		return err
-	}
+	at := inputPoint{binary.LittleEndian.Uint16(data[5:7]), binary.LittleEndian.Uint16(data[7:9])}
 	if !button {
+		if err := r.device.move(at.x, at.y); err != nil {
+			return err
+		}
 		return r.device.wheel(int8(data[9]))
 	}
 	index, down := data[9], data[10] == 1
 	return updateHeld(&r.buttons[index], down, func() (bool, error) {
-		return r.device.button(index, down)
+		return r.device.button(index, down, &at)
 	})
 }
 
@@ -214,7 +222,7 @@ func (r *remoteInput) release() error {
 	var failures []error
 	for i := range r.buttons {
 		if err := updateHeld(&r.buttons[i], false, func() (bool, error) {
-			return r.device.button(byte(i), false)
+			return r.device.button(byte(i), false, nil)
 		}); err != nil {
 			failures = append(failures, err)
 		}

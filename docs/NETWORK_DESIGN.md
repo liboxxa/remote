@@ -28,9 +28,17 @@ ICE 评估局域网和可用的 IPv6 直连、STUN UDP 穿透和 TURN 中继。�
 
 跨网入口由受信任的 HTTPS 信令转交加密的 SDP。Windows 和 Android 使用相同 ICE 地址及各自的 TURN 凭证。Windows 支持 IPv4/IPv6 UDP 候选，并为直连检查留出时间，再提名中继候选。Android 从视频传输实际选定的候选对读取路径，任一端候选为 relay 时显示「中继」，并在可用时展示候选对网络往返时间。不同 NAT、TURN TCP/TLS 和网络切换仍需集成测试。 [部署](DEPLOYMENT.md)
 
-短暂丢包可在同一个已批准的 WebRTC 连接内恢复。数据通道心跳负责探测会话可用性，屏幕恢复以控制端解码到新帧为准。链路恢复限时 20 秒。Android 默认网络地址变化或 Windows 网络接口地址变化后，先保留能继续正常工作的原路径。若失联则优先用全部候选尝试重新直连。确认失联后约 1.5 秒仍没有心跳时尝试换路。未发生本机网络切换且原直连持续失效时优先尝试可用的中继，混合 UDP/TCP 中继失效后可单独尝试 TCP 或 TLS。中继收集正常结束但无候选时重新尝试所有候选。换路沿用原 PeerConnection 及授权。 [恢复协议](PROTOCOL.md#原会话恢复) · [WebRTC ICE Restart](https://www.w3.org/TR/webrtc/#dom-rtcpeerconnection-setconfiguration)
+短暂丢包可在同一个已批准的 WebRTC 连接内恢复。数据通道心跳负责探测会话可用性，屏幕恢复以控制端解码到新帧为准。链路恢复限时 20 秒。确认失联约 1.5 秒后首次换路用全部候选重新检查直连，即使系统没有报告地址变化也会尝试新端口。若本次中断期间已应用这轮应答且仍未恢复，下一轮可限定中继，再尝试 TCP 或 TLS。中继收集结束但无候选时回滚并重试全部候选。恢复解码后重置本轮状态。换路沿用原 PeerConnection 及授权。 [恢复协议](PROTOCOL.md#原会话恢复) · [WebRTC ICE Restart](https://www.w3.org/TR/webrtc/#dom-rtcpeerconnection-setconfiguration)
 
-两端采用一次性交换 SDP。候选收集正常完成即可发送。所需类型齐全时额外保留最多 350 ms 收集其他接口。仅获得部分映射或中继地址时最多等到收集开始后 3 秒，只有可用主机地址时最多 4.5 秒。没有可用地址则受各自总时限约束并返回失败。控制端只采用可供 Pion 连接的 UDP 候选，TURN 的客户端连接仍可走 TCP 或 TLS。强制中继必须有中继候选。重启时忽略上一代短暂残留的完成状态，没有可用候选且尚未发出提议时可回滚重试。 [WebRTC 候选收集](https://www.w3.org/TR/webrtc/#rtcicegatheringstate)
+两端采用一次性交换 SDP。候选收集正常完成即可发送。所需类型齐全时额外保留最多 350 ms 收集其他接口。已有映射但缺中继时等到收集开始后 3 秒。只获得主机地址或已有中继但仍等待 STUN 映射时，保留最多 4.5 秒。没有可用地址则受各自总时限约束并返回失败。控制端只采用可供 Pion 连接的 UDP 候选，TURN 的客户端连接仍可走 TCP 或 TLS。强制中继必须有中继候选。重启时忽略上一代短暂残留的完成状态，没有可用候选且尚未发出提议时可回滚重试。 [WebRTC 候选收集](https://www.w3.org/TR/webrtc/#rtcicegatheringstate)
+
+Windows WAN 端把 Pion 每对候选的 Binding 重试参数从 7 提到 24，以覆盖等待信令及另一端打开 NAT 映射的时间。检查间隔默认 200 ms，实际次数和时长还受触发式检查、收集与提名影响。局域网路径保持原设置。
+
+若 STUN 与 TURN 共用地址，按来源 IP 过滤的 NAT 在 STUN 后就可能允许中继发来的检查。此时 Pion 会把暂存的中继当成新的对端反射候选。为防这种抢选，主机在同一段暂存时间内也暂缓接收来自提议中纯中继 IP 的新候选。任何同时出现在直连候选中的 IP 均放行。每个连接独立记录，新的提议替换旧记录，定时器只解除自己的限制并补入自己的候选。原有单播地址过滤始终生效。[混合 NAT 实测](PERFORMANCE.md#0151-直连与交互实测)
+
+双方都有 UDP 直连候选时，主机生成应答后给直连预留 1.5 秒，再补入控制端提议里的中继候选。这样 Pion 不会在对方收到应答前抢先打开通往 TURN 地址的端口受限 NAT 映射。浏览器通常负责提名。它先应用不含主机中继候选的应答，1.2 秒后用 `addIceCandidate` 补入暂存的中继地址并结束收集。两段等待大部分重叠。保留原始信令身份校验和候选代际检查，旧会话、过期应答和已关闭连接不能继续补入地址。只剩中继时立即使用，超过 32 个待补候选时按原流程协商。两端仍允许本地 TURN 分配与 ICE 检查，实际媒体路径以选中候选对为准。严格 NAT 或网络禁用 UDP 时仍可能需要中继。
+
+依据包括 [RFC 8445 候选优先级](https://www.rfc-editor.org/rfc/rfc8445#section-5.1.2)、[Chromium ICE 选路](https://webrtc.googlesource.com/src/+/refs/heads/main/p2p/base/basic_ice_controller.cc)、[Pion 角色与提名](https://github.com/pion/ice/blob/v4.4.9/selection.go) 和 [WebRTC 候选添加](https://www.w3.org/TR/webrtc/#dom-rtcpeerconnection-addicecandidate)。
 
 Android 默认网络或 Windows 地址列表变化后先检查当前链路及最近心跳。连接仍健康时继续使用当前候选对。八秒内需要换路时优先收集包括直连在内的全部候选。若本地还在等待配置，原路径先恢复了新心跳和持续解码，就取消未发送的重启。候选请求被拒或证书无效时停止新一轮协商，原路径仍可在原有期限内恢复。已发布的轮次不能被新提议覆盖。协议细节见[原会话恢复](PROTOCOL.md#原会话恢复)。
 

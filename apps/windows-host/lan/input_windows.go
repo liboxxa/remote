@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 	"unicode/utf16"
 	"unsafe"
 
@@ -76,10 +77,31 @@ type nativeInput struct {
 }
 
 type windowsInput struct {
-	window  uintptr
-	done    <-chan struct{}
-	display captureDisplay
-	probe   string
+	window    uintptr
+	done      <-chan struct{}
+	cancelled <-chan struct{}
+	display   captureDisplay
+	probe     string
+	taps      [3]tapPress
+	screen    *privacyControl
+}
+
+func (w *windowsInput) privacyScreen() *privacyControl { return w.screen }
+
+// A touch tap arrives as adjacent down/up packets. Apps sampling button
+// state once per display refresh can miss the entire press. Keep only
+// stationary taps down for just over a 60 Hz frame, never delaying down,
+// dragging, or an unconditional release during suspend/disconnect.
+type tapPress struct {
+	at    inputPoint
+	start time.Time
+}
+
+func (p tapPress) remaining(at *inputPoint, now time.Time) time.Duration {
+	if at == nil || p.start.IsZero() || *at != p.at {
+		return 0
+	}
+	return max(0, 20*time.Millisecond-now.Sub(p.start))
 }
 
 func openDesktopInput(ctx context.Context, stop context.CancelFunc) (inputDevice, error) {
@@ -93,6 +115,7 @@ func openDesktopInput(ctx context.Context, stop context.CancelFunc) (inputDevice
 	}
 	ready := make(chan opened, 1)
 	done := make(chan struct{})
+	screen := newPrivacyControl(privacyAvailable())
 	go func() {
 		defer close(done)
 		// This window owns an OS message queue. Retire the thread with the window.
@@ -107,13 +130,13 @@ func openDesktopInput(ctx context.Context, stop context.CancelFunc) (inputDevice
 			return
 		}
 		defer stop()
-		runInputStatus(ctx, window)
+		runInputStatus(ctx, window, screen)
 	}()
 	result := <-ready
 	if result.err != nil {
 		return nil, result.err
 	}
-	device := &windowsInput{window: result.window, done: done}
+	device := &windowsInput{window: result.window, done: done, cancelled: ctx.Done(), screen: screen}
 	if executable, err := os.Executable(); err == nil {
 		probe := filepath.Join(filepath.Dir(executable), "Romate.exe")
 		if file, err := os.Stat(probe); err == nil && file.Mode().IsRegular() {
@@ -184,8 +207,10 @@ func objectName(handle uintptr) string {
 }
 
 func sendDesktop(events []nativeInput) (int, error) {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
+	// Absolute virtual-desktop coordinates are interpreted in the caller's
+	// DPI context. Use the same physical layout here as in displayPoint and
+	// physicalCursor, even if Go resumed on another OS thread in between.
+	defer enterMonitorPixelContext()()
 	if !defaultInputDesktop() {
 		return 0, errors.New("the interactive Windows desktop changed")
 	}
@@ -225,7 +250,29 @@ func (w *windowsInput) key(code byte, down bool) (bool, error) {
 	return count == 1, err
 }
 
-func (w *windowsInput) button(button byte, down bool) (bool, error) {
+func (w *windowsInput) button(button byte, down bool, at *inputPoint) (bool, error) {
+	if !down {
+		if wait := w.taps[button].remaining(at, time.Now()); wait > 0 {
+			select {
+			case <-time.After(wait):
+			case <-w.cancelled:
+				at = nil
+			case <-w.done:
+				at = nil
+			}
+		}
+		w.taps[button] = tapPress{}
+	}
+	// SendInput serializes one batch. A local move cannot split positioning
+	// from the press/release on a small target such as a title-bar button.
+	var events []nativeInput
+	if at != nil {
+		point, err := w.mousePoint(at.x, at.y)
+		if err != nil {
+			return false, err
+		}
+		events = append(events, nativeInput{value: point})
+	}
 	// 左、中、右下行标志在 Win32 分别为 0x0002、0x0020、0x0008。
 	flag := [...]uint32{0x0002, 0x0020, 0x0008}[button]
 	if down && isDown([...]byte{1, 4, 2}[button]) {
@@ -234,33 +281,33 @@ func (w *windowsInput) button(button byte, down bool) (bool, error) {
 		}
 		// The session does not own a down here: updateHeld already filters repeats.
 		// Windows ignores a second left-down until the previous press has ended.
-		events := []nativeInput{{value: nativeMouse{flags: flag << 1}}, {value: nativeMouse{flags: flag}}}
-		count, err := sendDesktop(events)
-		return count == len(events), err
+		events = append(events, nativeInput{value: nativeMouse{flags: flag << 1}})
 	}
 	if !down {
 		flag <<= 1
 	}
-	count, err := sendDesktop([]nativeInput{{value: nativeMouse{flags: flag}}})
-	return count == 1, err
+	events = append(events, nativeInput{value: nativeMouse{flags: flag}})
+	count, err := sendDesktop(events)
+	if down && at != nil && count == len(events) {
+		w.taps[button] = tapPress{*at, time.Now()}
+	}
+	return count == len(events), err
 }
 
-func (w *windowsInput) move(x, y uint16) error {
+func (w *windowsInput) mousePoint(x, y uint16) (nativeMouse, error) {
 	if w.display.name != "" {
-		return w.moveOnDisplay(x, y)
+		return displayPoint(w.display, x, y)
 	}
-	_, err := sendDesktop([]nativeInput{{value: nativeMouse{
-		x: int32(x), y: int32(y), flags: mouseMove | mouseAbsolute,
-	}}})
-	return err
+	return nativeMouse{x: int32(x), y: int32(y), flags: mouseMove | mouseAbsolute}, nil
 }
 
 func (w *windowsInput) setDisplay(display captureDisplay) { w.display = display }
 
 type winRect struct{ left, top, right, bottom int32 }
 
-func (w *windowsInput) moveOnDisplay(x, y uint16) error {
-	point, err := displayPoint(w.display, x, y)
+func (w *windowsInput) move(x, y uint16) error {
+	w.taps = [3]tapPress{}
+	point, err := w.mousePoint(x, y)
 	if err != nil {
 		return err
 	}
@@ -359,6 +406,13 @@ type inputWindowMessage struct {
 
 var inputWindowProc = windows.NewCallback(func(window, message, wparam, lparam uintptr) uintptr {
 	switch message {
+	case 0x111: // WM_COMMAND, only the two local safety actions
+		if lparam != 0 && wparam == privacyExitButton {
+			postMessage.Call(window, wmPrivacyExit, 0, 0)
+		} else if lparam != 0 && wparam == privacyStopButton {
+			postMessage.Call(window, wmClose, 0, 0)
+		}
+		return 0
 	case wmDestroy:
 		postQuit.Call(0)
 		return 0
@@ -387,7 +441,9 @@ func showInputStatus() (uintptr, error) {
 	}
 	const width = 390
 	screenWidth, _, _ := systemMetrics.Call(0)
-	x := max(int(screenWidth)-width-14, 0)
+	// Leave the top-right caption buttons of maximized apps unobstructed,
+	// including at high DPI. The status window stays visible and draggable.
+	x := max((int(screenWidth)-width)/2, 0)
 	// 始终显示控制状态，创建状态窗口时保留用户应用的前台焦点。
 	hwnd, _, err := createWindow.Call(0x08000088, uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(title)),
 		0x90c80000, uintptr(x), 24, width, 48, 0, 0, instance, 0)
@@ -413,13 +469,25 @@ func showInputStatus() (uintptr, error) {
 	return hwnd, nil
 }
 
-func runInputStatus(ctx context.Context, window uintptr) {
+func runInputStatus(ctx context.Context, window uintptr, control *privacyControl) {
 	defer destroyWindow.Call(window)
+	screen := privacyLayer{status: window, control: control}
+	defer screen.close()
 	var message inputWindowMessage
 	for ctx.Err() == nil {
 		result, _, _ := getMessage.Call(uintptr(unsafe.Pointer(&message)), 0, 0, 0)
 		if int32(result) <= 0 {
 			return
+		}
+		if message.hwnd == window {
+			switch message.message {
+			case wmTimer:
+				screen.tick()
+			case wmPrivacyExit, 0x312: // WM_HOTKEY
+				if message.message == wmPrivacyExit || message.wparam == privacyHotkey {
+					screen.localExit()
+				}
+			}
 		}
 		dispatchMessage.Call(uintptr(unsafe.Pointer(&message)))
 	}

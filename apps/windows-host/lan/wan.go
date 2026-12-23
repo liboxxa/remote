@@ -336,8 +336,14 @@ func signalingClient(ca string) (*http.Client, string, error) {
 	return &http.Client{Timeout: 16 * time.Second, Transport: transport}, pin, nil
 }
 
-func newWANPeer(config rendezvous.Configuration) (*webrtc.PeerConnection, error) {
-	return newConfiguredWANPeer(iceServers(config))
+func newWANPeer(config rendezvous.Configuration) (*sessionPeer, error) {
+	peer := &sessionPeer{}
+	conn, err := newMediaPeer(peer.wanSettings(), webrtc.Configuration{ICEServers: iceServers(config)})
+	if err != nil {
+		return nil, err
+	}
+	peer.PeerConnection = conn
+	return peer, nil
 }
 
 func iceServers(config rendezvous.Configuration) []webrtc.ICEServer {

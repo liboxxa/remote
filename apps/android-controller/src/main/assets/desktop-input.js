@@ -27,7 +27,8 @@ for (const letter of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') virtualKeys.set('Key' + lette
 for (let i = 0; i < 10; i++) virtualKeys.set('Digit' + i, 48 + i);
 for (let i = 1; i <= 12; i++) virtualKeys.set('F' + i, 111 + i);
 
-function openDesktopInput(peer, granted, paused, failed, keyboardRequested, localEnabled = true) {
+function openDesktopInput(peer, granted, paused, failed, keyboardRequested, localEnabled = true, directTouch = false,
+                          privacyChanged = () => {}) {
     const reliable = peer.createDataChannel('romate-input/1');
     const motion = peer.createDataChannel('romate-motion/1', { ordered: false, maxRetransmits: 0 });
     const hostCursor = peer.createDataChannel('romate-cursor/1', { ordered: false, maxRetransmits: 0 });
@@ -54,6 +55,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     let virtualEnabled = false;
     let swapButtons = false;
     let focusSupport = false;
+    let privacy = '', privacyTimer;
     let motionEndSupport = false;
     let lastTap;
     let focusRequest;
@@ -126,7 +128,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
 
     function setPhysicalMouse(enabled) {
         if (physicalMouse === enabled) return;
-        if (enabled && drag?.touches) release();
+        if (drag && (enabled ? drag.touches : !drag.touches)) release();
         physicalMouse = enabled;
     }
 
@@ -243,6 +245,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     }
 
     function close() {
+        clearTimeout(privacyTimer);
         release();
         cursor = undefined;
         hostPosition = undefined;
@@ -260,6 +263,8 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     function suspend() {
         const wasActive = active;
         active = false;
+        clearTimeout(privacyTimer);
+        privacy = '';
         clearLocalInput();
         right = false;
         composing = false;
@@ -273,16 +278,44 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
 
     function activate() {
         if (!active && serverReady && transportReady && displayReady && !events.signal.aborted) {
+            if (localEnabled) clearLocalInput();
             active = localEnabled;
             tools.hidden = !active;
             updateVirtualMouse();
             granted();
+            if (active && privacy) privacyChanged(privacy);
         }
+    }
+
+    function setPrivacy(enabled) {
+        if (!active || typeof enabled !== 'boolean' || (enabled ? privacy !== 'off' :
+            !['on', 'pending', 'unknown'].includes(privacy))) return false;
+        if (!send(enabled ? 'privacy/on' : 'privacy/off')) return false;
+        clearTimeout(privacyTimer);
+        privacy = 'pending';
+        privacyChanged(privacy);
+        // Never report success from a local button press. A timeout asks
+        // for the state, and never replays a request to cover the desktop.
+        privacyTimer = setTimeout(() => {
+            if (!active || events.signal.aborted || privacy !== 'pending') return;
+            send('privacy/query');
+            privacyTimer = setTimeout(() => {
+                if (active && !events.signal.aborted && privacy === 'pending') {
+                    privacy = 'unknown';
+                    privacyChanged(privacy);
+                }
+            }, 3000);
+        }, 3000);
+        return true;
     }
 
     reliable.addEventListener('message', event => {
         if (events.signal.aborted || typeof event.data !== 'string') return;
-        if (event.data === 'focus/1') {
+        if (serverReady && /^privacy\/(on|off|local|unavailable)$/.test(event.data)) {
+            clearTimeout(privacyTimer);
+            privacy = event.data.slice(8);
+            if (active) privacyChanged(privacy);
+        } else if (event.data === 'focus/1') {
             focusSupport = true;
         } else if (event.data === 'motion-end/1') {
             motionEndSupport = true;
@@ -373,7 +406,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
 
         // Only the input anchor waits for an acknowledgment. The cursor drawn above is Windows' latest sample.
         if (active) {
-            if (pending || (drag?.touches && (drag.moved || drag.paired))) return;
+            if (pending || (drag?.touches && (directTouch || drag.moved || drag.paired))) return;
             if (cursorVersioned) {
                 if (packet.getUint32(7, true) !== epoch || packet.getUint32(11, true) < cursorMotion) return;
             } else if (cursorAwaiting && hostPosition) {
@@ -454,10 +487,20 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     on(desktop, 'contextmenu', event => {
         if (active) event.preventDefault();
     });
+    // WebView can lose the up event when a native popup takes capture. End
+    // only our previous mouse press, without releasing modifiers or replaying a click.
+    function finishMousePress() {
+        const previous = drag;
+        drag = undefined;
+        if (active) pointerAction(2, previous.position, previous.button, false);
+    }
     on(desktop, 'pointerdown', event => {
         const touch = event.pointerType === 'touch';
         if (touch || event.pointerType === 'mouse') setPhysicalMouse(!touch);
         if ((!active && !touch) || ![0, 1, 2].includes(event.button)) return;
+        if (drag && !drag.touches && event.pointerType === 'mouse' && drag.id === event.pointerId) {
+            finishMousePress();
+        }
         if (drag) {
             if (!touch || !drag.touches || drag.moved || drag.touches.has(event.pointerId)) return;
             event.preventDefault();
@@ -483,11 +526,11 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
             desktop.setPointerCapture(event.pointerId);
             return;
         }
-        const position = (touch ? cursor : undefined) ?? coordinates(event, false);
+        const position = (touch && !directTouch ? cursor : undefined) ?? coordinates(event, false);
         if (!position) return;
         focusRequest = undefined;
         event.preventDefault();
-        cursor = position;
+        if (!touch || !directTouch) cursor = position;
         desktop.focus({ preventScroll: true });
         desktop.setPointerCapture(event.pointerId);
         const point = { x: event.clientX, y: event.clientY, startX: event.clientX, startY: event.clientY };
@@ -496,7 +539,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         drag = gesture;
         if (touch) {
             gesture.touches = new Map([[event.pointerId, point]]);
-            gesture.startedAt = performance.now();
+            gesture.startedAt = event.timeStamp ?? performance.now();
         } else {
             pointerAction(2, position, gesture.button, true);
         }
@@ -571,12 +614,12 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
             const steps = Math.max(-8, Math.min(8, Math.trunc((pair.center.y - gesture.scrollY) / scrollStep)));
             if (steps) {
                 gesture.scrollY += steps * scrollStep;
-                if (active) queueScroll(cursor, steps * 100);
+                if (active) queueScroll(directTouch ? gesture.position : cursor, steps * 100);
             }
         }
     }
 
-    on(desktop, 'pointermove', event => {
+    function pointerMove(event) {
         if (event.pointerType === 'mouse') setPhysicalMouse(true);
         if (drag?.paired) {
             const touch = drag.touches.get(event.pointerId);
@@ -588,16 +631,19 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
             return;
         }
         if (!active || (drag ? drag.id !== event.pointerId : event.pointerType === 'touch')) return;
+        if (drag && !drag.touches && event.pointerType === 'mouse' && event.buttons === 0) {
+            finishMousePress();
+        }
         if (drag?.touches && !drag.moved) {
             if (Math.hypot(event.clientX - drag.start.x, event.clientY - drag.start.y) < dragThreshold) return;
             lastTap = undefined;
             drag.moved = true;
-            if (performance.now() - drag.startedAt >= dragHoldMs) {
+            if (directTouch || (event.timeStamp ?? performance.now()) - drag.startedAt >= dragHoldMs) {
                 drag.button = takeButton(0);
-                pointerAction(2, cursor, drag.button, true);
+                pointerAction(2, directTouch ? drag.position : cursor, drag.button, true);
             }
         }
-        if (drag?.touches) {
+        if (drag?.touches && !directTouch) {
             const picture = pictureBounds();
             if (!picture) return;
             const move = [(event.clientX - drag.x) / picture.width, (event.clientY - drag.y) / picture.height];
@@ -612,23 +658,34 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         moveCursor(position);
         if (drag) drag.position = position;
         sendMotion(position);
-    });
+    }
+    on(desktop, 'pointermove', pointerMove);
     on(desktop, 'pointerup', event => {
+        // A busy WebView may coalesce the whole swipe between down and up.
+        // Classify its displacement before interpreting it as a tap.
+        const finger = drag?.touches?.get(event.pointerId);
+        if (finger && drag.paired) {
+            drag.multiMoved ||= Math.hypot(event.clientX - finger.startX, event.clientY - finger.startY) >= dragThreshold;
+        } else if (finger && active && (event.clientX !== drag.x || event.clientY !== drag.y)) {
+            pointerMove(event);
+        }
         if (!drag || (drag.touches ? !drag.touches.delete(event.pointerId) : drag.id !== event.pointerId)) return;
         const previous = drag;
         clearTimeout(previous.pinchTimer);
         if (previous.touches?.size) return;
         drag = undefined;
         if (!active) return;
+        const elapsed = (event.timeStamp ?? performance.now()) - previous.startedAt;
         if (previous.paired) {
-            if (!previous.cancelled && !previous.multiMoved && performance.now() - previous.startedAt <= twoFingerTapMs) {
+            if (!previous.cancelled && !previous.multiMoved && elapsed <= twoFingerTapMs) {
                 touchRightClick(previous);
             }
             return;
         }
-        const position = previous.touches ? cursor : coordinates(event, true) ?? previous.position;
+        const position = previous.touches && !directTouch ? cursor :
+            previous.touches && !previous.moved ? previous.position : coordinates(event, true) ?? previous.position;
         if (previous.touches && !previous.moved) {
-            if (performance.now() - previous.startedAt >= rightClickHoldMs) touchRightClick(previous);
+            if (elapsed >= rightClickHoldMs) touchRightClick(previous);
             else {
                 const button = takeButton(0);
                 clickAt(position, button);
@@ -762,6 +819,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
 
     return {
         close,
+        setPrivacy,
         useTool(tool) {
             if (!active) return false;
             if (tool === 'keyboard') {
@@ -801,12 +859,21 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
                 sendMotion(position);
             }
         },
-        useLocalControl(enabled) {
-            if (localEnabled === enabled) return;
+        useLocalControl(enabled, absolute = directTouch) {
+            if (localEnabled === enabled && directTouch === absolute) return;
+            // Android may report automatic mouse mode just after the first
+            // physical press. Preserve that press until its matching up.
+            if (enabled && localEnabled && !absolute && physicalMouse && drag && !drag.touches) {
+                directTouch = false;
+                return;
+            }
+            if (!enabled && active) setPrivacy(false);
+            release();
+            clearRight();
+            directTouch = absolute;
             localEnabled = enabled;
             if (enabled) activate();
             else {
-                release();
                 active = false;
                 cursorAwaiting = false;
                 tools.hidden = true;

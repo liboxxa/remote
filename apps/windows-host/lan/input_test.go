@@ -30,7 +30,10 @@ func (t *testInput) key(code byte, down bool) (bool, error) {
 	return true, nil
 }
 
-func (t *testInput) button(button byte, down bool) (bool, error) {
+func (t *testInput) button(button byte, down bool, at *inputPoint) (bool, error) {
+	if at != nil {
+		_ = t.move(at.x, at.y)
+	}
 	t.seen = append(t.seen, fmt.Sprintf("button %d %t", button, down))
 	return true, nil
 }

@@ -19,7 +19,7 @@ type restartRequest struct {
 	recovery *sessionRecovery
 }
 
-func serveRestarts(ctx context.Context, client rendezvous.Client, room, host string, peer *webrtc.PeerConnection,
+func serveRestarts(ctx context.Context, client rendezvous.Client, room, host string, peer *sessionPeer,
 	request restartRequest) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -81,7 +81,7 @@ func serveRestarts(ctx context.Context, client rendezvous.Client, room, host str
 }
 
 func answerRestart(parent context.Context, client rendezvous.Client, key rendezvous.Invitation, host string,
-	peer *webrtc.PeerConnection, recovery *sessionRecovery, round uint32, offer string) error {
+	peer *sessionPeer, recovery *sessionRecovery, round uint32, offer string) error {
 	previous := peer.CurrentRemoteDescription()
 	local := peer.CurrentLocalDescription()
 	if previous == nil || local == nil {
@@ -109,7 +109,7 @@ func answerRestart(parent context.Context, client rendezvous.Client, key rendezv
 		return err
 	}
 	recovery.beginRestart()
-	answer, err := answerPeer(ctx, peer, offer)
+	answer, err := peer.answer(ctx, offer)
 	if err != nil {
 		return err
 	}

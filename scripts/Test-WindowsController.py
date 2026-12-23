@@ -95,6 +95,7 @@ def main():
     parser.add_argument("--signaling", required=True, type=Path)
     parser.add_argument("--audio", action="store_true", help="verify routed playback and the automatic playback preference")
     parser.add_argument("--measure", action="store_true", help="measure input, decoded cursor return and five seconds of motion")
+    parser.add_argument("--privacy", action="store_true", help="briefly enable and disable privacy on the supervised Windows desktop")
     parser.add_argument("--observe", type=int, default=0, help="monitor uninterrupted view-only decode for this many seconds (0-600)")
     parser.add_argument("--uhd120", action="store_true", help="measure a view-only session on a 4K120-capable source")
     parser.add_argument("--freeze-after-first", action="store_true", help="use the test-only stream fixture to stall the first capture process")
@@ -183,7 +184,7 @@ def main():
                         raise RuntimeError("The restricted TURN fixture exited before testing")
                     if args.fail_encoders:
                         faults.touch()
-                    with start_receiver(receiver, host, dict(options, password=test_pass, measure=args.measure, restart=args.restart,
+                    with start_receiver(receiver, host, dict(options, password=test_pass, measure=args.measure, restart=args.restart, privacy=args.privacy,
                                                               turn=args.turn or "",
                                                               faults=str(faults) if args.fail_encoders else "", **geometry)) as controlling:
                         if not event("connecting", forbid="request").get("password") or not event("sharing").get("control"):

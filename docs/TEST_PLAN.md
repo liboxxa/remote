@@ -1,5 +1,19 @@
 # 测试计划
 
+## 0.1.51 直连、拥塞与点击
+
+1. `go test ./apps/windows-host/lan -run 'TestDelayedNATPunch|TestMixedNATPunch|TestDirectOfferGuards' -count=5 -v` 在两个独立端口受限 NAT 间模拟 2.3 秒阻断与应答延迟、首 550 ms 只能中继、直连持续中断。STUN 不受影响。检查数据通道确实打开，前两组直连，第三组走 TURN。再查单端对称 NAT 和地址过滤组合的两个方向及双端对称 NAT。用 `Test-IceRecovery.py` 在专用 AVD 做两轮端口替换、TURN UDP 和 TURN TCP 兜底。
+2. 用 `node scripts/Test-ReceiverRecovery.js` 检查中继补入、旧应答丢弃、无帧拥塞和最高档组合。Go 回放覆盖排队先兆、长 RTT、严重丢包、手动档、恢复和换路重置。专用 AVD 的 `Test-LanEmulator.py --quality --quality-loss` 检查独立选档、最高与自动预设，以及真实 UDP 丢包。
+3. 在本机空闲且获准移动光标时，令 `ROMATE_TEST_NVENC` 指向采集器，设 `ROMATE_TEST_POINTER=1`，执行 `go test ./apps/windows-host/lan -run TestWindowsMixedDPICursorRoundTrip -v -count=1`。逐屏检查 4 个坐标和负原点。用例会短暂移动光标并恢复，期间不要触碰鼠标。
+4. 在同一隔离 AVD 用 `Test-LanEmulator.py --desktop --control` 及追加 `--virtual-input` 两组测试。核对相对滑动、可轮询的触屏点击、短拖动与抬键、仅观看、双击可编辑控件、虚拟键映射和长按右键。关闭目标必须是独立表单，先确认 `WM_NCHITTEST` 返回 `HTCLOSE`。按下期间强制结束控制端应自动释放。
+5. `python scripts/Test-NvencStream.py --qhd120 --uhd120 --qhd60 --uhd60` 检查测试图 SPS、尺寸、最高档及实际输出。设置 `ROMATE_TEST_NVENC` 后执行 `go test ./apps/windows-host/lan -run 'TestNVENC.*WebRTC|TestQuadHD120Requires' -count=1 -v`，检查协商、帧率和时间戳。在高刷真机分别验证 1440p120、1600p120 和 4K120 声明，核对实际解码帧率与过载回落。首选分辨率时重新连接应维持最高 60 FPS。
+
+## 会话隐私屏
+
+1. 先执行 `go test ./apps/windows-host/lan -run TestPrivacy` 和 `node scripts/Test-DesktopInput.js`。检查未获授权、等待输入同步、失联、畸形消息和已取消的会话均不能开启。确认超时只查询一次，不重放开启请求，原来已开启的隐私屏在短时换路和画质调节期间保持。
+2. 在有人看护的空闲 Windows 10 2004 或更新系统上，临时设置 `ROMATE_TEST_PRIVACY=1`，运行 `go test ./apps/windows-host/lan -run TestWindowsPrivacy -v -count=1` 后清除该变量。测试会短暂遮挡所有显示器。确认本机退出、断开按钮未被盖住，退出后本次会话不能再开，断开后窗口消失。
+3. 在专用环境分别给 `Test-LanEmulator.py --desktop` 和 `Test-WindowsController.py --restart` 追加 `--privacy`。两端只在已有键鼠权限且收到主机状态时显示开关。核对远程开启和关闭、远端画面持续解码、本机退出后禁止再开、重连后状态同步。在本机另测 `Ctrl+Alt+Shift+P`、仅观看、结束连接、显示器热插拔。状态未确认或失效时不可提示已开启。
+
 ## 试用服务器迁移
 
 1. 使用只读副本检查 bbolt 页和各索引。逐条比对旧账号、设备、九位设备号及自动登记。已记住的登录续期后，确认密钥索引、账号及控制端相同，允许有效期向后延长。核对切换期间的新增或撤销。
@@ -232,9 +246,9 @@ python scripts/Test-LanEmulator.py --listen 192.168.1.30:8443 --desktop --deskto
 
 ## 触控手势
 
-`node scripts/Test-DesktopInput.js` 验证短触留在原光标位置、单指滑动只移动、静止长按松开为右键、长按后移动拖拽、双指轻点为右键及断连释放。双指同向竖滑发送滚轮，改变间距才缩放。缩放保持中点对应的画面，限制在适应窗口的尺寸至四倍。实体鼠标和触屏均显示 Windows 原生光标。仅观看可双指缩放，会话内切换捕获画面时恢复适应窗口。模拟手指抬起前最后一帧未发、无效触点移动和乱序位置。Go 用例验证可靠的滑动结束坐标和丢弃上一轮包。
+`node scripts/Test-DesktopInput.js` 验证触屏按落点点击和立即拖动、键鼠在光标处点击和相对滑动、漏抬键、手势切换、双指右键及断连释放。双指同向竖滑发送滚轮，改变间距才缩放。缩放保持中点对应的画面，限制在适应窗口的尺寸至四倍。实体鼠标和触屏均显示 Windows 原生光标。仅观看可双指缩放，会话内切换捕获画面时恢复适应窗口。模拟无中间移动的快速滑动、无效触点移动和乱序位置。Go 用例验证可靠的滑动结束坐标和丢弃上一轮包。
 
-长按边界测试验证 299 毫秒后移动只移动光标，300 毫秒后移动才按下左键。按住不动在 450 毫秒松开仍是普通点击，达到 500 毫秒再松开是右键。`Test-LanEmulator.py --desktop --control --virtual-input` 查询模拟器振动记录，检查两种模式的长按右键未触发 Android 系统触觉反馈。
+键鼠模式的长按边界测试验证 299 毫秒后移动只移动光标，300 毫秒后移动才按下左键。按住不动在 450 毫秒松开仍是普通点击，达到 500 毫秒再松开是右键。`Test-LanEmulator.py --desktop --control --virtual-input` 检查原生键盘、鼠标映射、两种模式的长按右键及专用测试窗口关闭按钮。先确认命中该窗口的 HTCLOSE 才发送关闭操作。
 
 双指横移按放大后的内容边界裁剪，包含等比例适应窗口后两侧留黑的画面。回归用例放大至两倍，连续滑动至桌面右边缘和左边缘，并检查观看模式下横移和放缩都不会发送键鼠输入。
 

@@ -1,5 +1,7 @@
 # 依赖与许可证调研
 
+0.1.51 的虚拟双 NAT 测试直接使用已锁定的 [Pion Transport v5.1.5](https://github.com/pion/transport/tree/v5.1.5/vnet)（MIT）。只调整 `go.mod` 的直接依赖归类，依赖版本与 `go.sum` 不变。
+
 | 项目 | 对 Romate 的参考 | 上游许可 |
 | --- | --- | --- |
 | [RustDesk](https://github.com/rustdesk/rustdesk) | 设备身份、直连优先和中继分工 | AGPL-3.0 |

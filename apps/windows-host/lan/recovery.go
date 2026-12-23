@@ -381,6 +381,22 @@ func (s *sessionRecovery) grant(channel *webrtc.DataChannel) {
 func (s *sessionRecovery) inputMessage(message string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if strings.HasPrefix(message, "privacy/") {
+		if s.controls == nil || !s.connected || !s.suspended.IsZero() || s.pendingSync != "" {
+			return
+		}
+		if p := s.input.privacy(); p != nil {
+			switch message {
+			case "privacy/on", "privacy/off":
+				p.request(message == "privacy/on")
+			case "privacy/query":
+				if p.limit.Allow() {
+					s.send(s.controls, "privacy/"+p.status())
+				}
+			}
+		}
+		return
+	}
 	if id, requested := strings.CutPrefix(message, "focus/"); requested {
 		s.checkEditableFocus(id)
 		return
@@ -404,6 +420,9 @@ func (s *sessionRecovery) announceInput() {
 		s.send(s.controls, "focus/1")
 	}
 	s.send(s.controls, "enabled")
+	if p := s.input.privacy(); p != nil {
+		s.send(s.controls, "privacy/"+p.status())
+	}
 }
 
 // The input-channel handler holds the session lock. The provider query runs outside it.

@@ -10,6 +10,7 @@ window.stopReceiver = function () {
     session = null;
     if (previous) {
         previous.gathering?.abort();
+        clearTimeout(previous.relayTimer);
         clearDisplayBoundary(previous);
         cancelFrameSample(previous);
         previous.input.close();
@@ -65,10 +66,16 @@ window.receiverMouseHover = function (id, x, y) {
     if (session?.id === id) session.input.mouseHover(x, y);
 };
 
-window.setReceiverLocalControl = function (id, enabled) {
+window.setReceiverLocalControl = function (id, enabled, directTouch) {
     if (session?.id !== id || typeof enabled !== 'boolean') return;
-    session.input.useLocalControl(enabled);
+    session.input.useLocalControl(enabled, directTouch);
     updatePlayout(session);
+};
+
+window.setReceiverPrivacy = function (id, enabled) {
+    const receiver = session;
+    return receiver?.id === id && !receiver.recovering && !receiver.displayWaiting &&
+        receiver.input.setPrivacy(enabled);
 };
 
 function updatePlayout(receiver) {
@@ -128,6 +135,21 @@ window.setReceiverVideoSetting = function (id, setting, value) {
     const selected = receiver.pendingQuality ?? receiver.videoSettings;
     if (selected[setting] === value) return;
     receiver.pendingQuality = { rate: selected.rate, fps: selected.fps, [setting]: value, sentAt: -Infinity };
+    sendQualityRequest(receiver);
+};
+
+window.setReceiverVideoPreset = function (id, maximum) {
+    const receiver = session;
+    if (receiver?.id !== id || !receiver.videoSettings || receiver.recovering ||
+        receiver.displayWaiting || typeof maximum !== 'boolean') return;
+    // Tier 3 is 120 fps; tier 4 is 60 fps. Set both in one acknowledged
+    // settings request so a late response cannot undo half of a preset.
+    const tier = !maximum ? 'a' : receiver.qualityTiers.includes('3') ? '3' :
+        receiver.qualityTiers.includes('4') ? '4' : '2';
+    receiver.pendingQuality = { rate: tier, fps: tier, sentAt: -Infinity };
+    if (receiver.resolutionMode) {
+        receiver.pendingResolution = { value: maximum ? '2' : 'a', sentAt: -Infinity };
+    }
     sendQualityRequest(receiver);
 };
 
@@ -387,7 +409,7 @@ function localOffer(peer, deadlineMs, signal) {
             // A broken optional server must not use all the time reserved for
             // signaling and connectivity checks. Never extend an earlier deadline.
             const now = performance.now();
-            const until = ready ? now + 350 : start + (mapped || relay ? 3000 : 4500);
+            const until = ready ? now + 350 : start + (mapped || (relay && !wantsReflexive) ? 3000 : 4500);
             if (until >= finishAt) return;
             finishAt = until;
             clearTimeout(settle);
@@ -497,6 +519,7 @@ async function reportStats(receiver) {
                 // fresh heartbeats and frames makes the pending restart redundant.
                 receiver.restartRound = 0;
                 receiver.restartPreparing = false;
+                receiver.retriedDirect = false;
                 receiver.recovering = 0;
                 screenVideo.muted = !receiver.playAudio;
                 RomateLink.report(receiver.id, 'connected');
@@ -583,7 +606,21 @@ function reportQuality(receiver, inbound, pair, rtt) {
         if (slow >= 5000) requestStallRescue(receiver, performance.now());
         else receiver.qualitySample.slowMs = slow;
     }
-    if (!(decoded > 0)) return;
+    if (!(decoded > 0)) {
+        // Missing complete frames also means no new jitter-buffer average.
+        // Report actual congestion rather than waiting for the 5.5 s watchdog,
+        // but never count a still desktop or a counter reset as a loss event.
+        if (receiver.videoSettings && !receiver.displayWaiting && !receiver.recovering &&
+            decoded === 0 && previous.decoded > 0 && received + lost >= 32 &&
+            loss >= 100 && Number.isFinite(nacks) && nacks >= 20) {
+            sendSession(receiver.control, 'quality/net/' + loss + '/' + milliseconds(rtt)
+                + '/-1/' + Math.min(999, Math.round(nacks)) + '/-1');
+            const frozen = (previous.frozenLossMs ?? 0) + elapsed;
+            receiver.qualitySample.frozenLossMs = frozen;
+            if (frozen >= 2500) requestStallRescue(receiver, performance.now());
+        }
+        return;
+    }
     const droppedFrames = Number.isFinite(decoded + dropped) && decoded >= 0 && dropped >= 0 && decoded + dropped > 0
         ? Math.round(1000 * dropped / (decoded + dropped)) : -1;
     const decoderFeedback = receiver.decoderLoad && receiver.videoSettings ? '/' + droppedFrames + '/' + load :
@@ -681,8 +718,9 @@ function sameSessionRestart(before, after) {
             next.every(value => value && !previous.includes(value)));
 }
 
-function describeReceiver(sdp, { highRefresh, fullHD, ultraHD, quadHD, ultraHD60, ultraHD120 }) {
-    const receiveLevel = ultraHD120 ? 'e03c' : ultraHD60 ? 'e034' : highRefresh || ultraHD || quadHD ? 'e033' : fullHD ? 'e02a' : '';
+function describeReceiver(sdp, { highRefresh, fullHD, ultraHD, quadHD, ultraHD60, ultraHD120, quadHD120Height }) {
+    const receiveLevel = ultraHD120 ? 'e03c' : ultraHD60 || quadHD120Height ? 'e034' :
+        highRefresh || ultraHD || quadHD ? 'e033' : fullHD ? 'e02a' : '';
     if (!receiveLevel) return sdp;
     return sdp.replace(/^a=fmtp:\d+ [^\r\n]+/gm, line => {
         const parameters = line.slice(line.indexOf(' ') + 1).toLowerCase().split(';').map(value => value.trim());
@@ -694,7 +732,8 @@ function describeReceiver(sdp, { highRefresh, fullHD, ultraHD, quadHD, ultraHD60
 
 window.connectReceiver = async function (id, iceServers = [], signalRestart = false, highRefresh = false,
                                          fullHD = false, ultraHD = false, quadHD = false, ultraHD60 = false,
-                                         localControl = true, qhd1600 = false, autoRouteAudio = true, ultraHD120 = false) {
+                                         localControl = true, qhd1600 = false, autoRouteAudio = true, ultraHD120 = false,
+                                         directTouch = false, quadHD120Height = 0) {
     window.stopReceiver();
     let receiver;
     let peer;
@@ -710,7 +749,8 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
         }
         const input = openDesktopInput(peer, () => reportControl('control'),
             () => reportControl('control-paused'),
-            () => RomateLink.report(id, 'ended'), () => RomateLink.keyboardRequested(id), localControl);
+            () => RomateLink.report(id, 'ended'), () => RomateLink.keyboardRequested(id), localControl, directTouch,
+            state => RomateLink.privacyState(id, state));
         receiver = {
             id, peer, control, pulse, input, clipboard, metrics: null, monitor: null, statsEpoch: 0,
             gathering: new AbortController(),
@@ -725,7 +765,7 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
             reportedRelayBytes: 0,
             resolutionMode: '', pendingResolution: null,
             displays: [], displayActive: '', displayWaiting: false,
-            highRefresh, fullHD, ultraHD, quadHD, ultraHD60, ultraHD120
+            highRefresh, fullHD, ultraHD, quadHD, ultraHD60, ultraHD120, quadHD120Height
         };
         const canReceive60 = fullHD || quadHD || ultraHD60;
         receiver.files = new ReceiverFiles(id, peer, () => session === receiver && !receiver.recovering &&
@@ -867,6 +907,8 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
                     (ultraHD120 ? 'a=x-romate-uhd120:1\r\n' : '') +
                     (quadHD ? 'a=x-romate-qhd:1\r\n' : '') +
                     (quadHD && qhd1600 ? 'a=x-romate-qhd1600:1\r\n' : '') +
+                    (quadHD && highRefresh && (quadHD120Height === 1440 || (qhd1600 && quadHD120Height === 1600))
+                        ? 'a=x-romate-qhd120:' + quadHD120Height + '\r\n' : '') +
                     (highRefresh ? 'a=x-romate-high-refresh:1\r\n' : '') +
                     (fullHD ? 'a=x-romate-quality:4\r\n' : '') + 'm=');
             RomateLink.sendOffer(id, description);
@@ -901,9 +943,9 @@ window.deferReceiverRestart = function (id, round, permanent = false) {
     session.tryRestartAfter = performance.now() + 1500;
 };
 
-function recoveryIceConfiguration(previous, iceServers, networkChanged = false) {
+function recoveryIceConfiguration(previous, iceServers, networkChanged = false, retriedDirect = false) {
     const automatic = { ...previous, iceServers, iceTransportPolicy: 'all' };
-    if (networkChanged) return automatic;
+    if (networkChanged || !retriedDirect) return automatic;
     const isTurn = url => /^turns?:/i.test(url);
     const isTurnTcp = url => /^turns:/i.test(url) || /[?&]transport=tcp(?:&|$)/i.test(url);
     const wasRelay = previous.iceTransportPolicy === 'relay';
@@ -931,10 +973,12 @@ window.createReceiverRestart = async function (id, round, iceServers) {
     if (receiver?.id !== id || receiver.restartRound !== round || !receiver.restartPreparing) return;
     const peer = receiver.peer;
     receiver.restartPreparing = false;
+    clearTimeout(receiver.relayTimer);
     const original = peer.getConfiguration();
     try {
         const previous = peer.currentLocalDescription.sdp;
-        const configuration = recoveryIceConfiguration(original, iceServers, performance.now() < receiver.changedUntil);
+        const configuration = recoveryIceConfiguration(original, iceServers, performance.now() < receiver.changedUntil,
+            receiver.retriedDirect);
         receiver.changedUntil = 0;
         if (configuration.iceTransportPolicy === 'relay') RomateLink.report(id, 'restart-relay');
         let complete;
@@ -967,6 +1011,44 @@ window.createReceiverRestart = async function (id, round, iceServers) {
     }
 };
 
+// The browser normally nominates the pair. Pion’s relay acceptance wait
+// alone cannot give a slow direct check a head start in this role. Keep
+// signaling non-trickle and feed the host's relay alternatives locally.
+async function installAnswer(receiver, sdp) {
+    const peer = receiver.peer;
+    clearTimeout(receiver.relayTimer);
+    const direct = /^a=candidate:\S+ 1 udp \d+ \S+ \d+ typ (host|srflx|prflx)\b/im;
+    if (typeof peer.addIceCandidate !== 'function' || !direct.test(sdp) || !direct.test(peer.localDescription?.sdp ?? '') ||
+        peer.getConfiguration().iceTransportPolicy === 'relay' || !/^a=candidate:.* typ relay\b/im.test(sdp)) {
+        return peer.setRemoteDescription({ type: 'answer', sdp });
+    }
+    const later = [];
+    let index = -1;
+    const early = sdp.split('\n').filter(line => {
+        if (line.startsWith('m=')) index++;
+        if (/^a=candidate:\S+ [12] udp \d+ \S+ \d+ typ relay\b/i.test(line)) {
+            later.push({ candidate: line.slice(2).trim(), sdpMLineIndex: index });
+            return false;
+        }
+        return !/^a=end-of-candidates\s*$/.test(line);
+    }).join('\n');
+    if (!later.length || later.length > 32 || later.some(item => item.sdpMLineIndex < 0 || item.sdpMLineIndex > 65535)) {
+        return peer.setRemoteDescription({ type: 'answer', sdp });
+    }
+    await peer.setRemoteDescription({ type: 'answer', sdp: early });
+    if (session !== receiver) return;
+    receiver.relayTimer = setTimeout(async () => {
+        for (const item of [...later, null]) {
+            if (session !== receiver || receiver.remoteSDP !== sdp || peer.signalingState !== 'stable') return;
+            try {
+                await peer.addIceCandidate(item);
+            } catch {
+                // An unsupported optional candidate must not lose other transports.
+            }
+        }
+    }, 1200);
+}
+
 window.acceptReceiverRestart = async function (id, round, sdp) {
     const receiver = session;
     if (receiver?.id !== id || receiver.restartRound !== round) return;
@@ -975,8 +1057,9 @@ window.acceptReceiverRestart = async function (id, round, sdp) {
         if (!receiver.remoteSDP || !sameSessionRestart(receiver.remoteSDP, sdp)) {
             throw new Error('ICE 重启应答与原会话身份不一致');
         }
-        await receiver.peer.setRemoteDescription({ type: 'answer', sdp });
+        await installAnswer(receiver, sdp);
         if (session !== receiver) return;
+        receiver.retriedDirect = true;
         receiver.remoteSDP = sdp;
         receiver.restartRound = 0;
         receiver.nextRound++;
@@ -997,7 +1080,7 @@ window.acceptReceiverAnswer = async function (id, sdp) {
         return;
     }
     try {
-        await receiver.peer.setRemoteDescription({ type: 'answer', sdp });
+        await installAnswer(receiver, sdp);
         if (session === receiver) receiver.remoteSDP = sdp;
     } catch (error) {
         if (session === receiver) RomateLink.report(id, error.message);

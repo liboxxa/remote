@@ -31,12 +31,14 @@ const (
 	videoEmbeddedCursor
 	videoQHD1600
 	videoUltraHD120
+	videoQuadHD120
+	videoQHD1600At120
 )
 
 func (m videoModes) supports(tier uint32) bool {
 	switch tier {
 	case quality120:
-		return m&(videoHighRefresh|videoUltraHD120) != 0
+		return m&(videoHighRefresh|videoUltraHD120|videoQuadHD120) != 0
 	case quality60:
 		return m&(videoFullHD|videoQuadHD|videoUltraHD60) != 0
 	default:
@@ -69,6 +71,7 @@ type videoQuality struct {
 	decoderOverruns int
 	cadenceOnly     bool
 	lastFeedback    time.Time
+	delay           routeDelay
 	rttAnchor       int
 	stableRTTCount  int
 	stableWindows   int
@@ -79,6 +82,27 @@ type videoQuality struct {
 	resizeHold      int
 	lastKeyframe    time.Time
 	keyframe        bool
+}
+
+// Track the lower envelope of both delays. A long propagation time or a
+// receiver that deliberately buffers more is not, by itself, congestion.
+type routeDelay struct {
+	rtt, buffer int
+	valid       bool
+}
+
+func (d *routeDelay) queued(rtt, buffer int) bool {
+	if rtt < 0 || buffer < 0 {
+		return false
+	}
+	if !d.valid {
+		*d = routeDelay{rtt, buffer, true}
+		return false
+	}
+	rising := rtt >= d.rtt+75 && buffer >= max(80, d.buffer+45)
+	// Follow a permanently changed baseline slowly, drain immediately.
+	d.rtt, d.buffer = min(rtt, d.rtt+5), min(buffer, d.buffer+3)
+	return rising
 }
 
 // A low bitrate at half size can fit a link on which even the first resize
@@ -348,6 +372,7 @@ func (q *videoQuality) command(command string, now time.Time) {
 		}
 	}
 	if now.Sub(q.lastFeedback) > 3*time.Second {
+		q.delay = routeDelay{}
 		q.encoder = encoderWindow{}
 		q.decoderOverruns = 0
 		q.stableRTTCount = 0
@@ -426,8 +451,9 @@ func (q *videoQuality) adjustIndependent(loss, rtt, buffer, nacks, dropped, load
 	stableLongPath := q.stableRTTCount == 4
 	// Timely retransmissions can hide nearly all packet loss in the receiver's cumulative counter.
 	repairPressure := nacks >= 20 && buffer >= 30 || nacks >= 40 && buffer >= 15
+	queued := q.delay.queued(rtt, buffer)
 	network := repairPressure || loss >= 35 || (nacks >= 6 && loss >= 12) || buffer >= 180 || (!stableLongPath && rtt >= 350 && buffer >= 75)
-	healthy := loss <= 8 && nacks <= 1 && rtt >= 0 && (rtt < 200 || stableLongPath) && buffer >= 0 && buffer <= 100
+	healthy := !queued && loss <= 8 && nacks <= 1 && rtt >= 0 && (rtt < 200 || stableLongPath) && buffer >= 0 && buffer <= 100
 	high := qualityHigh
 	if q.modes.supports(quality60) {
 		high = quality60
@@ -444,7 +470,7 @@ func (q *videoQuality) adjustIndependent(loss, rtt, buffer, nacks, dropped, load
 		// The first playout buffer can be slow to drain even on a clean LAN.
 		warming := q.target == qualityLow && q.poor == 0 && rtt >= 0 && rtt <= 30 &&
 			loss == 0 && nacks == 0 && dropped == 0 && buffer < 220
-		if (network && !warming) || dropped >= 40 || q.target >= qualityHigh {
+		if (network && !warming) || queued || dropped >= 40 || q.target >= qualityHigh {
 			q.startingLow = false
 		} else if healthy && dropped <= 10 {
 			// These reports are only generated after decoding. Restore LAN quality promptly
@@ -472,7 +498,7 @@ func (q *videoQuality) adjustIndependent(loss, rtt, buffer, nacks, dropped, load
 	if automaticResolution {
 		severe := repairPressure || loss >= 55 || buffer >= 220 || (loss >= 25 && nacks >= 12)
 		decoderLimited := dropped >= 65 && (q.fpsChoice != 'a' || q.fpsTarget.tier == qualityLow)
-		recovered := loss <= 8 && nacks < 12 && rtt >= 0 && (rtt < 250 || stableLongPath) && buffer >= 0 && buffer < 190 && dropped < 40
+		recovered := !queued && loss <= 8 && nacks < 12 && rtt >= 0 && (rtt < 250 || stableLongPath) && buffer >= 0 && buffer < 190 && dropped < 40
 		// A clean recovery window counts twice. Retain the slower thresholds
 		// when retransmissions are still draining or the path is distant.
 		clean := spatialUp == 10 && healthy && rtt <= 80 && buffer <= 80 && dropped >= 0 && dropped <= 10
@@ -501,7 +527,12 @@ func (q *videoQuality) adjustIndependent(loss, rtt, buffer, nacks, dropped, load
 		if sharpen {
 			rateUp = 8
 		}
-		rate.observe(network, healthy && (headroom || sharpen) && !(rebuilding && rate.tier == 1), 2, rateUp, high)
+		// Reduce bytes before dropping cadence or resizing. A single spike
+		// must be corroborated by both heavy repairs and real packet loss.
+		if loss >= 100 && nacks >= 20 && (buffer >= 200 || buffer == -1 && dropped == -1) {
+			rate.poor = 1
+		}
+		rate.observe(network || queued, healthy && (headroom || sharpen) && !(rebuilding && rate.tier == 1), 2, rateUp, high)
 		q.target, q.poor, q.good = rate.tier, rate.poor, rate.good
 	}
 	if cap := q.stallCap; cap != nil {

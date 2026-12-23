@@ -360,7 +360,7 @@ namespace Romate.Desktop
             if (!running || stopping || Ui<TextBlock>("StateLabel").Text != "在线") return;
             bool allow = Ui<CheckBox>("EnableControl").IsChecked != true;
             if (allow && MessageBox.Show(window,
-                "允许通过设备密码验证的设备控制键盘和鼠标。通过申请连接的设备仍需你单独批准。",
+                "允许通过设备密码验证的设备控制键鼠并开启隐私屏。本机可随时退出隐私屏或断开。通过申请连接的设备仍需你单独批准。",
                 "启用键鼠控制", MessageBoxButton.OKCancel, MessageBoxImage.Information) != MessageBoxResult.OK) return;
             if (!running || stopping || Ui<TextBlock>("StateLabel").Text != "在线") return;
             Ui<CheckBox>("EnableControl").IsChecked = allow;

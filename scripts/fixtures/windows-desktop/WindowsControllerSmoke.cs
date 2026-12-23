@@ -93,13 +93,32 @@ namespace Romate.Desktop
                     if (traffic.Visibility != Visibility.Visible || traffic.Text.Contains("—") || !traffic.Text.EndsWith("服务器≈0 B"))
                         throw new InvalidOperationException("Unreported Windows direct traffic: " + traffic.Text);
                     Console.WriteLine("Windows decoded video and showed the authorized scope and ICE route.");
+                    var privacy = Field<Button>(controller, "privacy");
+                    if (viewing && privacy.Visibility != Visibility.Collapsed)
+                        throw new InvalidOperationException("A view-only controller offered a privacy request.");
+                    bool testPrivacy = values.ContainsKey("privacy") && (bool)values["privacy"];
+                    if (testPrivacy) {
+                        settings.IsChecked = true;
+                        controller.UpdateLayout();
+                        await CheckPrivacy(controller, privacy, false);
+                        privacy.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        await CheckPrivacy(controller, privacy, true);
+                    }
                     if (values.ContainsKey("restart") && (bool)values["restart"]) {
-                        await VerifyRestart(browser);
+                        await VerifyRestart(browser, turn != "");
                         string route = turn == "" ? "直连 UDP" : "中继 " + turn.ToUpperInvariant();
                         for (int i = 0; i < 60 && !status.Text.Contains(route); i++) await Task.Delay(100);
                         if (!status.Text.Contains(route) || (turn != "" && traffic.Text.EndsWith("服务器≈0 B")))
                             throw new InvalidOperationException("Unexpected route after restart: " + status.Text);
                         Console.WriteLine("Windows resumed on " + route + ".");
+                    }
+                    if (testPrivacy) {
+                        await CheckPrivacy(controller, privacy, true);
+                        privacy.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        await CheckPrivacy(controller, privacy, false);
+                        settings.IsChecked = false;
+                        controller.UpdateLayout();
+                        Console.WriteLine("Windows session settings confirmed privacy on and off.");
                     }
                     if (values.ContainsKey("audio") && (bool)values["audio"]) {
                         var sound = Field<CheckBox>(controller, "sound");
@@ -277,21 +296,23 @@ namespace Romate.Desktop
             await AwaitEvent(events, "expected-text");
         }
 
-        private static async Task VerifyRestart(WebView2 browser)
+        private static async Task VerifyRestart(WebView2 browser, bool requireRelay)
         {
             for (int i = 0; i < 50 && await browser.ExecuteScriptAsync("session.canRestart && session.input.active") != "true"; i++)
                 await Task.Delay(100);
-            // Drop only probe replies in this WebView. The test still uses the real
-            // encrypted signaling exchange, ICE credentials and input sync barrier.
+            // Drop only probe replies in this WebView. A first restart always
+            // checks direct again. Keep the outage through that first answer
+            // for the TURN cases; do not override the real ICE configuration.
             string started = await browser.ExecuteScriptAsync(@"(() => {
                 if (!session.canRestart || !session.input.active) return false;
                 window.originalSession = session;
                 window.originalRound = session.nextRound;
+                const resumeRound = originalRound + " + (requireRelay ? "2" : "1") + @";
                 const handle = receiveProbe;
                 receiveProbe = (receiver, channel, message) => {
-                    if (receiver === originalSession && receiver.nextRound === originalRound &&
+                    if (receiver === originalSession && receiver.nextRound < resumeRound &&
                         typeof message === 'string' && message.startsWith('probe/')) return true;
-                    if (receiver.nextRound !== originalRound) receiveProbe = handle;
+                    if (receiver.nextRound >= resumeRound) receiveProbe = handle;
                     return handle(receiver, channel, message);
                 };
                 return true;
@@ -526,6 +547,17 @@ namespace Romate.Desktop
 
         // The editor and the encoder fixture append while the viewer polls.
         // An ordinary ReadAllLines handle denies the writer access on Windows.
+        private static async Task CheckPrivacy(ControllerWindow controller, Button button, bool enabled)
+        {
+            string expected = enabled ? "on" : "off";
+            for (int i = 0; i < 50; i++) {
+                if (button.IsVisible && button.IsEnabled && Field<string>(controller, "privacyState") == expected &&
+                    (string)button.Content == (enabled ? "关闭隐私屏" : "开启隐私屏")) return;
+                await Task.Delay(100);
+            }
+            throw new InvalidOperationException("Privacy confirmation missing: " + expected + ", got " + button.Content);
+        }
+
         private static string ReadLiveLog(string path)
         {
             using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))

@@ -376,6 +376,7 @@ func TestResolutionFrameRequiresNegotiatedGeometry(t *testing.T) {
 
 func TestLargeFormat60FrameRequiresMatchingCapabilities(t *testing.T) {
 	const uhd60 = videoUltraHD | videoUltraHD60
+	const qhd120 = videoQuadHD | videoQuadHD120
 	for _, test := range []struct {
 		flags, offered videoModes
 		width, height  uint32
@@ -385,6 +386,11 @@ func TestLargeFormat60FrameRequiresMatchingCapabilities(t *testing.T) {
 		{videoQuadHD, videoQuadHD, 2560, 1600, false},
 		{videoQuadHD, videoQuadHD | videoQHD1600, 2560, 1600, true},
 		{videoQuadHD, videoQuadHD | videoQHD1600, 2560, 1602, false},
+		{qhd120, qhd120, 2560, 1440, true},
+		{qhd120, videoQuadHD, 2560, 1440, false},
+		{videoQuadHD120, qhd120, 2560, 1440, false},
+		{qhd120, qhd120 | videoQHD1600, 2560, 1600, false},
+		{qhd120, qhd120 | videoQHD1600 | videoQHD1600At120, 2560, 1600, true},
 		{uhd60, uhd60, 3840, 2160, true},
 		{uhd60, videoUltraHD | videoFullHD, 3840, 2160, false},
 		{videoUltraHD, uhd60, 3840, 2160, false},

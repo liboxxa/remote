@@ -117,7 +117,9 @@ constexpr unsigned ultraHDMode = 8;
 constexpr unsigned quadHDMode = 32;
 constexpr unsigned ultraHD60Mode = 64;
 constexpr unsigned ultraHD120Mode = 512;
-constexpr unsigned supports120Mode = highRefreshMode | ultraHD120Mode;
+constexpr unsigned quadHD120Mode = 1024;
+constexpr unsigned large120Mode = quadHD120Mode | ultraHD120Mode;
+constexpr unsigned supports120Mode = highRefreshMode | large120Mode;
 constexpr unsigned supports60Mode = fullHDMode | quadHDMode | ultraHD60Mode;
 constexpr FrameSize fullHDSize{1920, 1080};
 constexpr FrameSize quadHDSize{2560, 1440};
@@ -469,7 +471,7 @@ void applyRate(NV_ENC_CONFIG& config, Quality quality) {
 
 Quality streamQuality(unsigned modes, unsigned rate, unsigned fps) {
     constexpr std::array ultraHDBitrate{4'000'000u, 9'000'000u, 36'000'000u, 80'000'000u, 50'000'000u};
-    constexpr std::array quadHDBitrate{3'000'000u, 6'000'000u, 22'000'000u, 0u, 32'000'000u};
+    constexpr std::array quadHDBitrate{3'000'000u, 6'000'000u, 22'000'000u, 48'000'000u, 32'000'000u};
     constexpr std::array fullHDBitrate{1'000'000u, 2'200'000u, 11'000'000u, 26'000'000u, 16'000'000u};
     if (modes & ultraHDMode) return {ultraHDBitrate[rate], qualities[fps].fps};
     if (modes & quadHDMode) return {quadHDBitrate[rate], qualities[fps].fps};
@@ -549,7 +551,7 @@ bool supportsFormat(NvSession& session, FrameSize profile, unsigned fps, NV_ENC_
 }
 
 void initializeEncoder(NvSession& session, FrameSize size, bool streaming, unsigned modes, bool resize) {
-    const auto& presetGuid = modes & ultraHD120Mode ? NV_ENC_PRESET_P2_GUID : streaming ? NV_ENC_PRESET_P5_GUID : NV_ENC_PRESET_P4_GUID;
+    const auto& presetGuid = modes & large120Mode ? NV_ENC_PRESET_P2_GUID : streaming ? NV_ENC_PRESET_P5_GUID : NV_ENC_PRESET_P4_GUID;
     NV_ENC_PRESET_CONFIG preset{};
     preset.version = NV_ENC_PRESET_CONFIG_VER;
     preset.presetCfg.version = NV_ENC_CONFIG_VER;
@@ -568,13 +570,13 @@ void initializeEncoder(NvSession& session, FrameSize size, bool streaming, unsig
         // only when the host receives continuous healthy decoder feedback.
         config.gopLength = modes & supports120Mode ? 720 : modes & supports60Mode ? 360 : 180;
         config.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;
-        if (modes && !(modes & ultraHD120Mode) && encoderCap(session, NV_ENC_CAPS_SUPPORT_TEMPORAL_AQ)) {
+        if (modes && !(modes & large120Mode) && encoderCap(session, NV_ENC_CAPS_SUPPORT_TEMPORAL_AQ)) {
             config.rcParams.enableTemporalAQ = 1;
         }
         applyRate(config, streamQuality(modes, defaultQuality, defaultQuality));
         auto& h264 = config.encodeCodecConfig.h264Config;
         h264.level = modes & ultraHD120Mode ? NV_ENC_LEVEL_H264_60 :
-            modes & ultraHD60Mode ? NV_ENC_LEVEL_H264_52 :
+            modes & (ultraHD60Mode | quadHD120Mode) ? NV_ENC_LEVEL_H264_52 :
             modes & (highRefreshMode | quadHDMode | ultraHDMode) ? NV_ENC_LEVEL_H264_51 :
             modes & fullHDMode ? NV_ENC_LEVEL_H264_42 : NV_ENC_LEVEL_H264_31;
         h264.idrPeriod = config.gopLength;
@@ -781,9 +783,18 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
         quadLimit = quadHDSize;
     }
     const FrameSize quadPicture = fitStream(desktopSize, quadLimit);
+    const FrameSize quadLimit120 = requestedMode(L"ROMATE_VIDEO_QHD1600_120") ? quadLimit : quadHDSize;
+    const auto quadPicture120 = fitStream(desktopSize, quadLimit120);
+    const bool wantsQuad120 = highRefreshSource && quadHDRequested && requestedMode(L"ROMATE_VIDEO_QHD120") &&
+        quadPicture120 != fitStream(desktopSize, fullHDSize);
+    // Level 5.2 covers 2560x1600 at 120 Hz. As for 4K60 below, the driver
+    // may report a lower macroblock throughput cap even on supported cards.
+    const bool quad120 = !software && wantsQuad120 &&
+        supportsFormat(session, quadPicture120, 60, NV_ENC_LEVEL_H264_52);
     const bool nativeUHD = desktopSize.width >= ultraHDSize.width && desktopSize.height >= ultraHDSize.height;
     const bool largeSource = fitStream(desktopSize, ultraHDSize) != fitStream(desktopSize, fullHDSize);
     if (!software && ultraHDRequested && (nativeUHD || (wantsUHD120 && largeSource)) &&
+        (!quad120 || (wantsUHD120 && encoderCap(session, NV_ENC_CAPS_LEVEL_MAX) >= NV_ENC_LEVEL_H264_60)) &&
         supportsFormat(session, ultraHDSize, 30, NV_ENC_LEVEL_H264_51)) {
         modes = ultraHDMode;
         // GeForce 4070 Laptop 实测可持续编码 4K60，但宏块吞吐量查询仍返回 Level 5.1 的上限。
@@ -793,6 +804,8 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
             if (wantsUHD120 && encoderCap(session, NV_ENC_CAPS_LEVEL_MAX) >= NV_ENC_LEVEL_H264_60)
                 modes |= ultraHD120Mode;
         }
+    } else if (quad120) {
+        modes = quadHDMode | quadHD120Mode;
     } else if (!software && !supports120 && quadHDRequested && supports60Hz &&
         quadPicture != fitStream(desktopSize, fullHDSize) && supportsFormat(session, quadPicture, 60, NV_ENC_LEVEL_H264_51)) {
         modes = quadHDMode;
@@ -843,6 +856,7 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
         const bool uhd = !gdi && ultraHDRequested && (nativeUHD || (wantsUHD120 && largeSource));
         const std::array choices{
             MediaMode{uhd && wantsUHD120, ultraHDMode | ultraHD60Mode | ultraHD120Mode, ultraHDSize, 60, 120},
+            MediaMode{wantsQuad120, quadHDMode | quadHD120Mode, quadLimit120, 52, 120},
             MediaMode{uhd && ultraHD60Requested && supports60Hz, ultraHDMode | ultraHD60Mode, ultraHDSize, 52, 60},
             MediaMode{fullHDRequested && highRefreshSource, fullHDMode | highRefreshMode, fullHDSize, 51, 120},
             MediaMode{!gdi && quadHDRequested && largeSource && supports60Hz, quadHDMode, quadLimit, 51, 60},
@@ -853,7 +867,7 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
         if (!selectMediaMode(choices, mfHardware, tryMediaMode))
             throw std::runtime_error("No compatible Media Foundation H.264 encoder");
     }
-    const FrameSize limit = modes & ultraHDMode ? ultraHDSize : modes & quadHDMode ? quadLimit :
+    const FrameSize limit = modes & ultraHDMode ? ultraHDSize : modes & quadHD120Mode ? quadLimit120 : modes & quadHDMode ? quadLimit :
         modes ? fullHDSize : FrameSize{1280, 720};
     const FrameSize size = streaming ? fitStream(desktopSize, limit) : desktopSize;
     const auto smallest = scaledStream(size, 0);

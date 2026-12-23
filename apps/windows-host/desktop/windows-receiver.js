@@ -3,6 +3,7 @@
     const send = (type, value = '', fields = {}) => web.postMessage({ type, value, attempt: connectionAttempt, ...fields });
     let appliedQuality = '';
     let control = false;
+    let privacy = '';
     let running = false;
     const rates = ['流畅', '均衡', '清晰', '超清', '高清'];
 
@@ -70,12 +71,17 @@
             send('video-settings', rate, { fps, tiers });
         },
         updateTraffic(bytes, relayBytes) { send('traffic', '', { bytes, relayBytes }); },
+        privacyState(state) {
+            privacy = state;
+            send('privacy', state);
+        },
         updateVideo(frames, width, height, path, protocol, rtt, fps) {
             if (frames <= 0) return;
             const route = path === 'relay' ? '中继' : path === 'direct' ? '直连' : '';
             const transport = route && ['udp', 'tcp', 'tls'].includes(protocol) ? ' ' + protocol.toUpperCase() : '';
             send('video', [control ? '键鼠控制' : '仅观看', width + '×' + height, appliedQuality,
-                fps >= 0 ? fps + ' FPS' : '', route + transport, rtt >= 0 ? rtt + ' ms' : ''].filter(Boolean).join(' · '));
+                fps >= 0 ? fps + ' FPS' : '', route + transport, rtt >= 0 ? rtt + ' ms' : '',
+                control && privacy === 'on' ? '隐私屏已开启' : ''].filter(Boolean).join(' · '));
         },
         clipboardState(epoch) { send('clipboard', epoch); },
         clipboardSyncFromPeer(epoch, enabled) { send('clipboard-peer', enabled ? '1' : '0', { epoch }); },
@@ -86,7 +92,7 @@
                 case 'audio-playback': case 'audio-stopped': case 'connected': return;
                 case 'audio-enabled': case 'audio-failed': send(state); return;
                 case 'control': control = true; return;
-                case 'control-paused': control = false; return;
+                case 'control-paused': control = false; privacy = ''; send('privacy', ''); return;
                 case 'recovering': send('recovering'); return;
                 case 'audio-ready': send('audio-ready'); return;
                 case 'ended': send('ended'); return;
@@ -108,6 +114,7 @@
                 connectionAttempt = data.attempt;
                 running = true;
                 control = false;
+                privacy = '';
                 appliedQuality = '';
                 startReceiver(data);
                 break;
@@ -121,6 +128,9 @@
             case 'clipboard-preference': window.setReceiverClipboardPreference(connectionAttempt, data); break;
             case 'clipboard-send': window.sendReceiverClipboard(connectionAttempt, data.epoch, data.text); break;
             case 'audio': window.setReceiverAudio(connectionAttempt, data); break;
+            case 'privacy':
+                if (!window.setReceiverPrivacy(connectionAttempt, data)) send('privacy', privacy);
+                break;
             case 'rate': case 'fps': window.setReceiverVideoSetting(connectionAttempt, type, data); break;
             case 'resolution': window.setReceiverResolution(connectionAttempt, data); break;
             case 'stop': ++connectionAttempt; running = false; window.stopReceiver(); break;

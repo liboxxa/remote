@@ -1,5 +1,7 @@
 # 协议设计
 
+0.1.51 新增会话属性 `a=x-romate-qhd120:1440` 或 `a=x-romate-qhd120:1600`。双方须同时支持独立画质、QHD、高刷新和至少 Level 5.2（`max-recv-level=e034` 或 `e03c`）。1600 行还要求 `x-romate-qhd1600:1`。管道能力位 1024 必须与位 32 同时出现，码率与帧率档 3 对应 48 Mbps 与 120 FPS。1600p60 的能力单独保留，不能据此推断 1600p120。旧端忽略扩展，仍可协商双方支持的较低档位。
+
 0.1.45 新增会话属性 `a=x-romate-uhd120:1`。双方还需协商 4K、4K60、高刷新和 Level 6.0（`max-recv-level=e03c`）。管道能力位 512 必须同时具有位 8 和 64，独立设置沿用码率和帧率选择 3。未明确提供能力的控制端继续使用原有档位。
 
 控制端会在健康连接上检测解码帧计数。首帧迟迟未解码时发送 `quality/startup`，首帧后停滞时先发送 `quality/keyframe`，持续停滞时按下文的救援协议请求降载。Windows 等待采集首个完整帧最多八秒，后续读帧最多五秒，写入网络的时间不计入读帧超时。超时后沿用同一显示器的重开流程、输入暂停和呈现确认。
@@ -13,6 +15,12 @@ Android 校验会话证书指纹、有时效的证书及 IP 主机名，经 TLS 
 媒体使用 H.264 Constrained Baseline，RTP 90000 Hz，WebRTC DTLS-SRTP 和局域网 UDP ICE。在远端打开可靠有序的 `romate-session/1` 数据通道前，Windows 编码进程保持停用。该通道接受文本 `stop`，客户端可主动终止会话。主机可输入 `stop` 或按 Ctrl+C，连接失败、协商超时和 Android 退至后台也会结束当前会话。
 
 已连接的控制端在 `romate-session/1` 发送 `traffic/relay/<累计字节>`，帮助 Windows 被控端识别只在远端可见的 TURN。消息包含十进制 53 位无符号整数，当前会话内有效。Windows 在本地总量的四倍内取双端估算的较大值，不叠加。此消息只影响流量显示和本地历史。 [统计口径](NETWORK_DESIGN.md#会话流量统计)
+
+## 隐私屏
+
+0.1.51 使用键鼠授权后的可靠有序 `romate-input/1`。主机在 `enabled` 后发送 `privacy/off` 或当前状态。旧主机无此回执，新控制端不会主动发送新命令。旧控制端忽略新状态。控制端发 `privacy/on`、`privacy/off` 或 `privacy/query`。开启和查询共用容量 3、每 400 ms 补一个的限制，关闭优先于待执行的开启。仅在收到主机 `privacy/on` 后才显示已遮挡。`privacy/local` 表示本机主动退出，`privacy/unavailable` 表示无法在所有显示器上保持遮挡。二者在本次连接均不可再开启。
+
+等待回执 3 秒后仅查询一次状态，继续等 3 秒仍无回执则显示未知并允许请求关闭，不自动重试开启。键鼠暂停和重新同步期间主机拒绝开启，恢复后重报当前状态。Android 本次切到「仅观看」时先请求关闭。会话关闭时主机独立清理，不依赖最后一条网络消息。[本机退出与适用范围](SECURITY_DESIGN.md#会话隐私屏)
 
 ## Windows 编码进程管道
 
@@ -107,6 +115,10 @@ Android 在初始 SDP 的会话级属性中发送 `a=x-romate-audio-control:1`�
 Windows 按本次会话成功注入的按下和抬起来跟踪鼠标键。当新左键按下与 Windows 已有的按下状态冲突时，主机在同一 SendInput 批次先结束旧按下，再发送新按下。拖动期间本会话重复的按下仍由会话状态过滤。
 
 按钮、滚轮和释放消息的 `epoch` 从 1 开始递增。按钮和滚轮在可靠路径上自带坐标，独立于无序移动到达顺序。坐标以去掉画面黑边后的当前显示器为基准，范围为 0–65535。未授权的会话关闭输入通道。控制结束时停止注入，尝试释放该会话尚持有的按键与鼠标按键。
+
+0.1.51 的 Android 侧栏选择只改变控制端的手势解释。触屏轻点用第一指落点，越过 8 CSS 像素后从落点按下并拖到抬起处。键鼠轻点用现有光标，滑动按位移累加，按住 300 ms 后滑动可拖动。两种模式都会用抬起坐标补足被合并的移动事件，双指轻点触发一次右键。切换模式时释放旧手势，进入仅观看后不再发送键鼠。失焦、切屏、网络暂停及断开沿用原释放机制。
+
+Windows 在相同的物理像素 DPI 上下文中读取光标、计算虚拟桌面坐标及调用 `SendInput`，坐标与对应按键同批发送。为兼容轮询按键状态的应用，同点瞬时轻点按下后等待补足 20 ms 再抬起。移动、拖动和无条件释放跳过此等待，关闭会话可以提前结束等待。新按下或无按键移动可结束同一鼠标漏掉的抬起。只在已批准的普通交互桌面注入，保留 Windows 完整性级别限制。参考 [Microsoft SendInput](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-sendinput)、[按键轮询](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getasynckeystate)、[混合 DPI](https://learn.microsoft.com/windows/win32/hidpi/high-dpi-desktop-application-development-on-windows) 与 [Pointer Events](https://www.w3.org/TR/pointerevents3/)。
 
 控制端合并高精度滚轮增量，每秒最多约 60 条，每条最多 8 格。鼠标离开、失焦、暂停或空闲 250 ms 后清除残余，避免旧坐标和过量消息影响下一次操作。主机的安全限流保持有效。
 

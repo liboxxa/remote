@@ -59,6 +59,10 @@ namespace Romate.Desktop
         private readonly Button disconnect = new Button { Content = "断开", IsEnabled = false, Padding = new Thickness(12, 5, 12, 5) };
         private readonly CheckBox sync = new CheckBox { Content = "剪贴板同步", IsChecked = true, IsEnabled = false, VerticalAlignment = VerticalAlignment.Center };
         private readonly CheckBox sound = new CheckBox { Content = "播放远端声音", IsEnabled = false, VerticalAlignment = VerticalAlignment.Center };
+        private readonly Button privacy = new Button { Content = "开启隐私屏", Visibility = Visibility.Collapsed,
+            Margin = new Thickness(0, 16, 0, 0), Padding = new Thickness(8, 6, 8, 6),
+            ToolTip = "遮挡被控电脑的显示器，保留本机共享提示、退出和断开按钮。" };
+        private string privacyState = "";
         private readonly ToggleButton settings = new ToggleButton {
             Content = "会话设置", IsEnabled = false, Padding = new Thickness(12, 5, 12, 5) };
         private readonly ComboBox rateChoice = new ComboBox(), fpsChoice = new ComboBox(), resolutionChoice = new ComboBox();
@@ -106,18 +110,26 @@ namespace Romate.Desktop
             var indicators = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             indicators.Children.Add(status); indicators.Children.Add(trafficStatus);
             bar.Children.Add(actions); bar.Children.Add(indicators); root.Children.Add(bar);
-            var sidebar = new StackPanel { Width = 164, Margin = new Thickness(16, 12, 12, 12), Visibility = Visibility.Collapsed };
-            DockPanel.SetDock(sidebar, Dock.Right);
-            root.Children.Add(sidebar);
+            var sidebar = new StackPanel { Width = 164, Margin = new Thickness(16, 12, 12, 12) };
+            var scroller = new ScrollViewer { Content = sidebar, Visibility = Visibility.Collapsed,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+            DockPanel.SetDock(scroller, Dock.Right);
+            root.Children.Add(scroller);
             sidebar.Children.Add(new TextBlock { Text = "会话设置", FontSize = 18, FontWeight = FontWeights.SemiBold });
             sound.Margin = sync.Margin = new Thickness(0, 16, 0, 0);
             sidebar.Children.Add(sound);
             sidebar.Children.Add(sync);
+            sidebar.Children.Add(privacy);
+            privacy.Click += delegate {
+                if (!sharing || !privacy.IsEnabled) return;
+                privacy.IsEnabled = false;
+                Post("privacy", privacyState == "off");
+            };
             AddVideoChoice(sidebar, rateChoice, "画质", "rate", "a01243", new[] { "自动", "流畅", "均衡", "清晰", "高清", "超清" });
             AddVideoChoice(sidebar, fpsChoice, "帧率", "fps", "a01243", new[] { "自动", "15 FPS", "24 FPS", "30 FPS", "60 FPS", "120 FPS" });
             AddVideoChoice(sidebar, resolutionChoice, "分辨率", "resolution", "a012", new[] { "自动", "50%（省流）", "67%（均衡）", "最高" });
-            settings.Checked += delegate { sidebar.Visibility = Visibility.Visible; };
-            settings.Unchecked += delegate { sidebar.Visibility = Visibility.Collapsed; };
+            settings.Checked += delegate { scroller.Visibility = Visibility.Visible; };
+            settings.Unchecked += delegate { scroller.Visibility = Visibility.Collapsed; };
             var content = new Grid();
             content.Children.Add(browser);
             form.Children.Add(new TextBlock { Text = "设备 ID 或邀请链接" });
@@ -381,7 +393,9 @@ namespace Romate.Desktop
                     if (traffic != null && traffic.Update(message)) trafficStatus.Text = traffic.Summary();
                     break;
                 case "status": status.Text = value; break;
+                case "privacy": SetPrivacyState(value); break;
                 case "recovering":
+                    SetPrivacyState("");
                     status.Text = "网络暂时中断，正在恢复…";
                     SetClipboardEpoch("");
                     break;
@@ -407,6 +421,24 @@ namespace Romate.Desktop
             epoch = value; peerSync = false; receivedText = null;
             sync.IsEnabled = value.Length != 0;
             ClipboardPreference();
+        }
+
+        private void SetPrivacyState(string state)
+        {
+            switch (state)
+            {
+                case "on": privacy.Content = "关闭隐私屏"; break;
+                case "off": privacy.Content = "开启隐私屏"; break;
+                case "pending": privacy.Content = "等待隐私屏确认…"; break;
+                case "local": privacy.Content = "本机已退出隐私屏"; break;
+                case "unavailable": privacy.Content = "隐私屏不可用"; break;
+                case "unknown": privacy.Content = "状态未知 · 关闭隐私屏"; break;
+                case "": break;
+                default: return;
+            }
+            privacyState = state;
+            privacy.Visibility = state.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            privacy.IsEnabled = state == "on" || state == "off" || state == "unknown";
         }
 
         private void ClipboardPreference()
@@ -484,6 +516,7 @@ namespace Romate.Desktop
                     catch (SystemException) { } finally { current.Dispose(); } });
             }
             sharing = false;
+            SetPrivacyState("");
             settings.IsChecked = false; settings.IsEnabled = false;
             foreach (var choice in new[] { rateChoice, fpsChoice, resolutionChoice })
                 SyncVideoChoice(choice, "", "");

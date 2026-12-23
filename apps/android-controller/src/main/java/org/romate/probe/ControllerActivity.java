@@ -103,6 +103,8 @@ public class ControllerActivity extends Activity {
     private Button resolutionButton;
     private Button displayButton;
     private Button controlModeButton;
+    private Button privacyButton;
+    private String privacyState = "";
     private Button exitFullscreen;
     private int stageMargin;
     private boolean fullscreen;
@@ -255,6 +257,17 @@ public class ControllerActivity extends Activity {
         controlModeButton.setOnClickListener(view -> showControlMode());
         controlModeButton.setVisibility(View.GONE);
         addSessionAction(toolbar, controlModeButton, appearance);
+        privacyButton = appearance.button("开启隐私屏", false, false);
+        privacyButton.setVisibility(View.GONE);
+        privacyButton.setOnClickListener(view -> {
+            if (!controlAvailable() || !privacyButton.isEnabled()) return;
+            int id = generation;
+            privacyButton.setEnabled(false);
+            receiver.evaluateJavascript("window.setReceiverPrivacy(" + id + "," + "off".equals(privacyState) + ")", sent -> {
+                if (id == generation && !"true".equals(sent)) updatePrivacyButton();
+            });
+        });
+        addSessionAction(toolbar, privacyButton, appearance);
         displayButton = appearance.button("显示器", false, false);
         displayButton.setVisibility(View.GONE);
         displayButton.setOnClickListener(view -> showDisplays());
@@ -501,10 +514,25 @@ public class ControllerActivity extends Activity {
         controlModeButton.setContentDescription(controlGranted ? "控制模式 · " + label : "控制模式");
         controlModeButton.setVisibility(View.VISIBLE);
         controlModeButton.setEnabled(!recovering && !displayWaiting);
+        updatePrivacyButton();
         inputKeyboard.setVisibility(controlAvailable() ? View.VISIBLE : View.GONE);
         inputRightClick.setVisibility(controlAvailable() ? View.VISIBLE : View.GONE);
         virtualMouseButton.setVisibility(controlAvailable() ? View.VISIBLE : View.GONE);
         mouseMappingButton.setVisibility(controlAvailable() ? View.VISIBLE : View.GONE);
+    }
+
+    private void updatePrivacyButton() {
+        privacyButton.setVisibility(controlAvailable() && !privacyState.isEmpty() ? View.VISIBLE : View.GONE);
+        privacyButton.setEnabled(controlAvailable() && ("off".equals(privacyState) || "on".equals(privacyState)
+                || "unknown".equals(privacyState)));
+        privacyButton.setText(switch (privacyState) {
+            case "on" -> "关闭隐私屏";
+            case "pending" -> "等待隐私屏确认…";
+            case "local" -> "本机已退出隐私屏";
+            case "unavailable" -> "隐私屏不可用";
+            case "unknown" -> "状态未知 · 关闭隐私屏";
+            default -> "开启隐私屏";
+        });
     }
 
     private boolean controlAvailable() {
@@ -513,7 +541,7 @@ public class ControllerActivity extends Activity {
 
     private void syncLocalControl() {
         receiver.evaluateJavascript("window.setReceiverLocalControl(" + generation + ","
-                + (sessionResumed && !localViewOnly) + ")", null);
+                + (sessionResumed && !localViewOnly) + "," + !mouseMode + ")", null);
     }
 
     private void inputTool(String tool) {
@@ -611,6 +639,7 @@ public class ControllerActivity extends Activity {
             if (!mouseMode && controlAvailable()) {
                 mouseMode = true;
                 updateInputTools();
+                syncLocalControl();
             }
         } else if (event.getActionMasked() == MotionEvent.ACTION_DOWN &&
                 event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)) {
@@ -689,6 +718,11 @@ public class ControllerActivity extends Activity {
                         2560, 1440, 60, 32_000_000, MediaCodecInfo.CodecProfileLevel.AVCLevel51, false);
                 boolean canReceiveQHD1600 = canReceiveQuadHD && supportsAvcDecoder(
                         2560, 1600, 60, 32_000_000, MediaCodecInfo.CodecProfileLevel.AVCLevel51, false);
+                boolean canReceiveQuadHD120 = canReceiveHighRefresh && canReceiveQuadHD && supportsAvcDecoder(
+                        2560, 1440, 120, 48_000_000, MediaCodecInfo.CodecProfileLevel.AVCLevel52, true);
+                boolean canReceiveQHD1600At120 = canReceiveQuadHD120 && canReceiveQHD1600 && supportsAvcDecoder(
+                        2560, 1600, 120, 48_000_000, MediaCodecInfo.CodecProfileLevel.AVCLevel52, true);
+                int quadHD120Height = canReceiveQHD1600At120 ? 1600 : canReceiveQuadHD120 ? 1440 : 0;
                 boolean canReceiveUltraHD60 = canReceiveUltraHD && supportsAvcDecoder(
                         3840, 2160, 60, 50_000_000, MediaCodecInfo.CodecProfileLevel.AVCLevel52, true);
                 boolean canReceiveUltraHD120 = canReceiveHighRefresh && canReceiveUltraHD60 && supportsAvcDecoder(
@@ -701,7 +735,7 @@ public class ControllerActivity extends Activity {
                                 + "," + canReceiveUltraHD60 + "," + (sessionResumed && !localViewOnly)
                                 + "," + canReceiveQHD1600 + "," + (!localViewOnly &&
                                     getSharedPreferences("session-view-v1", MODE_PRIVATE).getBoolean("auto-route-audio", true))
-                                + "," + canReceiveUltraHD120 + ")", null);
+                                + "," + canReceiveUltraHD120 + "," + !mouseMode + "," + quadHD120Height + ")", null);
                     }
                 });
             } catch (Exception failure) {
@@ -752,6 +786,8 @@ public class ControllerActivity extends Activity {
         progress.setVisibility(View.GONE);
         header.setVisibility(View.VISIBLE);
         controlModeButton.setVisibility(View.GONE);
+        privacyState = "";
+        privacyButton.setVisibility(View.GONE);
         inputKeyboard.setVisibility(View.GONE);
         inputRightClick.setVisibility(View.GONE);
         virtualMouseButton.setVisibility(View.GONE);
@@ -842,17 +878,26 @@ public class ControllerActivity extends Activity {
         int id = generation;
         String[] labels = options.chars().mapToObj(value -> names[QUALITY_MODES.indexOf(value)]).toArray(String[]::new);
         showingFps = setting.equals("fps");
-        videoSettingDialog = new AlertDialog.Builder(this).setTitle("当前" + title + " · " + names[applied + 1])
+        var builder = new AlertDialog.Builder(this).setTitle("当前" + title + " · " + names[applied + 1])
                 .setSingleChoiceItems(labels, options.indexOf(selected), (dialog, option) -> {
                     dialog.dismiss();
                     if (id == generation && current != null) {
                         receiver.evaluateJavascript("window.setReceiverVideoSetting(" + id + ",'" + setting + "','"
                                 + options.charAt(option) + "')", null);
                     }
-                }).setNegativeButton("关闭", null)
-                .setOnDismissListener(dialog -> {
+                }).setNegativeButton("关闭", null);
+        if (!showingFps) {
+            builder.setPositiveButton("全部最高", (dialog, which) -> setVideoPreset(id, true))
+                    .setNeutralButton("全部自动", (dialog, which) -> setVideoPreset(id, false));
+        }
+        videoSettingDialog = builder.setOnDismissListener(dialog -> {
                     if (dialog == videoSettingDialog) videoSettingDialog = null;
                 }).show();
+    }
+
+    private void setVideoPreset(int id, boolean maximum) {
+        if (id != generation || current == null || recovering || displayWaiting) return;
+        receiver.evaluateJavascript("window.setReceiverVideoPreset(" + id + "," + maximum + ")", null);
     }
 
     private void showDisplays() {
@@ -882,6 +927,11 @@ public class ControllerActivity extends Activity {
                 preferred = refresh;
             }
         }
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            for (float refresh : active.getAlternativeRefreshRates()) {
+                if (refresh >= 119 && (preferred == 0 || refresh < preferred)) preferred = refresh;
+            }
+        }
         return preferred;
     }
 
@@ -899,11 +949,8 @@ public class ControllerActivity extends Activity {
                 var video = capabilities.getVideoCapabilities();
                 if (video == null || !video.areSizeAndRateSupported(width, height, frameRate)
                         || !video.getBitrateRange().contains(bitRate)) continue;
-                if (width == 3840 && frameRate >= 60) {
-                    var required = new MediaCodecInfo.VideoCapabilities.PerformancePoint(width, height, frameRate);
-                    var points = video.getSupportedPerformancePoints();
-                    if (points == null || points.stream().noneMatch(point -> point.covers(required))) continue;
-                }
+                if ((width == 3840 && frameRate >= 60 || width == 2560 && frameRate >= 120)
+                        && !sustainsHighRate(video, width, height, frameRate)) continue;
                 for (var profile : capabilities.profileLevels) {
                     if ((profile.profile == MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline
                             || profile.profile == MediaCodecInfo.CodecProfileLevel.AVCProfileConstrainedBaseline)
@@ -914,6 +961,22 @@ public class ControllerActivity extends Activity {
             }
         }
         return false;
+    }
+
+    private static boolean sustainsHighRate(MediaCodecInfo.VideoCapabilities video, int width, int height, int fps) {
+        var points = video.getSupportedPerformancePoints();
+        if (points != null && !points.isEmpty()) {
+            var required = new MediaCodecInfo.VideoCapabilities.PerformancePoint(width, height, fps);
+            return points.stream().anyMatch(point -> point.covers(required));
+        }
+        // Older vendor codecs may publish measured throughput without a
+        // performance-point table. Require the lower estimate at this size.
+        try {
+            var measured = video.getAchievableFrameRatesFor(width, height);
+            return measured != null && measured.getLower() >= fps - 1;
+        } catch (IllegalArgumentException | UnsupportedOperationException unavailable) {
+            return false;
+        }
     }
 
     private void setPreferredRefreshRate(float refreshRate) {
@@ -1410,8 +1473,9 @@ public class ControllerActivity extends Activity {
                         String connection = route.isEmpty() ? "连接方式检测中" : route + transport;
                         String latency = rttMillis >= 0 ? " · " + rttMillis + " ms" : "";
                         String usage = traffic.summary();
-                        metrics.setText(width + "×" + height + quality + pacing + "\n" + connection + latency + "\n" + usage);
-                        metrics.setContentDescription(description + " · " + usage);
+                        String privacy = controlAvailable() && "on".equals(privacyState) ? " · 隐私屏" : "";
+                        metrics.setText(width + "×" + height + quality + pacing + "\n" + connection + latency + privacy + "\n" + usage);
+                        metrics.setContentDescription(description + privacy + " · " + usage);
                         metrics.setVisibility(showMetrics ? View.VISIBLE : View.GONE);
                     }
                 });
@@ -1524,6 +1588,27 @@ public class ControllerActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void privacyState(int id, String value) {
+            if (value == null || !value.matches("off|on|pending|local|unavailable|unknown")) return;
+            runOnUiThread(() -> {
+                if (id != generation || current == null) return;
+                String previous = privacyState;
+                privacyState = value;
+                updatePrivacyButton();
+                if (previous.equals(value)) return;
+                String notice = switch (value) {
+                    case "on" -> "隐私屏已开启，电脑上保留退出和断开入口";
+                    case "local" -> "电脑已退出隐私屏，本次连接不能再次开启";
+                    case "unavailable" -> previous.isEmpty() ? "" : "隐私屏不可用，电脑屏幕未遮挡";
+                    case "unknown" -> "未确认隐私屏状态，请勿显示敏感内容";
+                    case "off" -> previous.isEmpty() ? "" : "隐私屏已关闭";
+                    default -> "";
+                };
+                if (!notice.isEmpty()) Toast.makeText(ControllerActivity.this, notice, Toast.LENGTH_SHORT).show();
+            });
+        }
+
+        @JavascriptInterface
         public void keyboardRequested(int id) {
             runOnUiThread(() -> {
                 if (id == generation && current != null && controlGranted && !displayWaiting) inputTool("keyboard-open");
@@ -1568,6 +1653,7 @@ public class ControllerActivity extends Activity {
                     else progress.update("正在接收桌面画面…");
                 } else if ("recovering".equals(message)) {
                     recovering = true;
+                    privacyState = "";
                     if (diagnostics != null) diagnostics.event("网络中断，开始恢复");
                     qualityButton.setEnabled(false);
                     fpsButton.setEnabled(false);
@@ -1581,6 +1667,7 @@ public class ControllerActivity extends Activity {
                     connectionStatus("网络暂时中断，正在等待恢复…");
                 } else if ("control-paused".equals(message)) {
                     controlGranted = false;
+                    privacyState = "";
                     if (desktopShown) updateInputTools();
                     if (!recovering) mode.setText("仅观看");
                 } else if ("restart-pending".equals(message)) {

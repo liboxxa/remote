@@ -112,6 +112,24 @@ assert.equal(delayMessages.at(-1), 'playout/fast', 'a static desktop can still b
 receivers.push({ get jitterBufferTarget() { return null; }, set jitterBufferTarget(value) { throw new TypeError('read-only'); } });
 assert.doesNotThrow(updateDelay, 'an unsupported optional delay control must not block video reporting');
 
+for (const [tiers, maximum] of [['34', '3'], ['3', '3'], ['4', '4'], ['', '2']]) {
+    const commands = [];
+    const state = { id: 51, qualityTiers: tiers, resolutionMode: 'a', videoSettings: { rate: 'a', fps: 'a' },
+        peer: { connectionState: 'connected' },
+        control: { readyState: 'open', bufferedAmount: 0, send(value) { commands.push(value); } } };
+    const scope = vm.createContext({ state, document: { querySelector: () => ({}) }, window: {}, performance });
+    vm.runInContext(script + '\nsession = state;', scope);
+    scope.window.setReceiverVideoPreset(50, true);
+    state.displayWaiting = true;
+    scope.window.setReceiverVideoPreset(51, true);
+    assert.deepEqual(commands, []);
+    state.displayWaiting = false;
+    scope.window.setReceiverVideoPreset(51, true);
+    assert.deepEqual(commands, ['quality/resolution/2', 'quality/settings/' + maximum + '/' + maximum]);
+    scope.window.setReceiverVideoPreset(51, false);
+    assert.deepEqual(commands.slice(-2), ['quality/resolution/a', 'quality/settings/a/a']);
+}
+
 vm.runInContext(`(() => {
     const previous = session;
     try {
@@ -139,12 +157,15 @@ const routes = vm.runInContext(`(() => {
             username: 'fixture-user', credential: 'fixture-credential' }
     ];
     const ordinary = { iceTransportPolicy: 'all', iceServers };
-    const relay = recoveryIceConfiguration(ordinary, iceServers);
-    const tcp = recoveryIceConfiguration(relay, iceServers);
+    const retry = recoveryIceConfiguration(ordinary, iceServers);
+    const relay = recoveryIceConfiguration(retry, iceServers, false, true);
+    const tcp = recoveryIceConfiguration(relay, iceServers, false, true);
     return [recoveryIceConfiguration(ordinary, iceServers.slice(0, 1)), relay, tcp,
-        recoveryIceConfiguration(tcp, iceServers), recoveryIceConfiguration(relay, iceServers, true)];
+        recoveryIceConfiguration(tcp, iceServers, false, true), recoveryIceConfiguration(relay, iceServers, true, true), retry];
 })()`, context);
-const [noRelay, relay, tcp, fallback, newNetwork] = JSON.parse(JSON.stringify(routes));
+const [noRelay, relay, tcp, fallback, newNetwork, retry] = JSON.parse(JSON.stringify(routes));
+assert.equal(retry.iceTransportPolicy, 'all', 'a lost NAT mapping gets a fresh direct check before forcing TURN');
+assert.deepEqual(retry.iceServers, newNetwork.iceServers);
 assert.equal(noRelay.iceTransportPolicy, 'all', 'a local deployment with STUN only can still retry direct');
 assert.equal(relay.iceTransportPolicy, 'relay', 'a failed direct path should retry through TURN');
 assert.equal(relay.iceServers[0].urls.length, 2, 'normal relay can choose either transport');
@@ -153,6 +174,40 @@ assert.deepEqual(tcp.iceServers[0].urls, ['turn:relay.example.com?transport=tcp'
 assert.equal(tcp.iceServers[0].credential, 'fixture-credential');
 assert.equal(fallback.iceTransportPolicy, 'all', 'failure on TCP can try all paths again');
 assert.equal(newNetwork.iceTransportPolicy, 'all', 'a new default network must get its own direct connectivity check');
+
+async function verifyRelayDelay() {
+    const direct = 'a=candidate:1 1 udp 100 192.0.2.1 5277 typ srflx\r\n';
+    const relay = 'a=candidate:2 1 udp 10 192.0.2.3 5280 typ relay\r\n';
+    const header = 'm=video 9 UDP/TLS/RTP/SAVPF 102\r\na=ice-ufrag:fixture\r\n';
+    const sdp = header + direct + relay + 'a=end-of-candidates\r\n';
+    const added = [];
+    let answer, timer;
+    const peer = {
+        signalingState: 'stable', localDescription: { sdp: direct + relay },
+        getConfiguration() { return { iceTransportPolicy: 'all' }; },
+        setRemoteDescription(description) { answer = description.sdp; },
+        addIceCandidate(item) { added.push(item); }
+    };
+    const runtime = vm.createContext({
+        window: {}, document: { querySelector: () => ({}) }, peer,
+        setTimeout(handler, ms) { assert.equal(ms, 1200); timer = handler; }, clearTimeout() {}
+    });
+    vm.runInContext(script + '\nsession = { id: 1, peer };', runtime);
+    await runtime.window.acceptReceiverAnswer(1, sdp);
+    assert.equal(answer, header + direct);
+    assert.equal(added.length, 0);
+    await timer();
+    assert.deepEqual(JSON.parse(JSON.stringify(added)), [{ candidate: relay.slice(2).trim(), sdpMLineIndex: 0 }, null]);
+    await runtime.window.acceptReceiverAnswer(1, sdp);
+    vm.runInContext("session.remoteSDP = 'new generation';", runtime);
+    await timer();
+    assert.equal(added.length, 2, 'never add stale candidates after a restart');
+    await runtime.window.acceptReceiverAnswer(1, header + relay);
+    assert.equal(answer, header + relay, 'relay-only answers need no wait');
+    peer.localDescription.sdp = relay;
+    await runtime.window.acceptReceiverAnswer(1, sdp);
+    assert.equal(answer, sdp, 'relay-only controllers need no wait');
+}
 
 async function verifyEarlyCandidates() {
     const listeners = new Map();
@@ -446,7 +501,7 @@ async function verifyRestartRollback() {
         RomateLink: { report: (_, state) => statuses.push(state), sendRestart: (_, round) => offers.push(round) },
         setTimeout, clearTimeout
     });
-    vm.runInContext(script + `\nsession = { id: 2, peer, restartRound: 1, restartPreparing: true, recovering: 5000 };`, runtime);
+    vm.runInContext(script + `\nsession = { id: 2, peer, restartRound: 1, restartPreparing: true, recovering: 5000, retriedDirect: true };`, runtime);
     await runtime.window.createReceiverRestart(2, 1, [{ urls: ['turn:relay.test'] }]);
     assert.equal(peer.signalingState, 'stable', 'roll back an empty relay and then an empty direct offer');
     assert.equal(vm.runInContext('session.restartRound', runtime), 0);
@@ -460,7 +515,7 @@ async function verifyRestartRollback() {
 
 // A promise pending on a mocked timer alone would let Node exit successfully.
 const deadline = setTimeout(() => { throw new Error('Receiver recovery test did not settle'); }, 10000);
-Promise.all([verifyEarlyCandidates(), verifyWindowsDecoderProbes(), verifyVideoStart(), verifyRestartRollback()])
+Promise.all([verifyRelayDelay(), verifyEarlyCandidates(), verifyWindowsDecoderProbes(), verifyVideoStart(), verifyRestartRollback()])
     .then(() => console.log('Verified ICE gathering, rollback, decoder probes, startup and session recovery.'))
     .catch(error => {
         console.error(error);
@@ -577,4 +632,16 @@ assert.deepEqual(rescues(), [], 'high decode load alone or a brief backlog must 
 decoding(80, 40, 3);
 assert.deepEqual(rescues(), ['quality/stalled/1', 'quality/stalled'],
     'a saturated decoder losing half its input cadence must recover before the queue freezes');
+context.freezeMessages.length = 0;
+testReceiver.displayWaiting = false;
+testReceiver.nextRescueAt = 0;
+trickle(0, 0, 2, 'new-pair');
+assert.deepEqual(context.freezeMessages, [], 'a motionless desktop must not trigger network backoff');
+video.nackCount += 60;
+trickle(0, 25, 1, 'new-pair');
+assert.deepEqual(context.freezeMessages, ['quality/net/200/30/-1/44/-1'],
+    'loss with no completed frames reports congestion immediately, without inventing a buffer delay');
+video.nackCount += 60;
+trickle(0, 25, 1, 'new-pair');
+assert.deepEqual(rescues(), ['quality/stalled/1', 'quality/stalled'], 'sustained heavy loss must not wait for the normal stall timeout');
 assert.ok(context.freezeMessages.every(packet => packet.length <= 48));

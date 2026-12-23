@@ -388,6 +388,66 @@ def verify_primary_clicks(adb_command, allow_control, video_bounds, send, positi
         target.destroy()
 
 
+def verify_privacy(find_node, tap, host):
+    # Inspect only windows created by this test process. The status area
+    # must remain interactive and the panes must not be in the capture.
+    import ctypes as c
+    from ctypes import wintypes as w
+    win = c.windll.user32
+    win.GetDlgItem.restype = w.HWND
+
+    def windows():
+        found = {}
+
+        @c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+        def visit(hw, _):
+            owner = w.DWORD()
+            win.GetWindowThreadProcessId(w.HWND(hw), c.byref(owner))
+            if owner.value == host.pid and win.IsWindowVisible(w.HWND(hw)):
+                name = c.create_unicode_buffer(128)
+                win.GetClassNameW(w.HWND(hw), name, len(name))
+                found.setdefault(name.value, []).append(w.HWND(hw))
+            return True
+
+        if not win.EnumWindows(visit, 0):
+            raise RuntimeError("could not enumerate test windows")
+        return found
+
+    def button(text, enabled=True):
+        return find_node(lambda item: item.get("text") == text and item.get("enabled") == str(enabled).lower(), 15)
+
+    open_session_drawer(find_node, tap)
+    control = find_node(lambda item: item.get("content-desc", "").startswith("控制模式 · "))
+    if control.get("text") == "仅观看":
+        tap(control)
+        tap(find_node(lambda item: item.get("text") == "触屏" and item.get("checkable") == "true"))
+    for attempt in range(2):
+        tap(button("开启隐私屏"))
+        button("关闭隐私屏")
+        found = windows()
+        panes = found.get("RomatePrivacyScreen", [])
+        if len(panes) != win.GetSystemMetrics(80) or not panes or len(found.get("RomateActiveControl", [])) != 1:
+            raise RuntimeError("missing per-display curtains or control status")
+        for pane in panes:
+            affinity = w.DWORD()
+            if not win.GetWindowDisplayAffinity(pane, c.byref(affinity)) or affinity.value != 0x11:
+                raise RuntimeError("a privacy pane was not excluded from remote capture")
+        status = found["RomateActiveControl"][0]
+        leave = win.GetDlgItem(status, 101)
+        if not leave or not win.GetDlgItem(status, 102):
+            raise RuntimeError("local privacy controls missing")
+        if attempt == 0:
+            tap(button("关闭隐私屏"))
+            button("开启隐私屏")
+        else:
+            if not win.PostMessageW(w.HWND(leave), 0xf5, 0, 0):
+                raise RuntimeError("could not use the test host's local exit button")
+            button("本机已退出隐私屏", False)
+        if windows().get("RomatePrivacyScreen"):
+            raise RuntimeError("a privacy pane remained after exit")
+    print("Android verified privacy on every Windows display, remote off and final local exit.", flush=True)
+
+
 def verify_control(adb, find_node, tap, host, dimensions, virtual_input=False):
     # 只把可复验的测试文字和鼠标动作发送到受控的本地测试窗口。
     from ctypes import Structure, byref, c_long, c_void_p, windll
@@ -443,8 +503,8 @@ def verify_control(adb, find_node, tap, host, dimensions, virtual_input=False):
     # 捕获坐标对应物理主显示器，验证器也使用物理像素。
     win.SetProcessDpiAwarenessContext(c_void_p(-4))
 
-    def video_point(point):
-        x1, y1, x2, y2 = bounds(video_box())
+    def video_point(point, box=None):
+        x1, y1, x2, y2 = bounds(box or video_box())
         width, height = win.GetSystemMetrics(0), win.GetSystemMetrics(1)
         video_width, video_height = dimensions
         scale = min((x2 - x1) / video_width, (y2 - y1) / video_height)
@@ -474,9 +534,9 @@ def verify_control(adb, find_node, tap, host, dimensions, virtual_input=False):
         with subprocess.Popen(["powershell.exe", "-NoProfile", "-STA", "-File", str(runner),
                                "-EventLog", str(events)], creationflags=subprocess.CREATE_NO_WINDOW) as target:
             try:
+                # A test interrupted while viewing leaves this preference on the emulator.
+                set_control_mode("触屏")
                 if virtual_input:
-                    # Restore the isolated emulator's input settings before coordinate testing.
-                    set_control_mode("触屏")
                     set_mouse_mapping("标准左右键")
                     tap(find_node(lambda item: item.get("text") == "关闭设置"))
                 window = await_event(lambda entries: next((x for x in entries if x.startswith("window ")), None))
@@ -493,7 +553,8 @@ def verify_control(adb, find_node, tap, host, dimensions, virtual_input=False):
                                 and win.GetAncestor(win.WindowFromPoint(point), 2) == handle):
                             return point
 
-                for offset in (None, (.45, .35), (.1, .6), (.5, .65)):
+                box = video_box()
+                for offset in ((.32, .32), (.1, .6), (.5, .65), None):
                     if offset is not None:
                         win.SetWindowPos(c_void_p(handle), c_void_p(-1),
                                          int(win.GetSystemMetrics(0) * offset[0]),
@@ -504,10 +565,10 @@ def verify_control(adb, find_node, tap, host, dimensions, virtual_input=False):
                         break
                 if desktop_point is None:
                     raise RuntimeError(f"the Windows test editor is obscured at {window_rect(handle)}")
-                center = video_point(desktop_point)
+                center = video_point(desktop_point, box)
                 if win.GetAncestor(win.WindowFromPoint(desktop_point), 2) != handle:
                     raise RuntimeError("the Windows test target is obscured")
-                # A real mouse press positions the cursor. Touch gestures use relative movement.
+                # A physical mouse enters relative touchpad mode.
                 adb("shell", "input", "mouse", "tap", *center)
                 await_event(lambda entries: "left-up" in entries)
                 if win.GetForegroundWindow() != handle:
@@ -531,6 +592,63 @@ def verify_control(adb, find_node, tap, host, dimensions, virtual_input=False):
                 if cursor_position() != settled or read_events().count("left-down") != before:
                     raise RuntimeError("the Windows cursor jumped or pressed a button after the swipe")
                 print("The relative touch swipe ended at a stable Windows cursor position without dragging.", flush=True)
+                set_control_mode("触屏")
+                touch_box = video_box()
+                center = video_point(desktop_point, touch_box)
+                if win.GetAncestor(win.WindowFromPoint(desktop_point), 2) != handle:
+                    raise RuntimeError("the Windows test editor is obscured")
+                before = read_events().count("left-up")
+                pressed = threading.Event()
+                finished = threading.Event()
+
+                def poll_left():
+                    while not finished.wait(.005):
+                        if win.GetAsyncKeyState(1) & 0x8000:
+                            pressed.set()
+
+                sampler = threading.Thread(target=poll_left, daemon=True)
+                sampler.start()
+                try:
+                    adb("shell", "input", "tap", *center)
+                    await_event(lambda entries: entries.count("left-up") > before)
+                finally:
+                    finished.set()
+                    sampler.join(timeout=1)
+                if not pressed.is_set():
+                    raise RuntimeError("the tap was not visible to a Windows button-state poller")
+                print("Windows asynchronous mouse state observed during tap.", flush=True)
+                positioned = cursor_position()
+                if abs(positioned[0] - desktop_point.x) > 15 or abs(positioned[1] - desktop_point.y) > 15:
+                    raise RuntimeError("the direct tap used the old mouse position")
+                delta = -1 if desktop_point.x > (window_rect(handle)[0] + window_rect(handle)[2]) / 2 else 1
+                dest = Point(desktop_point.x + delta * 150, desktop_point.y)
+                if win.GetAncestor(win.WindowFromPoint(dest), 2) != handle:
+                    raise RuntimeError("the Windows drag target is obscured")
+                before = read_events()
+                adb("shell", "input", "swipe", *center, *video_point(dest, touch_box), "160")
+                after = await_event(lambda entries: entries if entries.count("left-up") > before.count("left-up") else None)
+                presses = after.count("left-down") - before.count("left-down")
+                endpoint = cursor_position()
+                held = bool(win.GetAsyncKeyState(1) & 0x8000)
+                if presses != 1 or abs(endpoint[0] - dest.x) > 15 or abs(endpoint[1] - dest.y) > 15 or held:
+                    raise RuntimeError(f"swipe to {(dest.x, dest.y)} ended at {endpoint}, presses={presses}, held={held}")
+                print("Touch mode targeted the editor and dragged immediately with a matching release.", flush=True)
+                set_control_mode("仅观看")
+                if win.GetAncestor(win.WindowFromPoint(desktop_point), 2) != handle:
+                    raise RuntimeError("the Windows test editor is obscured before the view-only tap")
+                before = read_events()
+                fixed = cursor_position()
+                adb("shell", "input", "tap", *center)
+                time.sleep(.35)
+                changed = read_events() != before
+                moved = cursor_position() != fixed
+                if changed or moved:
+                    raise RuntimeError(f"input detected during view-only check: test events changed={changed}, "
+                                       f"pointer moved={moved}, editor focused={win.GetForegroundWindow() == handle}")
+                set_control_mode("键鼠")
+                print("View-only mode did not move or click the Windows cursor.", flush=True)
+                if win.GetAncestor(win.WindowFromPoint(desktop_point), 2) != handle:
+                    raise RuntimeError("the Windows test editor is obscured after switching modes")
                 adb("shell", "input", "mouse", "tap", *center)
 
                 if virtual_input:
@@ -575,8 +693,7 @@ def verify_control(adb, find_node, tap, host, dimensions, virtual_input=False):
                             raise RuntimeError("the Windows test target is obscured")
                         adb("shell", "input", "mouse", "tap", *center)
                         set_control_mode(mode)
-                        x1, y1, x2, y2 = bounds(video_box())
-                        touch = (str((x1 + x2) // 2), str((y1 + y2) // 2))
+                        touch = video_point(desktop_point)
                         before = read_events()
                         adb("shell", "input", "swipe", *touch, *touch, "750")
                         after = await_event(lambda entries: entries if
@@ -588,6 +705,21 @@ def verify_control(adb, find_node, tap, host, dimensions, virtual_input=False):
                         raise RuntimeError("Android requested system haptic feedback for a remote long press")
                     set_control_mode("触屏")
                     print("Long presses sent only right clicks without system haptics in both touch modes.", flush=True)
+                    # Close only the isolated test form. Confirm HTCLOSE on
+                    # its non-client title bar before sending any input.
+                    left, top, right, bottom = window_rect(handle)
+                    scale = (right - left) / 636
+                    close_point = Point(right - round(31 * scale), top + round(19 * scale))
+                    close_tap = video_point(close_point)
+                    hit = c_void_p()
+                    if (win.GetAncestor(win.WindowFromPoint(close_point), 2) != handle or
+                            not win.SendMessageTimeoutW(c_void_p(handle), 0x84, 0,
+                                close_point.x | close_point.y << 16, 2, 500, byref(hit)) or hit.value != 20):
+                        raise RuntimeError("isolated form close button could not be verified")
+                    adb("shell", "input", "tap", *close_tap)
+                    if target.wait(timeout=8) != 0:
+                        raise RuntimeError("remote click did not close the test window cleanly")
+                    print("Direct touch closed the isolated Windows form via its title bar.", flush=True)
                     return
                 center = video_point(desktop_point)
                 down, up = [read_events().count(event) for event in ("left-down", "left-up")]
@@ -647,6 +779,7 @@ def verify_quality(adb, find_node, tap, loss_host=None):
         before, start = decoded_frames()
         time.sleep(6)
         after, end = decoded_frames()
+        print(f"Android decoded frames {before} to {after} over {end - start:.2f} s.", flush=True)
         return (after - before) / (end - start)
 
     change_setting("画质", "流畅")
@@ -659,8 +792,31 @@ def verify_quality(adb, find_node, tap, loss_host=None):
     high = fps()
     if not 9 <= low <= 20 or not 20 <= high <= 38 or high <= 1.3 * low:
         raise RuntimeError(f"Unexpected Android decode pacing: low={low:.1f}, high={high:.1f} FPS")
-    change_setting("画质", "自动")
-    change_setting("帧率", "自动")
+    open_quality()
+    tap(button("全部最高"))
+    time.sleep(1.5)
+    open_quality()
+    selected = find_node(lambda node: node.get("checked") == "true" and
+                         node.get("text") in ("清晰", "高清", "超清"))["text"]
+    tap(button("关闭"))
+    tap(button("帧率"))
+    expected = {"清晰": "30 FPS", "高清": "60 FPS", "超清": "120 FPS"}[selected]
+    if button(expected).get("checked") != "true":
+        raise RuntimeError("the high quality preset did not select the matching frame rate")
+    tap(button("关闭"))
+    tap(button("分辨率"))
+    if button("最高").get("checked") != "true":
+        raise RuntimeError("the high quality preset did not select the maximum resolution")
+    tap(button("关闭"))
+    print(f"Windows acknowledged Android's max preset: {selected} / {expected} / 最高.", flush=True)
+    open_quality()
+    tap(button("全部自动"))
+    time.sleep(1.5)
+    for menu in ("画质", "帧率", "分辨率"):
+        tap(button(menu))
+        if button("自动").get("checked") != "true":
+            raise RuntimeError(f"the automatic preset did not restore {menu}")
+        tap(button("关闭"))
     print(f"Android switched all quality modes without reconnecting; low={low:.1f}, high={high:.1f} decoded FPS.",
           flush=True)
     if loss_host is None:
@@ -974,6 +1130,7 @@ def main():
     parser.add_argument("--deny-session", action="store_true", help="verify the local window's refusal path")
     parser.add_argument("--stop-on-host", action="store_true", help="verify the local window's stop action")
     parser.add_argument("--control", action="store_true", help="test control with a dedicated Windows window")
+    parser.add_argument("--privacy", action="store_true", help="temporarily cover the supervised test desktop and verify local exit")
     parser.add_argument("--primary-clicks", action="store_true", help="verify Bluetooth and touch primary clicks in an isolated Windows test window")
     parser.add_argument("--mouse-hover", action="store_true", help="check button-free Bluetooth mouse movement on the isolated emulator")
     parser.add_argument("--mouse-latency", action="store_true", help="measure approved Bluetooth report to Windows cursor latency")
@@ -1008,6 +1165,8 @@ def main():
     args = parser.parse_args()
     if args.control and not args.desktop:
         parser.error("--control requires --desktop")
+    if args.privacy and (not args.desktop or args.control):
+        parser.error("--privacy requires a separate --desktop run")
     if args.diagnostics and (args.control or args.deny_session or args.expect_revoked or (args.loss_seconds or 0) >= 25):
         parser.error("--diagnostics requires a regular connected session and clean disconnect")
     if (args.mouse_hover or args.primary_clicks or args.mouse_latency) and not args.desktop:
@@ -1118,14 +1277,21 @@ def main():
 
     def paste(invitation):
         tap(find_node(lambda n: n.get("class") == "android.widget.EditText", 12))
+        # The first key events can race the recreated input connection after
+        # rotating or resizing the AVD. Never print invitation credentials.
+        wait_for_ime(adb, True)
         try:
-            adb("shell", "input", "text", invitation.replace(" ", "%s"))
+            for offset in range(0, len(invitation), 28):
+                adb("shell", "input", "text", invitation[offset:offset+28].replace(" ", "%s"))
+            find_node(lambda n: n.get("class") == "android.widget.EditText" and
+                      len(n.get("text", "")) == len(invitation), 6)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
             raise RuntimeError("could not enter the invitation on the Android emulator") from None
         adb("shell", "input", "keyevent", "KEYCODE_BACK")
+        wait_for_ime(adb, False)
         tap(find_node(lambda n: n.get("text") == "连接" and n.get("enabled") == "true", 12))
 
-    allow_control = args.control or args.session_ui or args.routed_audio or args.mouse_latency
+    allow_control = args.control or args.session_ui or args.routed_audio or args.mouse_latency or args.privacy
     original_mute = None
     if args.manual_route and not args.routed_audio:
         parser.error("--manual-route requires --routed-audio")
@@ -1337,6 +1503,8 @@ def main():
                                   udp_host if args.resolution_loss else None)
             if args.session_ui:
                 verify_session_ui(adb, find_node, tap, args.virtual_ui)
+            if args.privacy:
+                verify_privacy(find_node, tap, host)
             if args.displays:
                 verify_display_switch(find_node, tap)
             clipboard_epoch = None
