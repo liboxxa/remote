@@ -1016,6 +1016,26 @@ def verify_60_fps(find_node, tap, resolution, quality):
     print(f"Android returned to {restored:.1f} decoded FPS without reconnecting.", flush=True)
 
 
+def restore_rotation(adb, rotation, automatic):
+    # Android can finish applying a rotation after the settings command
+    # returns. Check both values again after the display has settled.
+    original = {"user_rotation": rotation, "accelerometer_rotation": automatic}
+    for _ in range(3):
+        for setting, value in original.items():
+            if value == "null":
+                adb("shell", "settings", "delete", "system", setting)
+            else:
+                adb("shell", "settings", "put", "system", setting, value)
+        for _ in range(2):
+            time.sleep(.4)
+            if any(adb("shell", "settings", "get", "system", key).strip() != value
+                   for key, value in original.items()):
+                break
+        else:
+            return
+    raise RuntimeError("The isolated emulator did not retain its original rotation settings")
+
+
 def verify_session_ui(adb, find_node, tap, virtual_ui=False):
     def button(label):
         try:
@@ -1091,11 +1111,7 @@ def verify_session_ui(adb, find_node, tap, virtual_ui=False):
         tap(button("全屏"))
         tap(button("关闭设置"))
     finally:
-        for setting, value in (("user_rotation", rotation), ("accelerometer_rotation", automatic)):
-            if value == "null":
-                adb("shell", "settings", "delete", "system", setting)
-            else:
-                adb("shell", "settings", "put", "system", setting, value)
+        restore_rotation(adb, rotation, automatic)
     print("Android switched input modes and survived rotation in the same full-screen session.", flush=True)
 
 
