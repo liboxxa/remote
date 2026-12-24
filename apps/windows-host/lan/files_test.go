@@ -20,7 +20,7 @@ func TestFileTransferThroughReliableChannel(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	ip := net.IPv4(127, 0, 0, 1)
-	host, err := newLANPeer(ip)
+	host, err := newLANPeer(ip, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +31,7 @@ func TestFileTransferThroughReliableChannel(t *testing.T) {
 	defer files.close()
 	host.OnDataChannel(files.bind)
 	files.start()
-	guest, err := newLANPeer(ip)
+	guest, err := newLANPeer(ip, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

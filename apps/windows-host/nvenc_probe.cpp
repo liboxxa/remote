@@ -158,6 +158,7 @@ struct StreamQuality {
     unsigned rate = defaultQuality;
     unsigned fps = defaultQuality;
     unsigned resolution = 2;
+    unsigned ceiling = 0;
     bool operator==(const StreamQuality&) const = default;
 };
 
@@ -182,7 +183,12 @@ void readCommands(HANDLE input, unsigned modes, bool independent, bool resize, S
     if (ReadFile(input, buffer.data(), std::min(available, static_cast<DWORD>(buffer.size())), &received, nullptr)) {
         for (DWORD index = 0; index < received; ++index) {
             const char command = buffer[index];
-            if (command >= '0' && command <= '4' && supported(command - '0')) {
+            if (independent && (static_cast<unsigned char>(command) & 0x80u)) {
+                // Private pipe only. Zero restores the selected tier. The first
+                // 16 Mbps use quarter-Mbps steps, above that whole Mbps.
+                const auto limit = static_cast<unsigned char>(command) & 0x7fu;
+                requested.ceiling = limit <= 64 ? limit * 250'000u : (limit - 48u) * 1'000'000u;
+            } else if (command >= '0' && command <= '4' && supported(command - '0')) {
                 requested.rate = requested.fps = static_cast<unsigned>(command - '0');
             } else if (independent && command >= 'A' && command <= 'E' && supported(command - 'A')) {
                 requested.rate = static_cast<unsigned>(command - 'A');
@@ -479,6 +485,16 @@ Quality streamQuality(unsigned modes, unsigned rate, unsigned fps) {
     return {qualities[rate].bitrate, qualities[fps].fps};
 }
 
+Quality effectiveQuality(unsigned modes, const StreamQuality& settings) {
+    auto quality = streamQuality(modes, settings.rate, settings.fps);
+    if (settings.rate == 0 && settings.resolution < 2) {
+        const auto divisor = settings.resolution == 0 ? 8u : 3u;
+        quality.bitrate = std::max(180'000u, quality.bitrate / divisor);
+    }
+    if (settings.ceiling) quality.bitrate = std::min(quality.bitrate, settings.ceiling);
+    return quality;
+}
+
 bool reconfigure(NvSession& session, Quality quality, FrameSize size) {
     auto config = session.config;
     applyRate(config, quality);
@@ -732,7 +748,7 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
     const auto requestedMode = [commands](const wchar_t* name) { return commands && enabled(name); };
     const bool highRefreshRequested = requestedMode(L"ROMATE_VIDEO_HFR");
     const bool fullHDRequested = requestedMode(L"ROMATE_VIDEO_FHD");
-    const bool idlePacing = (desktop || idlePattern) && requestedMode(L"ROMATE_VIDEO_IDLE");
+    const bool idlePacing = (desktop || idlePattern || mode == Mode::textPatternStream) && requestedMode(L"ROMATE_VIDEO_IDLE");
     const bool independent = requestedMode(L"ROMATE_VIDEO_SETTINGS");
     const bool ultraHDRequested = independent && requestedMode(L"ROMATE_VIDEO_UHD");
     const bool ultraHD60Requested = ultraHDRequested && requestedMode(L"ROMATE_VIDEO_UHD60");
@@ -934,6 +950,7 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
     bool skipped = false;
     auto nextFrame = start;
     auto lastIdr = start;
+    auto lastIdle = start;
     auto lastChange = start;
     auto lastEncoded = start;
     std::chrono::nanoseconds lastInterval{}, clockDebt{};
@@ -949,16 +966,16 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
             if (requested != attempted) {
                 const bool newRateTarget = requested.rate != attempted.rate || requested.resolution != attempted.resolution;
                 attempted = requested;
-                Quality quality = streamQuality(modes, requested.rate, requested.fps);
-                if (resize && requested.rate == 0 && requested.resolution < 2) {
-                    const auto divisor = requested.resolution == 0 ? 8u : 3u;
-                    quality.bitrate = std::max(180'000u, quality.bitrate / divisor);
-                }
+                const auto quality = effectiveQuality(modes, requested);
                 const auto target = surfaces[requested.resolution].size;
                 const bool changeSize = requested.resolution != applied.resolution;
                 bool accepted = false;
                 if (requested != applied) {
-                    if (!software) {
+                    if (!changeSize && requested.fps == applied.fps &&
+                        quality.bitrate == effectiveQuality(modes, applied).bitrate) {
+                        // A changing network ceiling above the selected tier costs no encoder restart.
+                        accepted = true;
+                    } else if (!software) {
                         accepted = reconfigure(session, quality, target);
                     } else if (!changeSize && fallback->changeRate(quality.bitrate, quality.fps)) {
                         accepted = true;
@@ -1031,10 +1048,17 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
         }
         const auto now = Clock::now();
         if (updated) lastChange = now;
-        if (streaming && now - lastIdr >= std::chrono::seconds(stable ? 6 : 2)) {
+        const bool idle = idlePacing && automatic && now - lastChange >= idleAfter;
+        if (idle) lastIdle = now;
+        // Re-sending an identical large IDR can monopolize a narrow uplink.
+        // Only extend the timer with continuous confirmed decode progress.
+        // Leave the first input after a quiet spell free of an overdue IDR.
+        const bool quiet = idle || (lastIdle > start && now - lastIdle < std::chrono::seconds(1));
+        const auto refresh = std::chrono::seconds(!stable ? 2 : quiet ? 18 : 6);
+        if (streaming && now - lastIdr >= refresh) {
             forceIdr = true;
         }
-        if (idlePacing && automatic && !forceIdr && now - lastChange >= idleAfter &&
+        if (idle && !forceIdr &&
             now - lastEncoded < std::chrono::milliseconds(250)) {
             skipped = true;
             continue;

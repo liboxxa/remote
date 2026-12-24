@@ -66,8 +66,10 @@ final class SessionDiagnostics {
         metric(text, values, "decodedFps", "解码帧率", " FPS", 360, 1);
         metric(text, values, "renderedFps", "渲染帧率", " FPS", 360, 1);
         metric(text, values, "rttMs", "网络往返时间", " ms", 600_000, 0);
+        metric(text, values, "recentMinRttMs", "近 30 秒最低往返时间", " ms", 600_000, 0);
         metric(text, values, "jitterMs", "视频网络抖动", " ms", 600_000, 1);
         metric(text, values, "lossPercent", "最近采样视频丢包", "%", 100, 1);
+        metric(text, values, "nacksPerSecond", "视频重传请求", " 次/秒", 100_000, 1);
         metric(text, values, "videoKbps", "视频接收码率", " kbps", 1_000_000, 0);
         metric(text, values, "audioKbps", "音频接收码率", " kbps", 1_000_000, 0);
         metric(text, values, "decodeMs", "每帧平均解码耗时", " ms", 600_000, 1);

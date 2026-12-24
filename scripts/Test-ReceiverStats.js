@@ -74,6 +74,21 @@ assert.equal(report.decodedFps, 0, 'a late result must not count old frames agai
 assert.equal(report.videoKbps, 800);
 assert.equal(report.audioKbps, 0);
 
+stats.reset();
+function latency(timestamp, seconds, id = 'directPath') {
+    return stats.sample({ ...initial, timestamp }, audio, transport, { id, currentRoundTripTime: seconds }, local, remote);
+}
+assert.equal(latency(1000, 0.06).recentMinRttMs, null);
+report = latency(2000, 0.18);
+assert.equal(report.rttMs, 180, 'the displayed ICE RTT is still the latest actual reading');
+assert.equal(report.recentMinRttMs, 60);
+assert.equal(latency(1200, 0.001).recentMinRttMs, null);
+for (let stamp = 3000; stamp <= 33000; stamp += 1500) report = latency(stamp, 0.18);
+assert.equal(report.recentMinRttMs, 180, 'a previous low sample expires after 30 seconds');
+assert.equal(latency(34000, 0.35, 'anotherPath').recentMinRttMs, null);
+assert.equal(latency(35000, 0.36, 'anotherPath').recentMinRttMs, 350);
+assert.equal(latency(39000, 0.4, 'anotherPath').recentMinRttMs, null);
+
 const traffic = vm.runInNewContext(source + '\nnew ReceiverTraffic();');
 const paths = new Map([
     ['local', local], ['remote', remote], ['turn1', { candidateType: 'relay' }], ['turn2', { candidateType: 'relay' }]

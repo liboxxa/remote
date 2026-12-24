@@ -109,6 +109,31 @@ assert.equal(delayMessages.length, 5, 'intermittent losses and missing samples i
 delaySession.playoutSample = { ...good, decodedFps: 4 };
 updateDelay();
 assert.equal(delayMessages.at(-1), 'playout/fast', 'a static desktop can still be healthy');
+const distant = { ...good, rttMs: 170, decodedFps: 4, nacksPerSecond: 0, bufferMs: 98, jitterMs: 42 };
+delaySession.playoutSample = distant;
+updateDelay();
+assert.equal(delayMessages.at(-1), 'playout/av', 'clean, higher RTT still permits bounded interactive playout');
+delaySession.playoutSample = { ...distant, rttMs: 251, recentMinRttMs: 117 };
+updateDelay();
+assert.equal(delayMessages.at(-1), 'playout/av', 'a brief RTT spike should not refill the playout buffer');
+for (const patch of [{ nacksPerSecond: 3 }, { lossPercent: 0.1 }, { nacksPerSecond: null },
+    { rttMs: 251 }, { rttMs: 321, recentMinRttMs: 117 }, { rttMs: 280, recentMinRttMs: 265 },
+    { path: 'relay' }, { protocol: 'tcp' }, { jitterMs: 71 }, { bufferMs: null }]) {
+    delaySession.playoutSample = { ...distant, ...patch };
+    updateDelay();
+    assert.equal(delayMessages.at(-1), 'playout/auto');
+    delaySession.playoutSample = { ...distant };
+    updateDelay();
+    assert.equal(delayMessages.at(-1), 'playout/auto');
+    delaySession.playoutSample = { ...distant };
+    updateDelay();
+    assert.equal(delayMessages.at(-1), 'playout/av');
+}
+delaySession.input.active = false;
+updateDelay();
+assert.equal(delayMessages.at(-1), 'playout/auto', 'end the preference on loss of control');
+delaySession.input.active = true;
+updateDelay();
 receivers.push({ get jitterBufferTarget() { return null; }, set jitterBufferTarget(value) { throw new TypeError('read-only'); } });
 assert.doesNotThrow(updateDelay, 'an unsupported optional delay control must not block video reporting');
 

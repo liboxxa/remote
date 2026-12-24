@@ -14,7 +14,9 @@ import android.media.MediaFormat;
 import android.net.ConnectivityManager;
 import android.net.LinkProperties;
 import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
+import android.net.wifi.WifiManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -161,6 +163,8 @@ public class ControllerActivity extends Activity {
     private boolean recovering;
     private ConnectivityManager.NetworkCallback networkMonitor;
     private String networkPath;
+    private Network wifiNetwork;
+    private WifiManager.WifiLock interactiveWifi;
     private String startupInvitation;
 
     @Override
@@ -489,6 +493,7 @@ public class ControllerActivity extends Activity {
         if (desktopShown) return;
         if (diagnostics != null) diagnostics.event("收到首帧");
         desktopShown = true;
+        updateInteractiveWifi();
         progress.setVisibility(View.GONE);
         landing.setVisibility(View.GONE);
         receiver.setVisibility(View.VISIBLE);
@@ -779,6 +784,7 @@ public class ControllerActivity extends Activity {
         }
         setFullscreen(false);
         desktopShown = false;
+        updateInteractiveWifi();
         receiver.requestUnbufferedDispatch(InputDevice.SOURCE_CLASS_NONE);
         openSessionSettings(false);
         sessionSettings.setVisibility(View.GONE);
@@ -1197,11 +1203,54 @@ public class ControllerActivity extends Activity {
         copyRemoteText.setEnabled(receivedClipboard != null);
     }
 
+    // A sparse desktop can leave the radio asleep between input events.
+    // This is a foreground Wi-Fi hint, never a background CPU wake lock.
+    private void updateInteractiveWifi() {
+        boolean active = sessionResumed && desktopShown && wifiNetwork != null;
+        if (active == (interactiveWifi != null)) return;
+        try {
+            if (active) {
+                var manager = getApplicationContext().getSystemService(WifiManager.class);
+                if (manager == null) return;
+                var lock = manager.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "Romate:desktop");
+                lock.setReferenceCounted(false);
+                lock.acquire();
+                interactiveWifi = lock;
+            } else {
+                interactiveWifi.release();
+                interactiveWifi = null;
+            }
+        } catch (RuntimeException unavailable) {
+            // Unsupported vendor implementations must not interrupt sharing or input release.
+            Log.w("RomateNetwork", "Wi-Fi latency hint unavailable");
+        }
+    }
+
     @Override
     protected void onStart() {
         super.onStart();
         var connectivity = getSystemService(ConnectivityManager.class);
         networkMonitor = new ConnectivityManager.NetworkCallback() {
+            @Override
+            public void onCapabilitiesChanged(Network network, NetworkCapabilities capabilities) {
+                boolean wifi = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
+                runOnUiThread(() -> {
+                    if (networkMonitor != this) return;
+                    wifiNetwork = wifi ? network : null;
+                    updateInteractiveWifi();
+                });
+            }
+
+            @Override
+            public void onLost(Network network) {
+                runOnUiThread(() -> {
+                    if (networkMonitor == this && network.equals(wifiNetwork)) {
+                        wifiNetwork = null;
+                        updateInteractiveWifi();
+                    }
+                });
+            }
+
             @Override
             public void onLinkPropertiesChanged(Network network, LinkProperties properties) {
                 String path = network.getNetworkHandle() + "/" + properties.getLinkAddresses().stream()
@@ -1225,6 +1274,7 @@ public class ControllerActivity extends Activity {
     protected void onResume() {
         super.onResume();
         sessionResumed = true;
+        updateInteractiveWifi();
         if (current != null) {
             syncLocalControl();
             syncClipboardPreference();
@@ -1235,6 +1285,7 @@ public class ControllerActivity extends Activity {
     @Override
     protected void onPause() {
         sessionResumed = false;
+        updateInteractiveWifi();
         setClipboardSync(false);
         if (current != null) {
             syncLocalControl();
@@ -1248,6 +1299,8 @@ public class ControllerActivity extends Activity {
         var monitor = networkMonitor;
         networkMonitor = null;
         networkPath = null;
+        wifiNetwork = null;
+        updateInteractiveWifi();
         if (monitor != null) getSystemService(ConnectivityManager.class).unregisterNetworkCallback(monitor);
         if (current != null && !files.isPicking()) {
             stop("已断开。", "离开会话页面");

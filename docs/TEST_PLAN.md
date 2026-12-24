@@ -1,5 +1,13 @@
 # 测试计划
 
+## 0.1.53 弱网直连
+
+1. 执行 `go test ./apps/windows-host/lan -run 'TestDelivery|TestFramePacing|TestBudgetPreserves|TestLongRTTStill|TestSuddenSlowdown|TestEstablishedStream' -count=5`。核对协商后的扩展、序号回绕、缺失和合并的反馈、单次调度停顿、限速及恢复、换路重置、手选保护和取消等待。全量复跑 `go test -count=1 ./...`、`go test -race -count=1 ./...` 及 `go vet ./...`。
+2. 用 Node 分别执行 `scripts/Test-ReceiverStats.js`、`scripts/Test-ReceiverRecovery.js` 和 `scripts/Test-DesktopInput.js`。验证最近最低值的过期与换路重置、保留当前 RTT、播放偏好的进入与退出、失去控制后恢复自适应播放。
+3. 在装有 NVENC 的 Windows 上执行 `python scripts/Test-NvencStream.py --encoder <采集器> --idle --independent --stable-gop --resolution --slow-pipe`。检查运动文字的 1 Mbps 目标与解除上限，稳定静止刷新、主动 IDR 以及慢读时钟。另测 `--software --shared-cpu --slow-pipe`。用 `Test-NvencTextQuality.py <前版本> <本版本> --ffmpeg <路径>` 及追加 `--motion` 比较同档文字细节。
+4. 在专用 Android 模拟器上使用合成文字与虚拟键鼠，正常审批后确认直连。仅对测试进程的 UDP 出站流量施加限速和排队，按[实测条件](PERFORMANCE.md#0153-弱网直连实测)比较静止、变化、突降、恢复各阶段。分开记录队列、ICE RTT、心跳和播放缓冲。观察前台 Wi-Fi 锁、切换默认网络和断开后的释放。正式发布包不得包含限速、虚拟输入或采样插桩。
+5. 真机异地复测时双方升级后重连，选择「全部自动」。在静止桌面十秒、滚动文字二十秒、再静止十秒三个阶段，记录当前与近 30 秒最低 RTT、路径、视频码率、重传、缓冲及分辨率。复测 Wi-Fi 与蜂窝，不收集账号、设备号或地址。
+
 ## Windows 连接请求按钮
 
 运行 `Build-WindowsDesktop.ps1 -Smoke`，在独立目录启动测试程序。使用四项权限的申请，分别布置 624×461、784×521 和 624×400 三种客户区。核对顶部的八位核对码和滚至底部的文件权限可见。「拒绝」和「允许连接」上、中、下三个位置均应命中对应按钮或其子控件。下一次申请应回到核对码，既有权限默认值和一次性授权语义保持不变。另测一项和三项权限及较长的设备名称。

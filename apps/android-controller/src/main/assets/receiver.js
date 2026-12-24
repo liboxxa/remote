@@ -80,8 +80,19 @@ window.setReceiverPrivacy = function (id, enabled) {
 
 function updatePlayout(receiver) {
     const sample = receiver.playoutSample;
+    // Distance alone need not add a second, receiver-side delay. On a longer
+    // direct route retain up to 100 ms for playout, only with clean delivery.
+    const measured = Number.isFinite(sample?.rttMs) && Number.isFinite(sample.jitterMs);
+    // Do not refill the jitter buffer when a single clean sample straddles
+    // the threshold. A path change also clears the recent minimum.
+    const retain = receiver.playoutMode === 'av' && Number.isFinite(sample?.recentMinRttMs) &&
+        sample.recentMinRttMs <= 250;
+    const bounded = measured && sample.rttMs <= (retain ? 320 : 250) && sample.lossPercent === 0 &&
+        Number.isFinite(sample.nacksPerSecond) && sample.nacksPerSecond <= 2 &&
+        Number.isFinite(sample.bufferMs) && sample.jitterMs <= 70;
+    const fast = measured && sample.rttMs <= 80 && sample.jitterMs <= 20;
     const healthy = sample?.path === 'direct' && sample.protocol === 'udp' && sample.decodedFps > 0 &&
-        sample.rttMs !== null && sample.rttMs <= 80 && sample.jitterMs !== null && sample.jitterMs <= 20 &&
+        (fast || bounded) &&
         sample.lossPercent !== null && sample.lossPercent <= 0.5 &&
         !(sample.nacksPerSecond >= 20 && sample.bufferMs >= 30 ||
             sample.nacksPerSecond >= 40 && sample.bufferMs >= 15);
@@ -95,7 +106,7 @@ function updatePlayout(receiver) {
     receiver.lastPlayoutSample = sample;
     let mode = 'auto';
     if (healthy && !receiver.playoutRecoveryWindows && receiver.input.active && !receiver.recovering)
-        mode = receiver.playAudio ? 'av' : 'fast';
+        mode = receiver.playAudio || !fast ? 'av' : 'fast';
     const target = mode === 'auto' ? null : 0;
     for (const track of receiver.peer.getReceivers()) {
         // Older Chromium versions expose the preference in seconds. Both accept zero and null.

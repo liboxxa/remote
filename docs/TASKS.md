@@ -6,6 +6,8 @@
 
 | 优先级 | 任务 | 状态 | 验收或依赖 |
 | --- | --- | --- | --- |
+| P0 | 0.1.53 直连延迟与自动画质 | VERIFIED | [弱网直连实测](PERFORMANCE.md#0153-弱网直连实测)、[回归步骤](TEST_PLAN.md#0153-弱网直连) |
+| P0 | 0.1.53 双端签发、回读和覆盖安装 | IN_PROGRESS | Windows 安装器、Android 同签名覆盖和现行渠道签名清单 |
 | P0 | 0.1.52 Windows 连接申请与双端发布 | VERIFIED | [窗口操作与滚动](PERFORMANCE.md#0152-连接请求窗口)、[公网验签及覆盖安装](PERFORMANCE.md#2026-12-24--0152-发布核验) |
 | P0 | 0.1.51 双端发布与升级 | VERIFIED | [公网验签、空闲自动更新、Android 系统升级、跨版本和公网信令](PERFORMANCE.md#2026-12-24--0151-发布核验) |
 | P0 | 0.1.51 双端打洞、弱网、Android 三种模式、最高档及 Windows 点击 | VERIFIED | 双 NAT、受控丢包、混合 DPI、普通窗口关闭及 NVENC 码流实测见[性能记录](PERFORMANCE.md#0151-直连与交互实测) |

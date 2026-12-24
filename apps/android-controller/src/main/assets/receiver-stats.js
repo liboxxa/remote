@@ -7,15 +7,20 @@ class ReceiverStats {
         this.previousVideo = null;
         this.previousAudio = null;
         this.previousPair = null;
+        this.recentRtt = [];
     }
 
     sample(video, audio, transport, pair, local, remote) {
         const videoDelta = statsDelta(video, this.previousVideo);
         const audioDelta = statsDelta(audio, this.previousAudio);
         const samePair = pair && pair.id === this.previousPair;
+        const rttMs = statsNumber(pair?.currentRoundTripTime * 1000);
         // A delayed getStats result must not move the baseline back and count
         // the same frames twice when decoding stalls in the next window.
         if (!videoDelta.stale) {
+            if (!samePair || !Number.isFinite(videoDelta.elapsed)) this.recentRtt = [];
+            this.recentRtt = this.recentRtt.filter(entry => video.timestamp - entry.at <= 30_000).slice(-29);
+            if (pair?.id && rttMs !== null) this.recentRtt.push({ at: video.timestamp, value: rttMs });
             this.previousVideo = video;
             this.previousPair = pair?.id;
         }
@@ -35,7 +40,9 @@ class ReceiverStats {
             path,
             protocol: ['udp', 'tcp', 'tls'].includes(protocol) ? protocol : '',
             family,
-            rttMs: statsNumber(pair?.currentRoundTripTime * 1000),
+            rttMs,
+            recentMinRttMs: !videoDelta.stale && this.recentRtt.length > 1
+                ? Math.min(...this.recentRtt.map(entry => entry.value)) : null,
             jitterMs: statsNumber(video.jitter * 1000),
             nacksPerSecond: statsNumber(1000 * videoDelta.read('nackCount') / videoDelta.elapsed),
             lossPercent: samePair && received >= 0 && lost >= 0 && received + lost > 0

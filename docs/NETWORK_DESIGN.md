@@ -12,6 +12,18 @@
 
 0.1.45 在候选收集超时时保留已经得到的可用地址，强制中继时仍要求有中继候选。连接选中公网或中继路径后，独立画质会话优先以低码率、低帧率和较小分辨率起播，再按接收统计升档。自动档在持续健康的 4K120 会话可逐级升至 60 和 120 FPS。大视频帧按每组 16 个 RTP 包分批发送，总间隔不超过半帧且最多 8 毫秒。NACK 重传历史增至 4096 包。
 
+## 0.1.53 直连时延与发送节奏
+
+左上角保留选定 ICE 候选对的 `currentRoundTripTime`。Android 诊断另列最近 30 秒同一路径的最低值及每秒视频 NACK。切换候选对、重置统计或间隔超过 3 秒后重建样本。最低值是近期参考值，不能单独推算输入到画面的总耗时。
+
+默认网络为 Wi-Fi 时，Android 在会话进入前台并出画面后通过 `WIFI_MODE_FULL_LOW_LATENCY` 请求降低无线省电等待。切换出 Wi-Fi、暂停或结束会话时释放。使用普通 `WAKE_LOCK` 权限，不持有 CPU 唤醒锁。系统、驱动和接入点决定能否生效，可能增加前台耗电。[Android 低延迟 Wi-Fi](https://source.android.com/docs/core/connect/wifi-low-latency)
+
+获准控制的 UDP 直连沿用低 RTT、低抖动下的快速呈现。较长的直连在 RTT ≤ 250 ms、抖动 ≤ 70 ms、零丢包、每秒 NACK ≤ 2、已知缓冲且解码持续时，也可请求 0–100 ms 的播放范围。已进入此模式且同路径近期最低 RTT ≤ 250 ms 时，容忍 RTT 暂时升到 320 ms，其他条件不变。恢复期间、仅观看和中继保持自适应，压力解除后要求两个不同的健康样本。此范围是给接收器的提示，实际缓冲仍以统计为准。
+
+主机在协商 `transport-cc` 后为音频、视频和重传分配共同的 16 位传输序号，保留最近 4096 个包的序号、发送时间、媒体时间戳和长度。RTCP 反馈须完整覆盖 4 至 512 个包，匹配两秒内的记录。仅使用同帧连续大包的到达间隔，忽略过时、重复、负间隔和时间戳合并导致的不足样本。至少有三个非零间隔且最大间隔超过次大值两倍时，用次大值修正单次停顿。计算时所用时长不低于实际发送时长和 1 ms。取最近五个估值的中位数，大幅升降需额外的分位数佐证。20 秒无有效反馈即失效，ICE 换路时清空，传输序号继续递增。估算使用已有媒体包，不额外发送测速流量。参考 [WebRTC 吞吐量估算](https://webrtc.googlesource.com/src/+/refs/heads/main/modules/congestion_controller/goog_cc/robust_throughput_estimator.cc)。
+
+小帧立即发送。估值低于 45 Mbps 时，大帧按每批 4 至 12 个包发送，单帧主动等待上限 320 ms，断开可取消。缺少估值或高速时沿用原分批策略。视频 RTP 封包为播放延迟和传输序号扩展预留 16 字节，添加两者后的 RTP 报文不超过 1200 字节。[WebRTC 分批发送](https://webrtc.googlesource.com/src/+/refs/heads/main/modules/pacing/g3doc/index.md) · [传输序号反馈格式](https://www.ietf.org/archive/id/draft-holmer-rmcat-transport-wide-cc-extensions-01.html)
+
 ## 会话流量统计
 
 安卓和 Windows 主控从 WebRTC 的 ICE 候选对采样双向字节数，Windows 被控端从 Pion 采样。会话期间按候选对累计增量，保留已结束路径的计数。直连只计入本次流量。每经一跳 TURN，将这一跳的入站和出站计入服务器流量估算。重连和切换路径保留本次累计量。 [WebRTC 计数口径](https://w3c.github.io/webrtc-stats/#dom-rtcicecandidatepairstats-bytesreceived)

@@ -192,7 +192,7 @@ func testNVENCWebRTC(t *testing.T, tier int, level, ceiling, highResolution stri
 	ctx, stop := context.WithTimeout(context.Background(), 18*time.Second)
 	defer stop()
 	address := net.IPv4(127, 0, 0, 1)
-	receiver, err := newLANPeer(address)
+	receiver, err := newLANPeer(address, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

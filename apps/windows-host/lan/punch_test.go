@@ -119,7 +119,7 @@ func runNATPunch(t *testing.T, outage, answerDelay time.Duration, offerRelay, wa
 			servers = append(servers, webrtc.ICEServer{URLs: []string{"turn:" + stunIP + ":3478?transport=udp"},
 				Username: "phone", Credential: "fixture"})
 		}
-		peer, err := newMediaPeer(settings, webrtc.Configuration{ICEServers: servers})
+		peer, err := newMediaPeer(settings, webrtc.Configuration{ICEServers: servers}, nil)
 		check(err)
 		return peer
 	}

@@ -57,6 +57,45 @@ def verify(encoder):
             child.terminate()
 
 
+def text_frame(child):
+    size, fps, _, rate = struct.unpack("<4I", child.stdout.read(16))
+    if not 0 < size <= 1024 * 1024 or fps != 2 or rate != 2:
+        raise RuntimeError("Invalid 1080p30 text frame or unrequested quality change")
+    data = child.stdout.read(size)
+    if len(data) != size:
+        raise RuntimeError("Truncated text fixture")
+    return size, {m[1][0] & 31 for m in re.finditer(rb"\x00\x00\x01(.)", data, re.S)}
+
+
+def verify_network_budget(encoder):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("ROMATE_VIDEO_")}
+    env.update(ROMATE_VIDEO_SETTINGS="1", ROMATE_VIDEO_FHD="1")
+    with subprocess.Popen([str(encoder), "--stream-test-motion-text"], env=env,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+        watchdog = threading.Timer(15, child.kill)
+        watchdog.start()
+        try:
+            if child.stdout.read(16) != struct.pack("<4sIII", b"RMA6", 1920, 1080, 1):
+                raise RuntimeError("Expected independent 1080p motion fixture")
+            lengths = []
+            for index in range(160):
+                if index in (0, 44, 104):
+                    child.stdin.write({0: b"g", 44: b"\x84", 104: b"\x80"}[index])
+                    child.stdin.flush()
+                size, types = text_frame(child)
+                if index > 0 and 5 in types:
+                    raise RuntimeError("Changing only the network ceiling forced an IDR")
+                lengths.append(size)
+            # Count complete motion cycles after each transition, not the first IDR.
+            before, limited, after = [sum(lengths[i:i+30]) * 8 / 1000 for i in (10, 60, 120)]
+            print(f"1080p30 motion before / 1 Mbps limit / restored: {before:.0f}/{limited:.0f}/{after:.0f} kbps.")
+            if not 0 < limited <= 2000 or min(before, after) < 2 * limited:
+                raise RuntimeError("The live bitrate ceiling did not take effect or did not clear")
+        finally:
+            watchdog.cancel()
+            child.terminate()
+
+
 def verify_stable_gop(encoder):
     env = {k: v for k, v in os.environ.items() if not k.startswith("ROMATE_VIDEO_")}
     env.update(ROMATE_VIDEO_SETTINGS="1", ROMATE_VIDEO_FHD="1")
@@ -69,22 +108,13 @@ def verify_stable_gop(encoder):
                 if struct.unpack("<4sIII", child.stdout.read(16)) != (b"RMA6", 1920, 1080, 1):
                     raise RuntimeError("Unexpected 1080p motion fixture header")
 
-                def frame():
-                    size, fps, _, rate = struct.unpack("<4I", child.stdout.read(16))
-                    if not 0 < size <= 1024 * 1024 or fps != 2 or rate != 2:
-                        raise RuntimeError("Invalid motion fixture frame")
-                    data = child.stdout.read(size)
-                    if len(data) != size:
-                        raise RuntimeError("Truncated motion fixture")
-                    return size, {m[1][0] & 31 for m in re.finditer(rb"\x00\x00\x01(.)", data, re.S)}
-
                 if stable:
                     child.stdin.write(b"g")
                     child.stdin.flush()
                 keys = []
                 total = 0
                 for i in range(195):
-                    size, types = frame()
+                    size, types = text_frame(child)
                     if 5 in types:
                         if not {7, 8} <= types:
                             raise RuntimeError("Missing parameter sets on periodic IDR")
@@ -96,15 +126,42 @@ def verify_stable_gop(encoder):
                 if stable:
                     child.stdin.write(b"i")
                     child.stdin.flush()
-                    if not any({5, 7, 8} <= frame()[1] for _ in range(5)):
+                    if not any({5, 7, 8} <= text_frame(child)[1] for _ in range(5)):
                         raise RuntimeError("Stable cadence delayed the explicit recovery IDR")
                     child.stdin.write(b"r")
                     child.stdin.flush()
-                    if not any({5, 7, 8} <= frame()[1] for _ in range(66)):
+                    if not any({5, 7, 8} <= text_frame(child)[1] for _ in range(66)):
                         raise RuntimeError("Encoder did not return to the short recovery cadence")
             finally:
                 watchdog.cancel()
                 child.terminate()
+
+    env["ROMATE_VIDEO_IDLE"] = "1"
+    with subprocess.Popen([str(encoder), "--stream-test-text"], env=env,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+        watchdog = threading.Timer(26, child.kill)
+        watchdog.start()
+        try:
+            if child.stdout.read(16) != struct.pack("<4sIII", b"RMA6", 1920, 1080, 1):
+                raise RuntimeError("Expected a static 1080p fixture")
+            child.stdin.write(b"g")
+            child.stdin.flush()
+            if not {5, 7, 8} <= text_frame(child)[1]:
+                raise RuntimeError("Missing initial IDR")
+            start = time.monotonic()
+            while 5 not in text_frame(child)[1]:
+                pass
+            interval = time.monotonic() - start
+            if not 17 <= interval <= 20:
+                raise RuntimeError(f"Unexpected quiet refresh interval: {interval:.2f}s")
+            print(f"Stable idle refresh after {interval:.2f}s.")
+            child.stdin.write(b"i")
+            child.stdin.flush()
+            if not any({5, 7, 8} <= text_frame(child)[1] for _ in range(3)):
+                raise RuntimeError("Quiet mode delayed the requested IDR")
+        finally:
+            watchdog.cancel()
+            child.terminate()
 
 
 def verify_rate_change(encoder):
@@ -644,6 +701,7 @@ if __name__ == "__main__":
         verify_idle(encoder)
     if args.independent:
         verify_rate_change(encoder)
+        verify_network_budget(encoder)
         verify_full_resolution(encoder, high_refresh=True, independent=True)
     if args.stable_gop:
         verify_stable_gop(encoder)

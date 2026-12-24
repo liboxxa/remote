@@ -60,6 +60,7 @@ func processEncoder(executable string, diagnostics io.Writer, options ...string)
 			}
 			requested, requestedRate, requestedResolution := qualityHigh, qualityHigh, 2
 			sentStatus, sentResolution := "", ""
+			var requestedLimit byte
 			var sentRevision uint64
 			idlePacing := true
 			stable := false
@@ -70,7 +71,7 @@ func processEncoder(executable string, diagnostics io.Writer, options ...string)
 				if applied < 0 {
 					return nil
 				}
-				var storage [6]byte
+				var storage [7]byte
 				command := storage[:0]
 				var pendingStatus string
 				var revision uint64
@@ -98,6 +99,10 @@ func processEncoder(executable string, diagnostics io.Writer, options ...string)
 				if modes&videoIndependent != 0 {
 					// Fixed-size RMA6 pictures also carry the encoder clock.
 					frame, _ := sample.Metadata.(videoFrameInfo)
+					if limit := quality.encoderLimit(frame, len(sample.Data), time.Now()); limit != requestedLimit {
+						command = append(command, 0x80|limit)
+						requestedLimit = limit
+					}
 					var resolution int
 					resolutionStatus, resolution = quality.resolutionFrame(frame, sample.Duration)
 					if modes&videoResize != 0 && resolution != requestedResolution {

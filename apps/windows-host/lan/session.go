@@ -22,11 +22,13 @@ const (
 
 func prepareSession(request, lifetime context.Context, stop context.CancelFunc, ip net.IP,
 	sources sessionSources, offerSDP string, factory inputFactory, report hostEvents) (string, <-chan struct{}, error) {
-	peer, err := newLANPeer(ip)
+	link := &sessionPeer{}
+	peer, err := newLANPeer(ip, &link.delivery)
 	if err != nil {
 		return "", nil, err
 	}
-	return prepareSessionWithPeer(request, lifetime, stop, &sessionPeer{PeerConnection: peer}, sources, offerSDP, factory, nil, report)
+	link.PeerConnection = peer
+	return prepareSessionWithPeer(request, lifetime, stop, link, sources, offerSDP, factory, nil, report)
 }
 
 func prepareSessionWithPeer(request, lifetime context.Context, stop context.CancelFunc, link *sessionPeer,
@@ -58,9 +60,18 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 	var keyframe func(time.Time)
 	if sources.encoder != nil {
 		recovery.quality = newVideoQuality()
+		recovery.quality.delivery = &link.delivery
+		track.delivery = &link.delivery
+		track.ctx = lifetime
+		// ICE can nominate another pair without a full restart.
+		if sctp := peer.SCTP(); sctp != nil && sctp.Transport() != nil && sctp.Transport().ICETransport() != nil {
+			sctp.Transport().ICETransport().OnSelectedCandidatePairChange(func(*webrtc.ICECandidatePair) {
+				recovery.quality.resetPathFeedback()
+			})
+		}
 		keyframe = recovery.quality.requestKeyframe
 	}
-	if err := addSessionTrack(peer, track, keyframe); err != nil {
+	if err := addSessionTrack(link, track, keyframe); err != nil {
 		return "", nil, err
 	}
 	if sources.clipboard != nil {
@@ -74,7 +85,7 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 		if err != nil {
 			return "", nil, err
 		}
-		if err := addSessionTrack(peer, audio, nil); err != nil {
+		if err := addSessionTrack(link, audio, nil); err != nil {
 			return "", nil, err
 		}
 		source := sources.audio
@@ -236,7 +247,7 @@ func runCapture(ctx context.Context, source mediaSource, encoder func(string) vi
 	}, report)
 }
 
-func addSessionTrack(peer *webrtc.PeerConnection, track webrtc.TrackLocal, keyframe func(time.Time)) error {
+func addSessionTrack(peer *sessionPeer, track webrtc.TrackLocal, keyframe func(time.Time)) error {
 	sender, err := peer.AddTrack(track)
 	if err != nil {
 		return err
@@ -248,11 +259,15 @@ func addSessionTrack(peer *webrtc.PeerConnection, track webrtc.TrackLocal, keyfr
 			if err != nil {
 				return
 			}
-			if keyframe != nil {
-				for _, packet := range packets {
-					if pli, ok := packet.(*rtcp.PictureLossIndication); ok && pli.MediaSSRC == uint32(ssrc) {
+			for _, packet := range packets {
+				switch p := packet.(type) {
+				case *rtcp.TransportLayerCC:
+					if p.MediaSSRC == uint32(ssrc) {
+						peer.delivery.feedback(p, time.Now())
+					}
+				case *rtcp.PictureLossIndication:
+					if keyframe != nil && p.MediaSSRC == uint32(ssrc) {
 						keyframe(time.Now())
-						break
 					}
 				}
 			}

@@ -53,6 +53,8 @@ type videoQuality struct {
 	forceGDI      bool
 
 	mu              sync.Mutex
+	delivery        *deliveryMeter
+	budget          videoBudget
 	available       bool
 	modes           videoModes
 	mode            string
@@ -109,6 +111,7 @@ func (d *routeDelay) queued(rtt, buffer int) bool {
 // stops decoding. Keep this backoff independent of decoder and GPU pressure.
 type bandwidthProbe struct {
 	raised, failed, holdUntil time.Time
+	resizeAfter               time.Time
 }
 
 func (q *videoQuality) holdNarrowLink(loss, buffer, nacks int) bool {
@@ -116,7 +119,7 @@ func (q *videoQuality) holdNarrowLink(loss, buffer, nacks int) bool {
 	if now.Before(p.holdUntil) {
 		return true
 	}
-	if p.raised.IsZero() || now.Sub(p.raised) > 4*time.Second ||
+	if q.spatial.tier != 1 || p.raised.IsZero() || now.Sub(p.raised) > 4*time.Second ||
 		loss < 150 || nacks < 12 || buffer < 90 {
 		return false
 	}
@@ -140,6 +143,8 @@ func (q *videoQuality) resetPathFeedback() {
 	// Re-estimate the route on fresh reports. Preserve selections and
 	// cooldowns caused by local encoding or decoding limits.
 	q.narrow = bandwidthProbe{}
+	q.delivery.reset()
+	q.budget = videoBudget{}
 	q.lastFeedback = time.Time{}
 	q.stableWindows = 0
 }
@@ -394,8 +399,10 @@ func (q *videoQuality) command(command string, now time.Time) {
 		}
 		// Decode feedback is also useful for fully pinned streams. Avoid
 		// periodic large IDRs only while the receiver confirms clean progress.
-		if loss <= 3 && nacks >= 0 && nacks <= 4 && rtt >= 0 && rtt <= 120 &&
-			buffer >= 0 && buffer <= 75 && dropped >= 0 && dropped <= 10 && !q.keyframe {
+		clean := rtt <= 120 && buffer <= 75 ||
+			loss == 0 && nacks == 0 && rtt <= 500 && buffer <= 600
+		if clean && loss <= 3 && nacks >= 0 && nacks <= 4 && rtt >= 0 &&
+			buffer >= 0 && dropped >= 0 && dropped <= 10 && !q.keyframe {
 			q.stableWindows = min(3, q.stableWindows+1)
 		} else {
 			q.stableWindows = 0
@@ -452,7 +459,8 @@ func (q *videoQuality) adjustIndependent(loss, rtt, buffer, nacks, dropped, load
 	// Timely retransmissions can hide nearly all packet loss in the receiver's cumulative counter.
 	repairPressure := nacks >= 20 && buffer >= 30 || nacks >= 40 && buffer >= 15
 	queued := q.delay.queued(rtt, buffer)
-	network := repairPressure || loss >= 35 || (nacks >= 6 && loss >= 12) || buffer >= 180 || (!stableLongPath && rtt >= 350 && buffer >= 75)
+	light := q.budget.light(q.lastFeedback) && fullyAutomatic && loss == 0 && nacks == 0 && dropped >= 0 && dropped <= 10
+	network := repairPressure || loss >= 35 || (nacks >= 6 && loss >= 12) || !light && (buffer >= 180 || (!stableLongPath && rtt >= 350 && buffer >= 75))
 	healthy := !queued && loss <= 8 && nacks <= 1 && rtt >= 0 && (rtt < 200 || stableLongPath) && buffer >= 0 && buffer <= 100
 	high := qualityHigh
 	if q.modes.supports(quality60) {
@@ -496,15 +504,30 @@ func (q *videoQuality) adjustIndependent(loss, rtt, buffer, nacks, dropped, load
 		q.retryFPSAfter = q.lastFeedback.Add(15 * time.Second)
 	}
 	if automaticResolution {
-		severe := repairPressure || loss >= 55 || buffer >= 220 || (loss >= 25 && nacks >= 12)
+		severe := repairPressure || loss >= 55 || !light && buffer >= 220 || (loss >= 25 && nacks >= 12)
 		decoderLimited := dropped >= 65 && (q.fpsChoice != 'a' || q.fpsTarget.tier == qualityLow)
 		recovered := !queued && loss <= 8 && nacks < 12 && rtt >= 0 && (rtt < 250 || stableLongPath) && buffer >= 0 && buffer < 190 && dropped < 40
 		// A clean recovery window counts twice. Retain the slower thresholds
 		// when retransmissions are still draining or the path is distant.
 		clean := spatialUp == 10 && healthy && rtt <= 80 && buffer <= 80 && dropped >= 0 && dropped <= 10
-		q.adjustResolution(severe || decoderLimited || limited, recovered && load < 700 && q.resizeHold == 0, clean, spatialUp)
-		if fullyAutomatic && previous == qualityLow && q.spatial.tier > previous {
+		// Roll back a failed resize quickly. An established stream needs
+		// sustained evidence that the next refresh would block the link.
+		failedProbe := !q.narrow.raised.IsZero() &&
+			q.lastFeedback.Sub(q.narrow.raised) <= 4*time.Second &&
+			q.budget.slowRefresh(previous, 500) && buffer >= 180 && (queued || loss >= 5 && nacks >= 4)
+		overrun := fullyAutomatic && previous > 0 && (failedProbe || q.budget.overloaded(previous, q.lastFeedback))
+		if overrun {
+			q.spatial = autoVideoTier{tier: previous - 1}
+			q.narrow.resizeAfter = q.lastFeedback.Add(10 * time.Second)
+			q.startingLow = false
+		} else {
+			canRaise := !fullyAutomatic || !q.lastFeedback.Before(q.narrow.resizeAfter) && q.budget.canResize(previous)
+			q.adjustResolution(severe || decoderLimited || limited, recovered && load < 700 && q.resizeHold == 0 && canRaise, clean, spatialUp)
+		}
+		if fullyAutomatic && q.spatial.tier > previous {
 			q.narrow.raised = q.lastFeedback
+		} else if q.spatial.tier < previous {
+			q.narrow.raised = time.Time{}
 		}
 		if limited && q.spatial.tier < previous {
 			// Give a slower encoder time to sustain motion at the smaller size
@@ -532,7 +555,15 @@ func (q *videoQuality) adjustIndependent(loss, rtt, buffer, nacks, dropped, load
 		if loss >= 100 && nacks >= 20 && (buffer >= 200 || buffer == -1 && dropped == -1) {
 			rate.poor = 1
 		}
-		rate.observe(network || queued, healthy && (headroom || sharpen) && !(rebuilding && rate.tier == 1), 2, rateUp, high)
+		canRaise := !rebuilding || rate.tier != 1
+		if q.rateChoice == 'a' {
+			size := q.spatial.tier
+			if q.resolution != 'a' {
+				size = int(q.resolution - '0')
+			}
+			canRaise = canRaise && q.budget.canRaiseRate(q.modes, rate.tier, size)
+		}
+		rate.observe(network || queued, healthy && (headroom || sharpen) && canRaise, 2, rateUp, high)
 		q.target, q.poor, q.good = rate.tier, rate.poor, rate.good
 	}
 	if cap := q.stallCap; cap != nil {

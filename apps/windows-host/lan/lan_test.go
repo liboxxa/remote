@@ -202,7 +202,7 @@ func testPairedPeers(t *testing.T, control, recoverControl, resize bool) {
 	host.TLS = &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}}
 	host.StartTLS()
 	defer host.Close()
-	controller, err := newLANPeer(ip)
+	controller, err := newLANPeer(ip, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

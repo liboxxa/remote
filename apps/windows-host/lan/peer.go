@@ -112,7 +112,7 @@ func receiverVideoModes(offer string) videoModes {
 	return modes
 }
 
-func newLANPeer(ip net.IP) (*webrtc.PeerConnection, error) {
+func newLANPeer(ip net.IP, delivery *deliveryMeter) (*webrtc.PeerConnection, error) {
 	settings := webrtc.SettingEngine{}
 	settings.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
 	settings.SetIncludeLoopbackCandidate(ip.IsLoopback())
@@ -123,10 +123,10 @@ func newLANPeer(ip net.IP) (*webrtc.PeerConnection, error) {
 	settings.SetSCTPMaxMessageSize(1024)
 	settings.SetICETimeouts(4*time.Second, 22*time.Second, time.Second)
 
-	return newMediaPeer(settings, webrtc.Configuration{})
+	return newMediaPeer(settings, webrtc.Configuration{}, delivery)
 }
 
-func newMediaPeer(settings webrtc.SettingEngine, config webrtc.Configuration) (*webrtc.PeerConnection, error) {
+func newMediaPeer(settings webrtc.SettingEngine, config webrtc.Configuration, delivery *deliveryMeter) (*webrtc.PeerConnection, error) {
 	codecs := &webrtc.MediaEngine{}
 	if err := codecs.RegisterHeaderExtension(webrtc.RTPHeaderExtensionCapability{URI: playoutDelayURI}, webrtc.RTPCodecTypeVideo); err != nil {
 		return nil, err
@@ -145,6 +145,11 @@ func newMediaPeer(settings webrtc.SettingEngine, config webrtc.Configuration) (*
 	}
 	// At 80 Mbps, 1024 near-MTU packets cover only about 120 ms of retransmission history.
 	registry := &interceptor.Registry{}
+	// Bind below the NACK responder so retransmissions also get new transport
+	// sequence numbers. The default interceptors negotiate transport-cc.
+	if delivery != nil {
+		registry.Add(delivery)
+	}
 	if err := webrtc.RegisterDefaultInterceptorsWithOptions(codecs, registry,
 		webrtc.WithNackResponderOptions(nack.ResponderSize(4096))); err != nil {
 		return nil, err
@@ -155,7 +160,8 @@ func newMediaPeer(settings webrtc.SettingEngine, config webrtc.Configuration) (*
 
 type sessionPeer struct {
 	*webrtc.PeerConnection
-	pending atomic.Pointer[deferredRelays]
+	pending  atomic.Pointer[deferredRelays]
+	delivery deliveryMeter
 }
 
 type deferredRelays struct {

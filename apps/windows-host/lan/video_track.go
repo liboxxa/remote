@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"sync/atomic"
 	"time"
@@ -19,6 +20,8 @@ type videoTrack struct {
 	lastFrame   time.Duration
 	playoutID   atomic.Uint32
 	playoutMode atomic.Uint32
+	delivery    *deliveryMeter
+	ctx         context.Context
 }
 
 const playoutDelayURI = "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay"
@@ -53,9 +56,27 @@ func newVideoTrack() (*videoTrack, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &videoTrack{TrackLocalStaticRTP: track,
-		// Reserve the padded two-byte-profile extension within the existing 1200-byte RTP budget.
-		packetizer: rtp.NewPacketizer(1200-12, 0, 0, &codecs.H264Payloader{}, rtp.NewRandomSequencer(), 90000)}, nil
+	return &videoTrack{TrackLocalStaticRTP: track, ctx: context.Background(),
+		// Playout delay and transport-cc fit even with two-byte extension IDs.
+		packetizer: rtp.NewPacketizer(1200-16, 0, 0, &codecs.H264Payloader{}, rtp.NewRandomSequencer(), 90000)}, nil
+}
+
+// Keep small cursor updates immediate. Larger pictures drain in short packet
+// trains, leaving room for control and audio between trains. The cap bounds
+// blocking in the serial encoder loop even after an abrupt link change.
+func framePacing(duration time.Duration, packets, kbps int) (int, time.Duration) {
+	if kbps <= 0 || kbps >= 45_000 || packets <= 6 {
+		if packets < 48 {
+			return 0, 0
+		}
+		return 16, min(duration/2, 8*time.Millisecond)
+	}
+	batch := min(12, max(6, kbps/1000))
+	if kbps < 1200 {
+		batch = 4
+	}
+	window := time.Duration(packets) * 8_800 * time.Millisecond / time.Duration(kbps)
+	return batch, min(window, 320*time.Millisecond)
 }
 
 // The first RTP timestamp after a display change is the receiver's render boundary.
@@ -77,12 +98,16 @@ func (v *videoTrack) write(sample media.Sample) (uint32, error) {
 	}
 	var writes []error
 	id, mode := uint8(v.playoutID.Load()), v.playoutMode.Load()
-	// Spread large desktop frames over at most half a frame. Short cursor updates
-	// go immediately, and a slow socket never accumulates extra pacing delay.
-	window := min(sample.Duration/2, 8*time.Millisecond)
+	batch, window := framePacing(sample.Duration, len(packets), v.delivery.estimate(now))
 	for index, packet := range packets {
-		if len(packets) >= 48 && index > 0 && index%16 == 0 {
-			time.Sleep(time.Until(now.Add(window * time.Duration(index) / time.Duration(len(packets)))))
+		if batch > 0 && index > 0 && index%batch == 0 {
+			if wait := time.Until(now.Add(window * time.Duration(index) / time.Duration(len(packets)))); wait > 0 {
+				select {
+				case <-v.ctx.Done():
+					return 0, v.ctx.Err()
+				case <-time.After(wait):
+				}
+			}
 		}
 		if id != 0 && mode != playoutUnset {
 			if id > 14 {

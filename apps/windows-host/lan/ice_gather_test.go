@@ -18,7 +18,7 @@ func TestAnswerPeerWithSilentTURN(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer socket.Close()
-	guest, err := newLANPeer(net.IPv4(127, 0, 0, 1))
+	guest, err := newLANPeer(net.IPv4(127, 0, 0, 1), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestAnswerPeerWithSilentTURN(t *testing.T) {
 	engine.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
 	host, err := newMediaPeer(engine, webrtc.Configuration{ICEServers: []webrtc.ICEServer{{
 		URLs: []string{"turn:" + socket.LocalAddr().String()}, Username: "fixture", Credential: "secret",
-	}}})
+	}}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
