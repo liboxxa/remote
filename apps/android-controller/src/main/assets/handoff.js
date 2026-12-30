@@ -89,29 +89,57 @@ function compareRelay(receiver, sample, now) {
     }
 }
 
-// One short sequence per fallback. Do not continually gather or allocate a
-// second TURN path. A manually pinned relay stays pinned on a healthy link.
+// Only run a finite number of STUN-only trials. Do not insist on a nearly
+// perfect incumbent forever: it may be the relay that is losing packets.
+const directDelays = [4000, 16000, 45000, 120000];
+
+function resetDirectChecks(receiver) {
+    receiver.nextDirectCheck = receiver.directTries = 0;
+    receiver.moderateRelayAt = undefined;
+    receiver.directOutcome = '';
+}
+
+function canCheckDirect(receiver, sample, now) {
+    const last = receiver.moderateRelayAt;
+    const missing = sample.nacksPerSecond == null;
+    const sameMetric = missing === receiver.missingNacks;
+    receiver.missingNacks = missing;
+    receiver.moderateRelayAt = undefined;
+    if (now - receiver.lastProbe > 1500 || receiver.input.holding || receiver.files.transfer ||
+        receiver.files.picking || receiver.displayWaiting || !(sample.decodedFps > 0) ||
+        !Number.isFinite(sample.rttMs) || !Number.isFinite(sample.lossPercent) ||
+        !Number.isFinite(sample.bufferMs)) return false;
+    // Some WebViews omit nackCount. Require clean progress on two
+    // distinct, low-rate samples in place of treating it as zero.
+    if (!missing && !Number.isFinite(sample.nacksPerSecond)) return false;
+    if (!missing && sample.lossPercent <= 1 && sample.bufferMs <= 150 && sample.nacksPerSecond <= 6) return true;
+    // The preview briefly shares the uplink. Limit it to smaller streams
+    // with recent decoder progress, never a backlog of seconds or a freeze.
+    if (!(sample.videoKbps > 0 && sample.videoKbps <= 3500) || sample.decodedFps < 3) return false;
+    if (missing) {
+        if (sample.lossPercent !== 0 || sample.bufferMs > 100) return false;
+    } else if (now < receiver.nextDirectCheck + 6000 || sample.lossPercent > 4 || sample.bufferMs > 350 ||
+        sample.nacksPerSecond > 18) return false;
+    receiver.moderateRelayAt = now;
+    return sameMetric && now - last >= 800 && now - last <= 2200;
+}
+
 function observeRelay(receiver, sample, now) {
     if (sample.path === 'direct') {
-        receiver.nextDirectCheck = receiver.directTries = 0;
+        resetDirectChecks(receiver);
         compareRelay(receiver, sample, now);
         return;
     }
     receiver.slowRoute = null;
-    const delays = [20000, 45000, 120000];
     if (sample.path !== 'relay' || receiver.preferredRoute !== 'auto' || !receiver.canRestart ||
-        receiver.directTries >= delays.length || receiver.recovering || receiver.restartRound ||
+        receiver.directTries >= directDelays.length || receiver.recovering || receiver.restartRound ||
         (receiver.networkDue && now < receiver.changedUntil)) return;
-    if (!receiver.nextDirectCheck) receiver.nextDirectCheck = now + delays[receiver.directTries];
-    if (now < receiver.nextDirectCheck || now - receiver.lastProbe > 1500 ||
-        !(sample.decodedFps > 0) || !Number.isFinite(sample.rttMs) ||
-        !Number.isFinite(sample.lossPercent) || sample.lossPercent > 1 ||
-        !Number.isFinite(sample.bufferMs) || sample.bufferMs > 150 ||
-        sample.nacksPerSecond > 6 || receiver.input.holding || receiver.files.transfer ||
-        receiver.files.picking || receiver.displayWaiting) return;
+    if (!receiver.nextDirectCheck) receiver.nextDirectCheck = now + directDelays[receiver.directTries];
+    if (now < receiver.nextDirectCheck || !canCheckDirect(receiver, sample, now)) return;
     if (warmReceiverPath(receiver, 'direct')) {
         receiver.directTries++;
         receiver.nextDirectCheck = 0;
+        receiver.directOutcome = 'negotiating';
     }
 }
 
@@ -152,13 +180,32 @@ async function verifyAlternative(receiver, path) {
         // A new transport sometimes lacks its first ICE RTT. The channel
         // challenge still measures a full round trip, including dispatch.
         const delay = Number.isFinite(pair?.currentRoundTripTime) ? 1000 * pair.currentRoundTripTime : null;
+        const directTrial = receiver.warming === 'direct';
         const better = receiver.warming === 'relay'
             ? acceptableRelay(receiver.playoutSample, kind, delay, path.echoMs)
             : acceptableDirect(receiver.playoutSample, kind, delay ?? path.echoMs);
         if (pair?.state !== 'succeeded' || !better) {
-            rejectStandby(receiver, path);
+            // WebView can present the first picture before publishing its
+            // transport stats. A single noisy first RTT is also inconclusive.
+            // Retry within the same timeout, never on another connection.
+            if (directTrial && receiver.playoutSample?.path === 'relay' &&
+                (path.rechecks || 0) < 3 && (!kind || kind === 'direct')) {
+                path.rechecks = (path.rechecks || 0) + 1;
+                path.measureTimer = setTimeout(() => {
+                    if (session !== receiver || receiver.standby !== path || path.committing) return;
+                    path.measuring = false;
+                    tryStandbyCommit(receiver, path);
+                }, 250);
+                return;
+            }
+            rejectStandby(receiver, path, kind === 'direct' && pair?.state === 'succeeded' ? 'slower' : 'unverified');
             return;
         }
+        if (directTrial) {
+            path.directRtt = delay ?? path.echoMs;
+            path.measuredAt = performance.now();
+        }
+        path.measuring = false;
         path.verified = true;
         tryStandbyCommit(receiver, path);
     } catch {
@@ -170,6 +217,7 @@ function releasePreview(path) {
     clearTimeout(path.timeout);
     clearTimeout(path.relayTimer);
     clearTimeout(path.inputTimer);
+    clearTimeout(path.measureTimer);
     if (path.frame != null) path.preview.cancelVideoFrameCallback(path.frame);
     path.preview.srcObject = null;
     path.preview.remove();
@@ -188,13 +236,14 @@ function disposeStandby(receiver) {
     path.peer.close();
 }
 
-function rejectStandby(receiver, path) {
+function rejectStandby(receiver, path, outcome = 'unverified') {
     if (session !== receiver || receiver.standby !== path) return;
     if (path.committing) {
         // A lost commit reply cannot safely be interpreted as a rollback.
         RomateLink.report(receiver.id, 'ended');
         return;
     }
+    if (receiver.warming === 'direct') receiver.directOutcome = outcome;
     disposeStandby(receiver);
     receiver.skipStandby = !!receiver.recovering;
     if (receiver.recovering && path.remoteSDP && !path.ready) receiver.retriedDirect = true;
@@ -232,6 +281,7 @@ function promoteStandby(receiver, path) {
     receiver.channels.promote(path.peer, path.streams);
     if (path.inputSync) receiver.input.handoffSync(path.inputSync);
     receiver.peer = path.peer;
+    receiver.hostLeg = null;
     receiver.frameOffset = receiver.reportedFrames || 0;
     receiver.standby = null;
     receiver.remoteMedia = path.media;
@@ -241,6 +291,7 @@ function promoteStandby(receiver, path) {
     receiver.lastProbe = 0;
     receiver.resumeFrames = null;
     receiver.decodeWatch = null;
+    if (receiver.manualRoute || receiver.warming === 'network') resetDirectChecks(receiver);
     if (receiver.manualRoute) receiver.preferredRoute = receiver.manualRoute;
     receiver.manualRoute = '';
     receiver.warming = '';
@@ -316,13 +367,17 @@ function tryStandbyCommit(receiver, path) {
         return;
     }
     if ((receiver.warming === 'direct' || receiver.warming === 'relay') && !receiver.recovering) {
-        if (receiver.input.holding || receiver.preferredRoute !== 'auto' ||
-            (receiver.warming === 'relay' && !receiver.input.active)) {
+        if (receiver.preferredRoute !== 'auto' ||
+            (receiver.warming === 'relay' && (!receiver.input.active || receiver.input.holding))) {
             rejectStandby(receiver, path);
             return;
         }
         if (!path.verified) {
             if (!path.measuring) verifyAlternative(receiver, path);
+            return;
+        }
+        if (receiver.warming === 'direct' && !acceptableDirect(receiver.playoutSample, 'direct', path.directRtt)) {
+            rejectStandby(receiver, path, 'slower');
             return;
         }
     }
@@ -344,6 +399,13 @@ function tryStandbyCommit(receiver, path) {
     // A broken incumbent can use the first available frame as before.
     if (usable && (!path.advancing || now - path.previewAt > previewInterval)) {
         sampleStandbyFrame(receiver, path);
+        return;
+    }
+    // A drag can outlast the selected pair sample. Verify the transport
+    // again after the release, with the original standby deadline intact.
+    if (!receiver.recovering && receiver.warming === 'direct' && now - path.measuredAt > previewInterval) {
+        path.verified = false;
+        verifyAlternative(receiver, path);
         return;
     }
     if (receiver.input.active) receiver.input.release();
@@ -369,7 +431,7 @@ function watchStandby(receiver, path) {
     };
     path.peer.onconnectionstatechange = () => {
         if (!current()) return;
-        if (path.peer.connectionState === 'failed' && path.remoteSDP) rejectStandby(receiver, path);
+        if (path.peer.connectionState === 'failed' && path.remoteSDP) rejectStandby(receiver, path, 'failed');
         else tryStandbyCommit(receiver, path);
     };
     path.control.onmessage = ({ data }) => {
@@ -438,7 +500,7 @@ async function acceptStandby(receiver, path, sdp) {
     path.answered = true;
     receiver.nextRound++;
     if (sdp === 'handoff-unavailable/1') {
-        rejectStandby(receiver, path);
+        rejectStandby(receiver, path, 'declined');
         return;
     }
     if (!receiver.remoteSDP || !sameSessionRestart(receiver.remoteSDP, sdp)) {
@@ -454,8 +516,9 @@ async function acceptStandby(receiver, path, sdp) {
     try {
         // Fresh relay-only paths have no incumbent direct pair. In automatic
         // mode use the same short direct-first window as a restarted session.
-        const timeout = receiver.warming === 'direct' ? 3000 : receiver.recovering ? 4200 : 6400;
-        path.timeout = setTimeout(() => rejectStandby(receiver, path), timeout);
+        const timeout = receiver.warming === 'direct' ? 5000 : receiver.recovering ? 4200 : 6400;
+        path.timeout = setTimeout(() => rejectStandby(receiver, path,
+            path.verified ? 'busy' : path.peer.connectionState === 'connected' ? 'preview' : 'timeout'), timeout);
         await installAnswer(receiver, sdp, path);
         tryStandbyCommit(receiver, path);
     } catch {

@@ -376,7 +376,7 @@ async function verifyRelayDelay() {
     const header = 'm=video 9 UDP/TLS/RTP/SAVPF 102\r\na=ice-ufrag:fixture\r\n';
     const sdp = header + direct + relay + 'a=end-of-candidates\r\n';
     const added = [];
-    let answer, timer;
+    let answer, timer, wait;
     const peer = {
         signalingState: 'stable', localDescription: { sdp: direct + relay },
         getConfiguration() { return { iceTransportPolicy: 'all' }; },
@@ -385,10 +385,11 @@ async function verifyRelayDelay() {
     };
     const runtime = vm.createContext({
         window: {}, document: { querySelector: () => ({}) }, peer,
-        setTimeout(handler, ms) { assert.equal(ms, 1200); timer = handler; }, clearTimeout() {}
+        setTimeout(handler, ms) { wait = ms; timer = handler; }, clearTimeout() {}
     });
     vm.runInContext(script + '\nsession = { id: 1, peer };', runtime);
     await runtime.window.acceptReceiverAnswer(1, sdp);
+    assert.equal(wait, 2400, 'give two mapped endpoints a few more UDP checks');
     assert.equal(answer, header + direct);
     assert.equal(added.length, 0);
     await timer();
@@ -397,6 +398,16 @@ async function verifyRelayDelay() {
     vm.runInContext("session.remoteSDP = 'new generation';", runtime);
     await timer();
     assert.equal(added.length, 2, 'never add stale candidates after a restart');
+    peer.localDescription.sdp = direct.replace('srflx', 'host') + relay;
+    await runtime.window.acceptReceiverAnswer(1, sdp);
+    assert.equal(wait, 1200, 'an unmapped side keeps the short fallback');
+    peer.localDescription.sdp = direct + relay;
+    await runtime.window.acceptReceiverAnswer(1, sdp.replace('srflx', 'host'));
+    assert.equal(wait, 1200);
+    vm.runInContext('session.restartRound = 1', runtime);
+    await runtime.window.acceptReceiverAnswer(1, sdp);
+    assert.equal(wait, 700, 'do not delay emergency route recovery');
+    vm.runInContext('session.restartRound = 0', runtime);
     await runtime.window.acceptReceiverAnswer(1, header + relay);
     assert.equal(answer, header + relay, 'relay-only answers need no wait');
     peer.localDescription.sdp = relay;
@@ -593,10 +604,9 @@ async function verifyWindowsDecoderProbes() {
     await assert.rejects(install(peer, offer, receiver), /unsupported level/);
     assert.equal(receiver.av1Level, 14, 'the preview cannot downgrade the live decoder');
     assert.equal(receiver.hevcLevel, 123);
-    await install(peer, offer, receiver, true);
-    assert.equal(receiver.av1Level, 0);
-    assert.equal(receiver.hevcLevel, 0);
-    assert.deepEqual(installed, [main(offer.sdp, 14), main(offer.sdp, 14), offer.sdp]);
+    assert.deepEqual(installed, [main(offer.sdp, 14)], 'never reuse a peer after it rejects local video');
+    await install(peer, offer, { av1Level: 0, hevcLevel: 0 });
+    assert.deepEqual(installed, [main(offer.sdp, 14), offer.sdp]);
 }
 
 async function verifyVideoStart() {
@@ -829,6 +839,98 @@ async function verifyVideoStart() {
     desktop.codec = 'other';
     await vm.runInContext('reportStats(session)', runtime);
     assert.equal(samples.at(-1)?.codec, undefined);
+    runtime.window.stopReceiver();
+
+    // A WebView can advertise all four formats and accept their ordering,
+    // then poison the local session when it installs the receive parameters.
+    const failure = new Error("Failed to execute 'setLocalDescription' on 'RTCPeerConnection': " +
+        "Session error code: ERROR_CONTENT. Session error description: Failed to set local video description " +
+        "recv parameters for m-section with mid='0'.");
+    const baseline = { mimeType: 'video/H264', clockRate: 90000,
+        sdpFmtpLine: 'packetization-mode=1;level-asymmetry-allowed=1;profile-level-id=42e01f' };
+    const extra = [
+        { ...baseline, sdpFmtpLine: baseline.sdpFmtpLine.replace('42e01f', 'f4001f') }, baseline,
+        { mimeType: 'video/AV1', clockRate: 90000, sdpFmtpLine: 'profile=0;tier=0;level-idx=5' },
+        { mimeType: 'video/H265', clockRate: 90000, sdpFmtpLine: 'profile-id=1;tier-flag=0;level-id=153' },
+        { mimeType: 'video/flexfec-03', clockRate: 90000, sdpFmtpLine: 'repair-window=10000000' }
+    ];
+    const sent = [];
+    runtime.RTCRtpReceiver.getCapabilities = kind => ({ codecs: kind === 'video' ? extra : [{ mimeType: 'audio/opus' }] });
+    Object.assign(runtime.RomateLink, {
+        updateAV1() {}, updateHEVC() {}, updateColor() {}, sendOffer(id, sdp) { sent.push({ id, sdp }); }
+    });
+    let rejectCount, legacy, cancel, security;
+    class WebView extends Peer {
+        constructor() { super(); this.signalingState = 'stable'; }
+        addTransceiver(kind, config) {
+            super.addTransceiver(kind, config);
+            if (legacy) return {};
+            return { setCodecPreferences: items => { if (kind === 'video') this.prefs = Array.from(items); } };
+        }
+        async setLocalDescription(desc) {
+            assert.ok(!this.attempted, 'ERROR_CONTENT is sticky on the failed WebView peer');
+            this.attempted = true;
+            if (cancel) runtime.window.stopReceiver();
+            if (security) throw Object.assign(new Error('denied'), { name: 'SecurityError' });
+            if (rejectCount-- > 0) throw failure;
+            super.setLocalDescription(desc);
+        }
+        close() { this.closed = true; }
+    }
+    runtime.RTCPeerConnection = WebView;
+    const start = () => runtime.window.connectReceiver(7, [], false, false, true, false, false,
+        false, true, false, true, false, false, 0, { av1: 9, hevc: 123 });
+    for (const count of [0, 1, 2, 3]) {
+        calls.length = peers.length = sent.length = 0;
+        rejectCount = count;
+        await start();
+        assert.equal(peers.length, Math.min(3, count + 1));
+        assert.ok(peers.slice(0, count).every(p => p.closed));
+        assert.deepEqual(peers[0].prefs, extra);
+        if (count > 0) assert.deepEqual(peers[1].prefs, [baseline]);
+        if (count > 1) assert.equal(peers[2].prefs, undefined);
+        assert.equal(sent.length, count === 3 ? 0 : 1, 'at most one invitation can leave the device');
+        if (count === 3) {
+            assert.deepEqual(calls, ['video-incompatible']);
+            assert.equal(vm.runInContext('session', runtime), null);
+            continue;
+        }
+        assert.deepEqual(calls, []);
+        assert.equal(sent[0].id, 7);
+        assert.match(sent[0].sdp, /x-romate-quality:4/);
+        assert.equal(/x-romate-(av1|hevc|color)/.test(sent[0].sdp), count === 0);
+        const active = peers.at(-1);
+        assert.ok(!active.closed);
+        const standby = new WebView();
+        vm.runInContext('session.addMedia', runtime)(standby);
+        assert.deepEqual(standby.prefs, active.prefs, 'handoff keeps the installed receive policy');
+        assert.deepEqual(standby.media, active.media);
+        if (count > 0) {
+            active.connectionState = 'connected';
+            await vm.runInContext('reportStats(session)', runtime);
+            assert.equal(samples.at(-1).videoPolicy, count === 1 ? 'h264' : 'native');
+        }
+        runtime.window.stopReceiver();
+    }
+    for (const mode of ['cancel', 'security', 'phone', 'legacy']) {
+        calls.length = peers.length = sent.length = 0;
+        cancel = mode === 'cancel'; security = mode === 'security'; legacy = mode === 'legacy';
+        rejectCount = legacy ? 0 : 1;
+        if (mode === 'phone') {
+            await runtime.window.watchPhone(8, []);
+            assert.ok(peers.every(p => p.labels.length === 1 && p.labels[0] === 'romate-session/1'));
+            assert.doesNotMatch(sent[0].sdp, /x-romate-/);
+        } else if (legacy) {
+            await start();
+            assert.equal(sent.length, 1, 'lack of setCodecPreferences can use the native offer');
+        } else {
+            await start();
+            assert.equal(peers.length, 1, 'never try again after a stop or permission error');
+            assert.equal(sent.length, 0);
+            assert.deepEqual(calls, security ? ['denied'] : []);
+        }
+        runtime.window.stopReceiver();
+    }
 }
 
 async function verifyRestartRollback() {

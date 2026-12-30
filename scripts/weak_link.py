@@ -26,6 +26,8 @@ PROFILES = {
     "wifi": (1800, 1800, 68, 560),
     "long": (8000, 8000, 180, 600),
     "random": (8000, 8000, 55, 420),
+    "loss1": (15000, 1000, 42, 1200),
+    "loss8": (15000, 8000, 42, 1200),
     "sparse": (14000, 14000, 105, 420),
     "parity": (14000, 14000, 75, 420),
     "burst": (8000, 8000, 55, 420),
@@ -195,8 +197,12 @@ class WeakLink:
             if video_steps:
                 replace("video_track.go", *video_steps)
             replace("delivery.go", *timing)
-            feedback = "func (q *videoQuality) adjustIndependent(loss, rtt, buffer, nacks, dropped, load int, automaticResolution bool) {"
-            if feedback in (source / "quality.go").read_text(encoding="utf-8"):
+            # Keep 0.1.54 baselines measurable across the new load argument.
+            quality = (source / "quality.go").read_text(encoding="utf-8")
+            feedback = "func (q *videoQuality) adjustIndependent(loss, rtt, buffer, nacks, dropped, load int, automaticResolution, light bool) {"
+            if feedback not in quality:
+                feedback = feedback.replace("automaticResolution, light", "automaticResolution")
+            if feedback in quality:
                 replace("quality.go", (feedback, feedback + "\n defer labReceiver(q,loss,rtt,buffer,nacks,dropped,load)"),
                         ("q.lastKeyframe = now", 'q.lastKeyframe = now\n labRefresh(now)'))
             replace("recovery.go", ('s.probes[index] = heartbeatProbe{}',
@@ -407,6 +413,12 @@ class WeakLink:
         during = [row for row in decoded if start + 16000 <= row[0] < start + 42000]
         after = [row for row in decoded if row[0] >= start + 42000]
         interruptions = len(rows("interrupted"))
+        if self.profile in ("loss1", "loss8"):
+            losses = {int(r[1]): int(r[2]) for r in rows("lab-loss")}
+            peaks = sorted(s for s, loss in losses.items() if loss == 179)
+            print("Random drops in seconds:", sorted(losses), "peak seconds:", peaks, flush=True)
+            if peaks != [24, 36] or 40 not in losses.values():
+                raise RuntimeError("missing random or peak loss evidence")
         if self.profile == "ackgap":
             gaps = [int(row[1]) for row in rows("lab-gap")]
             print("Isolated return drops (elapsed ms):", gaps, flush=True)

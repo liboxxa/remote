@@ -746,6 +746,9 @@ function resumeReceiver(receiver, inbound) {
     receiver.warmFrame = null;
     receiver.retriedDirect = false;
     receiver.recovering = 0;
+    // A failed standby only forces the next attempt in that outage to
+    // restart in place. A recovered incumbent can try a new path again.
+    receiver.skipStandby = false;
     const path = receiver.standby;
     if (!path) {
         receiver.restartRound = 0;
@@ -766,13 +769,60 @@ function resumeReceiver(receiver, inbound) {
     return true;
 }
 
+// These are observations from the current authenticated negotiation. A
+// missing srflx record is not a NAT classification (a public host or an
+// mDNS-only interface may have none). Never forward addresses or ICE IDs.
+function hasMappedUDP(sdp) {
+    return /^a=candidate:\S+ 1 udp \d+ \S+ \d+ typ srflx\b/im.test(sdp || '');
+}
+
+function directEvidence(receiver, sample, stats) {
+    if (sample.path === 'direct') {
+        if (receiver.relayEvidence) {
+            const { mapped, succeeded, tries } = receiver.relayEvidence;
+            sample.probe = { state: 'restored', mapped, succeeded, tries };
+            receiver.relayEvidence.restored = true;
+        }
+        return;
+    }
+    if (sample.path !== 'relay') return;
+    let evidence = receiver.relayEvidence;
+    if (!evidence || evidence.restored || evidence.epoch !== receiver.statsEpoch) {
+        evidence = receiver.relayEvidence = {
+            epoch: receiver.statsEpoch,
+            mapped: Number(hasMappedUDP(receiver.peer.localDescription?.sdp)) +
+                2 * Number(hasMappedUDP(receiver.remoteSDP)),
+            succeeded: false
+        };
+    }
+    if (!evidence.succeeded) {
+        for (const pair of stats.values()) {
+            if (pair.type !== 'candidate-pair' || pair.state !== 'succeeded') continue;
+            if ([pair.localCandidateId, pair.remoteCandidateId].every(id => {
+                const c = stats.get(id);
+                return c?.protocol === 'udp' && ['host', 'srflx', 'prflx'].includes(c.candidateType);
+            })) {
+                evidence.succeeded = true;
+                break;
+            }
+        }
+    }
+    evidence.tries = receiver.directTries || 0;
+    const state = receiver.preferredRoute !== 'auto' ? 'pinned' :
+        !receiver.handoff || !receiver.canRestart ? 'unavailable' :
+        receiver.warming === 'direct' ? 'checking' : receiver.directOutcome ||
+        (receiver.nextDirectCheck && performance.now() >= receiver.nextDirectCheck ? 'deferred' : 'waiting');
+    sample.probe = { state, mapped: evidence.mapped, succeeded: evidence.succeeded, tries: evidence.tries };
+}
+
 async function reportStats(receiver) {
     if (session !== receiver || receiver.readingStats) return;
     receiver.readingStats = true;
     const epoch = receiver.statsEpoch;
     try {
-        const stats = await receiver.peer.getStats();
+        let stats = await receiver.peer.getStats();
         if (session !== receiver || epoch !== receiver.statsEpoch) return;
+        if (receiver.hostLeg) stats = confirmedHostLeg(stats, receiver, performance.now());
         if (receiver.traffic.sample(stats)) {
             RomateLink.updateTraffic(receiver.id, receiver.traffic.total, receiver.traffic.relay);
         }
@@ -818,6 +868,11 @@ async function reportStats(receiver) {
             receiver.playoutSample = sample;
             updatePlayout(receiver);
             if (receiver.handoff) observeRelay(receiver, sample, performance.now());
+            if (!receiver.phone) directEvidence(receiver, sample, stats);
+            if (receiver.guard) Object.assign(sample, receiver.guard);
+            if (receiver.appliedVideo) Object.assign(sample, receiver.appliedVideo);
+            if (receiver.videoPolicy === 'h264' || receiver.videoPolicy === 'native')
+                sample.videoPolicy = receiver.videoPolicy;
             announceClipboardPreference(receiver);
             receiver.reportedFrames = (receiver.frameOffset || 0) + inbound.framesDecoded;
             RomateLink.updateVideo(receiver.id, receiver.reportedFrames,
@@ -1116,20 +1171,29 @@ function mainProfileOffer(sdp, av1Level, hevcLevel) {
     });
 }
 
-async function installReceiverOffer(peer, offer, receiver, initial = false) {
+async function installReceiverOffer(peer, offer, receiver) {
     if (receiver.av1Level || receiver.hevcLevel) {
-        try {
-            await peer.setLocalDescription({ type: offer.type,
-                sdp: mainProfileOffer(offer.sdp, receiver.av1Level, receiver.hevcLevel) });
-            return;
-        } catch (error) {
-            if (!initial || peer.signalingState !== 'stable') throw error;
-            // A WebView that rejects a higher level must still be able to
-            // start an ordinary H.264 session with its original offer.
-            receiver.av1Level = receiver.hevcLevel = 0;
-        }
+        const sdp = mainProfileOffer(offer.sdp, receiver.av1Level, receiver.hevcLevel);
+        if (sdp !== offer.sdp) return peer.setLocalDescription({ type: offer.type, sdp });
     }
-    await peer.setLocalDescription(offer);
+    return peer.setLocalDescription(offer);
+}
+
+// Some WebViews accept setCodecPreferences and createOffer but reject
+// those same codecs while applying the local receive parameters. ERROR_CONTENT
+// can be sticky on that peer even when signalingState still reads "stable".
+function localMediaRejected(error) {
+    if (!error || ['AbortError', 'SecurityError', 'NotAllowedError'].includes(error.name)) return false;
+    return ['InvalidModificationError', 'InvalidAccessError', 'NotSupportedError', 'OperationError'].includes(error.name) ||
+        /ERROR_CONTENT|video description recv parameters|setCodecPreferences|unsupported (?:codec|level)/i.test(error.message);
+}
+
+function basicH264(codecs) {
+    // Prefer the exact baseline advertised by the host. Use a genuine
+    // capability object returned by the engine, never invent a profile.
+    const profile = codec => (codec.sdpFmtpLine || '').toLowerCase().split(';')
+        .some(x => x.trim() === 'profile-level-id=42e01f');
+    return codecs.find(profile) || codecs[0];
 }
 
 function describeReceiver(sdp, { highRefresh, fullHD, ultraHD, quadHD, ultraHD60, ultraHD120, quadHD120Height,
@@ -1211,13 +1275,15 @@ function watchOnlyInput() {
 window.watchPhone = (id, iceServers) => window.connectReceiver(id, iceServers, false, false, false, false,
     false, false, false, false, false, false, false, 0, { phone: true });
 
-window.connectReceiver = async function (id, iceServers = [], signalRestart = false, highRefresh = false,
-                                         fullHD = false, ultraHD = false, quadHD = false, ultraHD60 = false,
-                                         localControl = true, qhd1600 = false, autoRouteAudio = true, ultraHD120 = false,
-                                         directTouch = false, quadHD120Height = 0, highRate = {}) {
+window.connectReceiver = (...args) => connectWithVideoPolicy('full', args);
+
+async function connectWithVideoPolicy(videoPolicy, args) {
+    const [id, iceServers = [], restart = false, highRefresh = false, fullHD = false, ultraHD = false,
+        quadHD = false, ultraHD60 = false, localControl = true, qhd1600 = false, autoRouteAudio = true,
+        ultraHD120 = false, directTouch = false, quadHD120Height = 0, highRate = {}] = args;
     const phone = highRate.phone === true;
     document.getElementById?.('desktop')?.setAttribute('aria-label', phone ? '手机屏幕 · 仅观看' : 'Windows 桌面');
-    if (phone) signalRestart = false;
+    const signalRestart = !phone && restart;
     const hz144 = highRefresh && fullHD && highRate.full === true;
     const quadHD144Height = hz144 && quadHD && quadHD120Height >= highRate.quad &&
         (highRate.quad === 1440 || (qhd1600 && highRate.quad === 1600)) ? highRate.quad : 0;
@@ -1270,7 +1336,7 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
                 else RomateLink.report(id, 'ended');
             }, () => reportControl('shortcuts'));
         receiver = {
-            id, phone, peer, certificate, channels, control, pulse, input, clipboard, metrics: null, monitor: null, statsEpoch: 0,
+            id, phone, videoPolicy, peer, certificate, channels, control, pulse, input, clipboard, metrics: null, monitor: null, statsEpoch: 0,
             gathering: new AbortController(),
             clipboardEpoch: '', previousClipboardEpoch: '', lastClipboardReceive: -Infinity, lastClipboardSend: -Infinity,
             supported: false, lastProbe: 0, recovering: 0, resumeFrames: null,
@@ -1349,6 +1415,9 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
                 receiver.inputRecovery = true;
             } else if (certificate && data === 'handoff/1') {
                 receiver.handoff = true;
+            } else if (receiver.handoff && /^ice\/host\/(direct|relay|udp|tcp|tls)$/.test(data)) {
+                const protocol = data.slice('ice/host/'.length);
+                receiver.hostLeg = protocol === 'direct' ? null : { peer: receiver.peer, protocol, at: performance.now() };
             } else if (data === 'quality/decode/1') {
                 receiver.decoderLoad = true;
             } else if (data === 'quality/viewport/1') {
@@ -1363,6 +1432,11 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
                 handleAudioMessage(receiver, data);
             } else if (data.startsWith('display/')) {
                 handleDisplayMessage(receiver, data);
+            } else if (/^quality\/guard\/[012]\/(?:0|[1-9]\d{0,4})\/[01]$/.test(data)) {
+                const [, , reason, limit, constrained] = data.split('/');
+                const kbps = Number(limit);
+                if (kbps >= 80000 || kbps % (kbps > 16000 ? 1000 : 250)) return;
+                receiver.guard = { rescue: Number(reason), budgetKbps: kbps, constrained: constrained === '1' };
             } else if (/^quality\/limit\/(?:0|[1-9]\d{0,5})\/(?:0|[1-9]\d{0,5})$/.test(data)) {
                 const [, , value, ceiling] = data.split('/');
                 const kbps = Number(value), maximum = Number(ceiling);
@@ -1393,6 +1467,9 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
                 if (![rate, fps, appliedRate, appliedFps].every(option => options.includes(option))) return;
                 if (receiver.videoSettings?.rate !== rate || receiver.videoSettings?.fps !== fps) receiver.qualitySample = null;
                 receiver.videoSettings = { rate, fps };
+                const cadence = [15, 24, 30, 120, 60, 144];
+                receiver.appliedVideo = { rateRequest: rate, rateApplied: Number(appliedRate),
+                    fpsRequest: cadence[fps] || 0, fpsApplied: cadence[appliedFps] };
                 receiver.qualityTiers = tiers;
                 const pending = receiver.pendingQuality;
                 if (pending && ((pending.rate === rate && pending.fps === fps) ||
@@ -1456,11 +1533,13 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
             }
             const opus = RTCRtpReceiver.getCapabilities('audio')?.codecs.filter(codec =>
                 codec.mimeType.toLowerCase() === 'audio/opus');
-            if (phone) {
-                transceiver.setCodecPreferences(h264);
+            if (phone || videoPolicy !== 'full') {
+                if (videoPolicy === 'h264') transceiver.setCodecPreferences([basicH264(h264)]);
+                else if (videoPolicy === 'full') transceiver.setCodecPreferences(h264);
                 if (opus?.length) {
-                    peer.addTransceiver('audio', { direction: 'recvonly' }).setCodecPreferences(opus);
-                    receiver.phoneAudio = true;
+                    const audio = peer.addTransceiver('audio', { direction: 'recvonly' });
+                    if (videoPolicy !== 'native') audio.setCodecPreferences(opus);
+                    if (phone) receiver.phoneAudio = true;
                 }
                 return;
             }
@@ -1502,7 +1581,6 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
                 peer.addTransceiver('audio', { direction: 'recvonly' }).setCodecPreferences(opus);
             }
         };
-        receiver.addMedia(peer);
         receiver.bindActivePeer = peer => {
             peer.ontrack = event => {
                 if (session === receiver) {
@@ -1532,8 +1610,25 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
                 }
             };
         };
+        try {
+            receiver.addMedia(peer);
+            const local = await peer.createOffer();
+            if (session !== receiver) return;
+            await installReceiverOffer(peer, local, receiver);
+        } catch (error) {
+            if (session !== receiver || !localMediaRejected(error)) throw error;
+            // No signaling has left this device. Discard the failed peer
+            // and every handler before trying a narrower receive policy.
+            // Standbys and ICE restarts must keep the policy that succeeded.
+            if (videoPolicy === 'native') {
+                window.stopReceiver();
+                RomateLink.report(id, 'video-incompatible');
+                return;
+            }
+            return connectWithVideoPolicy(videoPolicy === 'full' ? 'h264' : 'native', args);
+        }
+        if (session !== receiver) return;
         receiver.bindActivePeer(peer);
-        await installReceiverOffer(peer, await peer.createOffer(), receiver, true);
         const offer = await localOffer(peer, iceServers.length ? 15000 : 8000, receiver.gathering.signal);
         if (session === receiver) {
             const description = phone ? offer.sdp : describeReceiver(offer.sdp, receiver)
@@ -1565,7 +1660,7 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
         else peer?.close();
         RomateLink.report(id, error.message);
     }
-};
+}
 
 window.armReceiverRestart = function (id) {
     if (session?.id === id) {
@@ -1610,6 +1705,8 @@ window.receiverPathChanged = function (id) {
 
 window.deferReceiverRestart = function (id, round, permanent = false) {
     if (session?.id !== id || session.restartRound !== round) return;
+    if (session.warming === 'direct' && session.directOutcome === 'negotiating')
+        session.directOutcome = 'unverified';
     if (session.standby) {
         if (session.standby.committing) return;
         disposeStandby(session);
@@ -1746,6 +1843,8 @@ async function installAnswer(receiver, sdp, target = receiver) {
     if (!later.length || later.length > 32 || later.some(item => item.sdpMLineIndex < 0 || item.sdpMLineIndex > 65535)) {
         return peer.setRemoteDescription({ type: 'answer', sdp });
     }
+    const wait = receiver.restartRound ? 700 :
+        hasMappedUDP(early) && hasMappedUDP(peer.localDescription.sdp) ? 2400 : 1200;
     await peer.setRemoteDescription({ type: 'answer', sdp: early });
     if (session !== receiver) return;
     target.relayTimer = setTimeout(async () => {
@@ -1758,7 +1857,7 @@ async function installAnswer(receiver, sdp, target = receiver) {
                 // An unsupported optional candidate must not lose other transports.
             }
         }
-    }, receiver.restartRound ? 700 : 1200);
+    }, wait);
 }
 
 window.acceptReceiverRestart = async function (id, round, sdp) {
@@ -1773,6 +1872,7 @@ window.acceptReceiverRestart = async function (id, round, sdp) {
         await installAnswer(receiver, sdp);
         if (session !== receiver) return;
         receiver.retriedDirect = true;
+        receiver.hostLeg = null;
         receiver.remoteSDP = sdp;
         if (receiver.manualRoute) receiver.preferredRoute = receiver.manualRoute;
         receiver.manualRoute = '';

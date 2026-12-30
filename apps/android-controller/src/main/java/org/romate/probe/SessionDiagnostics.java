@@ -20,6 +20,7 @@ final class SessionDiagnostics {
     private static final String LATEST = "latest";
     private static final int EVENT_LIMIT = 12;
     private static final int REPORT_LIMIT = 4096;
+    private static final String[] RATES = {"流畅", "均衡", "清晰", "超清", "高清"};
 
     private final Activity activity;
     private final ArrayDeque<String> events = new ArrayDeque<>();
@@ -27,6 +28,8 @@ final class SessionDiagnostics {
     private final String date = DateFormat.getDateTimeInstance().format(new Date());
     private String latestSample = "正在等待视频统计…";
     private String codec = "";
+    private int guards, minBudget;
+    private String guardedQuality = "";
 
     String codec() { return codec; }
     private String lastRoute = "";
@@ -44,7 +47,7 @@ final class SessionDiagnostics {
     }
 
     void sample(int width, int height, String data) {
-        if (data == null || data.length() > 1024) return;
+        if (data == null || data.length() > 2048) return;
         final JSONObject values;
         try {
             values = new JSONObject(data);
@@ -73,6 +76,30 @@ final class SessionDiagnostics {
         var text = new StringBuilder().append("连接路径  ").append(route)
                 .append("\n画面  ").append(width).append('×').append(height);
         if (!codec.isEmpty()) text.append("  ").append(codec);
+        switch (values.optString("videoPolicy")) {
+            case "h264" -> text.append("\n视频协商  H.264 兼容模式");
+            case "native" -> text.append("\n视频协商  WebView 默认参数");
+        }
+        describeProbe(text, values.optJSONObject("probe"));
+        int selected = values.optInt("rateRequest", -1), applied = values.optInt("rateApplied", -1);
+        int guard = switch (values.optInt("rescue")) { case 1 -> 1; case 2 -> 2; default -> 0; };
+        if (values.optBoolean("constrained")) guard |= 4;
+        guards |= guard;
+        if (selected >= 0 && selected < RATES.length && applied >= 0 && applied < RATES.length && selected != applied) {
+            text.append("\n所选 ").append(RATES[selected]).append("，当前 ").append(RATES[applied]);
+            if (guard != 0) guardedQuality = "\n保护期间曾选用" + RATES[selected] + "，实际为" + RATES[applied];
+        }
+        int target = values.optInt("fpsRequest"), cadence = values.optInt("fpsApplied");
+        if (target > 0 && target <= 144 && cadence > 0 && cadence <= 144 && target != cadence)
+            text.append("\n帧率设置 ").append(target).append("，编码档位 ").append(cadence).append(" FPS");
+        if (values.optInt("rescue") == 1) text.append("\n停帧保护中，稳定后逐步恢复");
+        if (values.optInt("rescue") == 2) text.append("\n解码保护中，暂降帧率");
+        if (values.optBoolean("constrained")) text.append("\n弱网保护中，暂时限制分辨率或帧率");
+        int budget = values.optInt("budgetKbps");
+        if (budget > 0 && budget < 80000) {
+            metric(text, values, "budgetKbps", "主机网络预算", " kbps", 80000, 0);
+            if (minBudget == 0 || budget < minBudget) minBudget = budget;
+        }
         metric(text, values, "decodedFps", "解码帧率", " FPS", 360, 1);
         metric(text, values, "renderedFps", "渲染帧率", " FPS", 360, 1);
         metric(text, values, "rttMs", "网络往返时间", " ms", 600_000, 0);
@@ -111,6 +138,35 @@ final class SessionDiagnostics {
         } else {
             refresh();
         }
+    }
+
+    private static void describeProbe(StringBuilder text, JSONObject probe) {
+        if (probe == null) return;
+        String state = probe.optString("state");
+        String label = switch (state) {
+            case "pinned" -> "已指定中继";
+            case "unavailable" -> "并行切路未就绪";
+            case "deferred" -> "等待网络或操作稳定";
+            case "waiting" -> "等待直连检测";
+            case "checking" -> "正在检测直连";
+            case "timeout" -> "直连建连超时";
+            case "failed" -> "直连未建立";
+            case "slower" -> "直连延迟不占优";
+            case "preview" -> "画面或回声未确认";
+            case "unverified" -> "未完成直连验证";
+            case "declined" -> "对端未准备好";
+            case "busy" -> "未在时限内完成交接";
+            case "restored" -> "已从中继转为直连";
+            default -> "";
+        };
+        if (label.isEmpty()) return;
+        text.append('\n').append(label);
+        if (state.equals("restored") || state.equals("pinned")) return;
+        int tries = probe.optInt("tries"), mapped = probe.optInt("mapped", -1);
+        if (tries > 0 && tries <= 4) text.append(" · 已试 ").append(tries).append(" 次");
+        String[] mapping = {"双方均未见", "仅本端", "仅对端", "双方均有"};
+        if (mapped >= 0 && mapped < mapping.length) text.append("\n初始 STUN 映射  ").append(mapping[mapped]);
+        if (probe.optBoolean("succeeded")) text.append(" · 有直连候选对通过检查");
     }
 
     void show() {
@@ -164,8 +220,11 @@ final class SessionDiagnostics {
     }
 
     private String report() {
+        String history = guards == 0 ? "" : "\n曾触发保护" + ((guards & 1) != 0 ? " · 停帧" : "") +
+                ((guards & 2) != 0 ? " · 解码" : "") + ((guards & 4) != 0 ? " · 弱网" : "") + guardedQuality;
+        if (minBudget > 0) history += "\n采样最低网络预算  " + minBudget + " kbps";
         return "开始时间  " + date + "\n会话时长  " + elapsed() + " 秒\n\n" + latestSample +
-                "\n\n连接事件\n" + String.join("\n", events);
+                history + "\n\n连接事件\n" + String.join("\n", events);
     }
 
     private void refresh() {

@@ -24,6 +24,20 @@ func (b *bufferedDisplay) SendText(message string) error {
 	return nil
 }
 
+func TestPictureReceiptSharesOneHeartbeatOnly(t *testing.T) {
+	const message = "picture/00000001/00000002"
+	channel := &bufferedDisplay{state: webrtc.DataChannelStateOpen}
+	for _, buffered := range []uint64{0, 8, 22, 23, 25, 256} {
+		channel.buffer = buffered
+		sendPictureReceipt(channel, message)
+	}
+	channel.state, channel.buffer = webrtc.DataChannelStateClosed, 0
+	sendPictureReceipt(channel, message)
+	if !reflect.DeepEqual(channel.sent, []string{message, message, message}) {
+		t.Fatalf("unexpected picture measurements: %v", channel.sent)
+	}
+}
+
 func TestCongestedPresentation(t *testing.T) {
 	client := &bufferedDisplay{state: webrtc.DataChannelStateOpen, buffer: 4096}
 	ctx, stop := context.WithCancel(context.Background())
@@ -153,6 +167,54 @@ func TestVerifiedScaleContinuityAndStalePicture(t *testing.T) {
 				t.Fatalf("unconfirmed frame did not fence input: %v %v", device.seen, client.sent)
 			}
 		})
+	}
+}
+
+func TestPinnedSizeGuardKeepsOnlyConfirmedSameScreenTransitions(t *testing.T) {
+	q := newVideoQuality()
+	q.settingsFrame(2, 2, videoResize|videoIndependent|videoFullHD)
+	now := time.Now()
+	q.command("resolution/2", now)
+	client := &bufferedDisplay{state: webrtc.DataChannelStateOpen}
+	d := &displayState{client: client, pending: -1, ready: true, scaleSupported: true}
+	s := &sessionRecovery{display: d, quality: q, connected: true}
+	full := videoFrameInfo{width: 1920, height: 1080, resolution: 2, encoderTimed: true}
+	reduced := videoFrameInfo{width: 1280, height: 720, resolution: 1, encoderTimed: true}
+	half := videoFrameInfo{width: 960, height: 540, resolution: 0, encoderTimed: true}
+	q.resolutionFrame(full, frameDuration)
+	q.budget.guard.active = true
+	if _, target := q.resolutionFrame(full, frameDuration); target != 1 {
+		t.Fatal("missing temporary cap")
+	}
+	// An encoder may already have a full-size frame in the pipe.
+	q.resolutionFrame(full, frameDuration)
+	if !s.canScale(reduced, full) || s.canScale(half, full) || s.canScale(full, reduced) {
+		t.Fatal("unrelated size accepted or confirmed downscale refused")
+	}
+	d.scaleSupported = false
+	if s.canScale(reduced, full) {
+		t.Fatal("old client skipped the presentation barrier")
+	}
+	d.scaleSupported = true
+	q.resolutionFrame(reduced, frameDuration)
+	if s.canScale(reduced, full) {
+		t.Fatal("reused a completed transition")
+	}
+	q.budget.guard.active = false
+	q.resolutionFrame(reduced, frameDuration)
+	if !s.canScale(full, reduced) {
+		t.Fatal("guard recovery released input on the same screen")
+	}
+	reopened := full
+	reopened.encoderTimed = false
+	if s.canScale(reopened, reduced) {
+		t.Fatal("reopened capture bypassed the presentation barrier")
+	}
+	q.command("resolution/1", now)
+	q.command("resolution/2", now)
+	q.resolutionFrame(reduced, frameDuration)
+	if s.canScale(full, reduced) {
+		t.Fatal("a manual edit reused a previous network adjustment")
 	}
 }
 

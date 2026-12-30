@@ -564,9 +564,10 @@ def verify_uhd(encoder):
             child.terminate()
 
 
-def verify_resolution_switch(encoder, software=False, full_hd=False):
+def verify_resolution_switch(encoder, software=False, full_hd=False, compact=False):
     environment = {**os.environ, "ROMATE_VIDEO_SETTINGS": "1", "ROMATE_VIDEO_RESOLUTION": "1",
-                   "ROMATE_VIDEO_UHD": str(int(not software)), "ROMATE_VIDEO_SOFTWARE": str(int(software)), "ROMATE_VIDEO_FHD": str(int(full_hd))}
+                   "ROMATE_VIDEO_COMPACT": str(int(compact)), "ROMATE_VIDEO_UHD": str(int(not software and not full_hd)),
+                   "ROMATE_VIDEO_SOFTWARE": str(int(software)), "ROMATE_VIDEO_FHD": str(int(full_hd))}
     with subprocess.Popen([str(encoder), "--stream-test-pattern"], env=environment,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         watchdog = threading.Timer(15, child.terminate)
@@ -578,6 +579,9 @@ def verify_resolution_switch(encoder, software=False, full_hd=False):
                 sizes, level, flags = [(640, 360), (852, 480), (1280, 720)], 31, 0
             else:
                 sizes, level, flags = [(1920, 1080), (2560, 1440), (3840, 2160)], 51, 8
+            if compact and full_hd:
+                sizes.append((640, 360))
+                flags |= 4096
             if child.stdout.read(16) != struct.pack("<4sIII", b"RMA7", *sizes[2], flags):
                 raise RuntimeError("The encoder did not advertise the expected live resolution tiers")
 
@@ -599,7 +603,7 @@ def verify_resolution_switch(encoder, software=False, full_hd=False):
 
             await_tier(2, 2)
             longest = 0
-            for tier in (0, 1, 2):
+            for tier in ((0, 3, 2, 3, 0, 1, 2) if len(sizes) == 4 else (0, 1, 2)):
                 started = time.monotonic()
                 child.stdin.write(bytes((ord('A'), ord('K') + tier)))
                 child.stdin.flush()
@@ -744,6 +748,7 @@ if __name__ == "__main__":
         verify_software(encoder)
         verify_full_resolution(encoder, high_refresh=False, independent=True, software=True, shared_cpu=args.shared_cpu)
         verify_resolution_switch(encoder, software=True, full_hd=True)
+        verify_resolution_switch(encoder, software=True, full_hd=True, compact=True)
         verify_resolution_switch(encoder, software=True)
     else:
         verify(encoder)
@@ -763,6 +768,8 @@ if __name__ == "__main__":
         verify_uhd(encoder)
     if args.resolution:
         verify_resolution_switch(encoder)
+        verify_resolution_switch(encoder, full_hd=True)
+        verify_resolution_switch(encoder, full_hd=True, compact=True)
     if args.qhd60:
         verify_large_60(encoder, uhd=False)
         verify_large_60(encoder, uhd=False, tall=True)

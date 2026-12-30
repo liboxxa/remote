@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"sync/atomic"
@@ -48,11 +49,12 @@ var playoutPayload = [...][3]byte{playoutFast: {}, playoutAudio: {0, 0, 10}, pla
 // One RTP clock and sequence space must survive a codec change. Only
 // the serial capture loop changes payloaders, always on a new capture.
 type videoPayload struct {
-	h264 codecs.H264Payloader
-	av1  codecs.AV1Payloader
-	hevc codecs.H265Payloader
-	main bool
-	h265 bool
+	h264    codecs.H264Payloader
+	av1     codecs.AV1Payloader
+	hevc    codecs.H265Payloader
+	main    bool
+	h265    bool
+	compact bool
 }
 
 func (p *videoPayload) useCodec(av1, hevc bool) {
@@ -70,7 +72,32 @@ func (p *videoPayload) Payload(mtu uint16, data []byte) [][]byte {
 	if p.main {
 		return p.av1.Payload(mtu, data)
 	}
+	if p.compact {
+		mtu = compactH264MTU(mtu, data)
+	}
 	return p.h264.Payload(mtu, data)
+}
+
+// A compact desktop update often has three full fragments and a short
+// tail. Balance a single non-IDR slice across the same four FU-A packets
+// so all three intervals can qualify for the normal delivery estimator.
+func compactH264MTU(mtu uint16, data []byte) uint16 {
+	if len(data) < 4*minTrainPayload || len(data) > 4*int(mtu) {
+		return mtu
+	}
+	start := []byte{0, 0, 1}
+	nal, ok := bytes.CutPrefix(data, start)
+	if !ok {
+		nal, ok = bytes.CutPrefix(data, []byte{0, 0, 0, 1})
+	}
+	if !ok || nal[0]&31 != 1 || bytes.Contains(nal, start) {
+		return mtu
+	}
+	body := len(nal) - 1
+	if body < 4*minTrainPayload || body <= 3*(int(mtu)-2) || body > 4*(int(mtu)-2) {
+		return mtu
+	}
+	return uint16((body+3)/4 + 2)
 }
 
 func newVideoTrack() (*videoTrack, error) {
@@ -121,21 +148,39 @@ type framePacer struct {
 	start, next, deadline time.Time
 	batch, packets, rate  int
 	window                time.Duration
-	probing               bool
+	probing, recheckSlow  bool
 }
 
-func newFramePacer(meter *deliveryMeter, now time.Time, duration time.Duration, packets int) framePacer {
+func newFramePacer(meter *deliveryMeter, now time.Time, duration time.Duration, packets int, compact bool) framePacer {
 	rate, measured, _ := meter.pacingSample(now)
 	batch, window := framePacing(duration, packets, rate)
 	probing := packets >= 64 && rate >= 3000 && rate < 40_000 && now.Sub(measured) > 350*time.Millisecond
 	if probing {
 		batch = 6
 	}
+	// After a narrow path recovers, the first six packets of a small
+	// moving picture can all arrive in one or two timestamp buckets.
+	// Space three pairs inside the existing pacing window so the receiver
+	// can measure the return of capacity without sending extra bytes.
+	// Keep sampling until the compact tier is actually left. Even a fast
+	// first estimate needs independent confirmation before a resize.
+	short := compact && packets >= 4 && packets < 6 && rate >= 250
+	recheckSlow := (short || packets >= 6 && packets <= 32 && rate >= 500 && rate < 3000) &&
+		now.Sub(measured) > 350*time.Millisecond
 	return framePacer{meter: meter, start: now, next: now, deadline: now.Add(3600 * time.Millisecond),
-		batch: batch, packets: packets, rate: rate, window: window, probing: probing}
+		batch: batch, packets: packets, rate: rate, window: window, probing: probing, recheckSlow: recheckSlow}
 }
 
 func (p *framePacer) wait(index int, now time.Time) time.Duration {
+	if p.recheckSlow {
+		stride := 2
+		if p.packets < 6 {
+			stride = 1
+		}
+		if index == stride || index == 2*stride {
+			return p.start.Add(time.Duration(index/stride) * 1700 * time.Microsecond).Sub(now)
+		}
+	}
 	if p.batch == 0 || index == 0 || index%p.batch != 0 || !now.Before(p.deadline) {
 		return 0
 	}
@@ -215,7 +260,7 @@ func (v *videoTrack) retireLargeFrame(frame videoFrameInfo, remaining int, now t
 	q := v.quality
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.modes&videoCompact == 0 || q.rateChoice != 'a' || q.resolution != 'a' || q.fpsChoice != 'a' {
+	if !q.modes.largeCompact() || q.rateChoice != 'a' || q.resolution != 'a' || q.fpsChoice != 'a' {
 		return false
 	}
 	q.reduceForRecovery(now)
@@ -282,6 +327,7 @@ func (v *videoTrack) write(sample media.Sample) (uint32, error) {
 	}
 	v.lastWrite, v.lastFrame = now, sample.Duration
 	v.payload.useCodec(frame.av1Active, frame.hevcActive)
+	v.payload.compact = frame.resolution == 3
 	packets := v.packetizer.Packetize(sample.Data, v.ticks(sample.Duration))
 	if len(packets) == 0 {
 		return 0, errors.New("video access unit produced no RTP packets")
@@ -299,7 +345,7 @@ func (v *videoTrack) write(sample media.Sample) (uint32, error) {
 	v.colorActive.Store(frame.colorActive)
 	v.av1Active.Store(frame.av1Active)
 	v.hevcActive.Store(frame.hevcActive)
-	pacer := newFramePacer(v.meter(), now, sample.Duration, len(packets))
+	pacer := newFramePacer(v.meter(), now, sample.Duration, len(packets), v.payload.compact)
 	for index, packet := range packets {
 		if index%6 == 0 {
 			if err := pacer.boundFlight(v.ctx); err != nil {

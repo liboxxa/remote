@@ -97,6 +97,7 @@ type videoQuality struct {
 	rateChoice      byte
 	fpsChoice       byte
 	resolution      byte
+	guardScale      guardedResize
 	limitKbps       int
 	compact         bool
 	target          int
@@ -190,6 +191,7 @@ func (q *videoQuality) resetFeedback() {
 	q.busyDecoder = 0
 	q.largePictures = pictureDelays{}
 	q.budget = videoBudget{}
+	q.guardScale = guardedResize{}
 	q.lastFeedback = time.Time{}
 	q.stableWindows = 0
 }
@@ -329,6 +331,7 @@ func (q *videoQuality) command(command string, now time.Time) {
 			if q.resolution != choice[0] {
 				q.narrow = bandwidthProbe{}
 				q.largePictures = pictureDelays{}
+				q.guardScale = guardedResize{}
 			}
 			q.resolution = choice[0]
 			q.decoderOverruns = 0
@@ -482,6 +485,7 @@ func (q *videoQuality) command(command string, now time.Time) {
 	}
 	q.lastFeedback = now
 	if q.modes&videoIndependent != 0 {
+		light := q.budget.observeLoad(now, q.delay, loss, rtt, buffer, nacks)
 		q.delivery.remoteRelay(len(samples) == 7, now)
 		if load >= 900 && dropped >= 250 && loss <= 3 && rtt >= 0 && rtt <= 80 &&
 			buffer >= 0 && buffer <= 100 && nacks >= 0 && nacks < 12 {
@@ -501,7 +505,11 @@ func (q *videoQuality) command(command string, now time.Time) {
 		}
 		q.advanceWideRate(now, loss, rtt, buffer, nacks, dropped, load)
 		if q.stallCap != nil || q.rateChoice == 'a' || q.fpsChoice == 'a' || automaticResolution {
-			q.adjustIndependent(loss, rtt, buffer, nacks, dropped, load, automaticResolution)
+			q.adjustIndependent(loss, rtt, buffer, nacks, dropped, load, automaticResolution, light)
+		} else {
+			// With all three choices pinned, keep measuring the route even
+			// though there are no automatic tiers to adjust.
+			q.delay.queued(rtt, buffer)
 		}
 		q.encoder = encoderWindow{}
 		return
@@ -534,7 +542,7 @@ func (q *videoQuality) command(command string, now time.Time) {
 	}
 }
 
-func (q *videoQuality) adjustIndependent(loss, rtt, buffer, nacks, dropped, load int, automaticResolution bool) {
+func (q *videoQuality) adjustIndependent(loss, rtt, buffer, nacks, dropped, load int, automaticResolution, light bool) {
 	fullyAutomatic := automaticResolution && q.rateChoice == 'a' && q.fpsChoice == 'a'
 	if fullyAutomatic && q.holdNarrowLink(loss, buffer, nacks) {
 		return
@@ -553,7 +561,7 @@ func (q *videoQuality) adjustIndependent(loss, rtt, buffer, nacks, dropped, load
 	repairPressure := nacks >= 20 && buffer >= 30 || nacks >= 40 && buffer >= 15
 	queued := q.delay.queued(rtt, buffer)
 	q.delivery.protectPictures(q.lastFeedback, loss, rtt, buffer, nacks, queued)
-	light := q.budget.light(q.lastFeedback) && fullyAutomatic && loss == 0 && nacks == 0 && dropped >= 0 && dropped <= 10
+	light = light && fullyAutomatic && loss == 0 && nacks == 0 && dropped >= 0 && dropped <= 10
 	network := repairPressure || loss >= 35 || (nacks >= 6 && loss >= 12) || !light && (buffer >= 180 || (!stableLongPath && rtt >= 350 && buffer >= 75))
 	healthy := !queued && loss <= 8 && nacks <= 1 && rtt >= 0 && (rtt < 200 || stableLongPath) && buffer >= 0 && buffer <= 100
 	high := qualityHigh
@@ -718,7 +726,11 @@ func (q *videoQuality) adjustIndependent(loss, rtt, buffer, nacks, dropped, load
 			// stalled/1 can precede the net report from the very same sample.
 			// That window cannot measure decoding at the new cadence.
 			fresh := !q.cadenceOnly || q.lastFeedback.Sub(q.lastStallRescue) >= qualityCadence
-			cap.observe(network || fresh && decoderPressure, healthy && headroom && !waitForSize && !waitForRetry, 2, 4, ceiling)
+			// Successful small repairs need not lock a recovered decoder at
+			// 15 fps. Still require several fresh decoded, low-delay reports.
+			repaired := q.stableWindows == 3 && !queued && loss == 0 && nacks >= 0 && nacks <= 4 &&
+				rtt >= 0 && rtt <= 120 && buffer >= 0 && buffer <= 75 && dropped >= 0 && load >= 0
+			cap.observe(network || fresh && decoderPressure, (healthy || repaired) && headroom && !waitForSize && !waitForRetry, 2, 4, ceiling)
 		}
 		if cap.tier < qualityHigh {
 			q.cadenceOnly = false
@@ -824,6 +836,15 @@ func (q *videoQuality) settingsFrame(applied, appliedRate int, modes videoModes)
 			fps = cap.tier
 		}
 	}
+	if q.budget.guard.active {
+		top := quality60
+		if modes&videoResize == 0 || !modes.supports(quality60) || q.budget.guard.severe {
+			top = qualityHigh
+		}
+		if qualityFPS[fps] > qualityFPS[top] {
+			fps = top
+		}
+	}
 	status := "quality/settings/" + string(q.rateChoice) + "/" + string(q.fpsChoice) + "/" +
 		strconv.Itoa(appliedRate) + "/" + strconv.Itoa(applied) + "/"
 	if modes.supports(quality120) {
@@ -898,6 +919,28 @@ func (q *videoQuality) visibleTier() int {
 	return 2
 }
 
+// A fixed size may change temporarily when its transport budget collapses.
+// Only a transition away from the previously applied target, under the
+// same user selection, can use the scale acknowledgment in either direction.
+type guardedResize struct {
+	selection byte
+	from, to  uint32
+}
+
+func (r *guardedResize) observe(selection byte, frame videoFrameInfo, target uint32) {
+	if selection == 'a' || !frame.encoderTimed || selection != r.selection {
+		*r = guardedResize{selection, target, target}
+	} else if target != r.to {
+		r.from = target
+		if r.to == frame.resolution {
+			r.from = r.to
+		}
+		r.to = target
+	} else if frame.resolution == target {
+		r.from = target
+	}
+}
+
 func (q *videoQuality) resolutionFrame(frame videoFrameInfo, duration time.Duration) (string, int) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -907,6 +950,7 @@ func (q *videoQuality) resolutionFrame(frame videoFrameInfo, duration time.Durat
 		q.encoder.frame(duration, frame.gap)
 	}
 	if q.modes&videoResize == 0 {
+		q.guardScale = guardedResize{}
 		return "", 2
 	}
 	target := min(q.target, 2)
@@ -921,6 +965,20 @@ func (q *videoQuality) resolutionFrame(frame videoFrameInfo, duration time.Durat
 	} else if q.compact && q.modes&videoCompact != 0 && q.rateChoice == 'a' && q.fpsChoice == 'a' {
 		target = 3
 	}
+	if guard := q.budget.guard; guard.active && target != 3 {
+		switch {
+		case q.modes&videoCompact != 0 && (guard.severe || q.modes&videoUltraHD != 0 ||
+			guard.half && q.modes&videoQuadHD != 0):
+			// Half of a 4K source is still 1080p. An FHD source, however,
+			// should only go below 540p under severe sustained pressure.
+			target = 3
+		case q.modes&(videoQuadHD|videoUltraHD) != 0 || guard.half:
+			target = 0
+		default:
+			target = min(1, target)
+		}
+	}
+	q.guardScale.observe(q.resolution, frame, uint32(target))
 	// Old receivers understand automatic low plus exact decoded dimensions.
 	applied := frame.resolution
 	if applied == 3 {

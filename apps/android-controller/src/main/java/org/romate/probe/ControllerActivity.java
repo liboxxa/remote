@@ -2132,6 +2132,9 @@ public class ControllerActivity extends Activity {
                     Log.i("RomateRecovery", "ICE restart answer applied");
                 } else if ("recovery-expired".equals(message)) {
                     stop("网络恢复超时，会话已结束。", "网络恢复超时");
+                } else if ("video-incompatible".equals(message)) {
+                    stop("此设备的 WebView 无法设置视频接收参数。请更新 Android 系统 WebView 或 Chrome 后重试。",
+                            "本地视频接收参数不兼容，H.264 和系统默认配置均未通过");
                 } else if ("ended".equals(message)) {
                     stop("主机会话已结束。", "主机结束会话");
                 } else {

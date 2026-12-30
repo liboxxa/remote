@@ -68,7 +68,7 @@ func processEncoder(executable string, diagnostics io.Writer, options ...string)
 				}
 			}
 			requested, requestedRate, requestedResolution := qualityHigh, qualityHigh, 2
-			sentStatus, sentResolution, sentLimit := "", "", ""
+			sentStatus, sentResolution, sentLimit, sentGuard := "", "", "", ""
 			var requestedLimit byte
 			var requestedWide int
 			var sentRevision uint64
@@ -173,6 +173,9 @@ func processEncoder(executable string, diagnostics io.Writer, options ...string)
 				if offered&videoIndependent != 0 {
 					if value := quality.limitStatus(); value != sentLimit && status(value) {
 						sentLimit = value
+					}
+					if value := quality.guardStatus(); value != sentGuard && status(value) {
+						sentGuard = value
 					}
 				}
 				return nil
@@ -400,6 +403,8 @@ func readVideoFrames(input io.Reader, offered videoModes, write func(media.Sampl
 		}
 		modes = videoModes(binary.LittleEndian.Uint32(options[:]))
 		large := modes & (videoQuadHD | videoUltraHD)
+		compactSource := large != 0 && (width >= 2400 || height >= 1400) ||
+			modes&videoFullHD != 0 && width >= 1800 && height >= 1000
 		independent := version == "RMA6" || version == "RMA7"
 		const known = videoFullHD | videoHighRefresh | videoQuadHD | videoQuadHD120 | videoUltraHD | videoUltraHD60 |
 			videoUltraHD120 | videoCompact | video144 | videoColorCap | videoColorActive | videoWideRate |
@@ -418,7 +423,7 @@ func readVideoFrames(input io.Reader, offered videoModes, write func(media.Sampl
 			(modes&videoColorCap != 0 && (version != "RMA7" || modes&(videoFullHD|videoQuadHD|videoUltraHD) == 0)) ||
 			(modes&videoColorActive != 0 && (modes&videoColorCap == 0 || modes&(videoUltraHD|video144) == videoUltraHD|video144)) ||
 			(modes&video144 != 0 && (!independent || !modes.allows144(offered, height))) ||
-			(modes&videoCompact != 0 && (version != "RMA7" || large == 0 || width < 2400 && height < 1400)) ||
+			(modes&videoCompact != 0 && (version != "RMA7" || !compactSource)) ||
 			(modes&videoQuadHD120 != 0 && modes&videoQuadHD == 0) ||
 			(modes&videoUltraHD120 != 0 && modes&videoUltraHD60 == 0) ||
 			(large != 0 && (!independent || large == videoQuadHD|videoUltraHD || modes&(videoFullHD|videoHighRefresh) != 0)) ||

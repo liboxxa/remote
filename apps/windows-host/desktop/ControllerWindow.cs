@@ -553,7 +553,8 @@ namespace Romate.Desktop
                     }
                     status.Text = watchingPhone ? "手机共享 · " + value : value;
                     sessionTime.Text = elapsed.Elapsed.ToString(@"hh\:mm\:ss");
-                    details.Text = Text(message, "details");
+                    traffic.Sample(message);
+                    details.Text = Text(message, "details") + traffic.ProbeSummary();
                     break;
                 case "traffic":
                     if (traffic != null && traffic.Update(message)) trafficStatus.Text = traffic.Summary();

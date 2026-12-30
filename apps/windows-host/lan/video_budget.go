@@ -57,6 +57,27 @@ func (q *videoQuality) limitStatus() string {
 	return "quality/limit/" + strconv.Itoa(min(q.limitKbps, maximum)) + "/" + strconv.Itoa(maximum)
 }
 
+// These fields describe what the host is asking the encoder to do. They
+// never replace the user's selection or the encoder's applied settings.
+func (q *videoQuality) guardStatus() string {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	reason, kbps, limited := 0, q.budget.limitKbps(), 0
+	if q.stallCap != nil {
+		reason = 1
+		if q.cadenceOnly {
+			reason = 2
+		}
+	}
+	if q.budget.guard.active {
+		limited = 1
+	}
+	if kbps >= q.modes.tierKbps() || q.limitKbps != 0 && kbps >= q.limitKbps {
+		kbps = 0
+	}
+	return "quality/guard/" + strconv.Itoa(reason) + "/" + strconv.Itoa(kbps) + "/" + strconv.Itoa(limited)
+}
+
 func limitCode(kbps int) byte {
 	switch {
 	case kbps <= 0 || kbps >= 80000:
@@ -79,6 +100,96 @@ type videoBudget struct {
 	measured, slowSince             time.Time
 	recoveredAt, narrowAt           time.Time
 	narrowKbps                      int
+	guard                           detailGuard
+}
+
+// A large picture can overshoot a narrow ceiling
+// even at maximum quantization. A new, confirmed transport collapse or
+// matching receiver pressure allows a temporary size and cadence limit.
+// Never infer low capacity from how few bytes an idle desktop produces.
+type detailGuard struct {
+	active, half, severe bool
+	pressure, loaded     time.Time
+	cadence, size, exit  time.Time
+}
+
+// Consume a non-overlapping send window and report whether it was light.
+func (b *videoBudget) observeLoad(now time.Time, delay routeDelay, loss, rtt, buffer, nacks int) bool {
+	g := &b.guard
+	if loss >= 35 || buffer >= 180 || nacks >= 12 && buffer >= 50 {
+		g.pressure = now
+	}
+	// A connection that starts narrow has no previous high rate to fall
+	// from. Detect a full uplink before packet loss or playout delay grows.
+	// High baseline RTT and a single expensive IDR are not sufficient.
+	age, bits := now.Sub(b.since), int64(b.bytes)*8
+	if age >= 750*time.Millisecond {
+		b.since, b.bytes = now, 0
+	}
+	if b.kbps <= 0 || age < 750*time.Millisecond || age > 3*time.Second {
+		g.loaded = time.Time{}
+		return false
+	}
+	capacity := int64(b.kbps) * age.Milliseconds()
+	if b.kbps <= 2000 && now.Sub(b.measured) <= time.Second &&
+		delay.valid && rtt >= delay.rtt+75 && bits*100 >= capacity*85 {
+		if gap := now.Sub(g.loaded); gap >= qualityCadence && gap <= 2200*time.Millisecond {
+			g.pressure = now
+		}
+		g.loaded = now
+	} else {
+		g.loaded = time.Time{}
+	}
+	return bits*2 < capacity
+}
+
+// Repeated frames with one estimate cannot show sustained recovery.
+func recoveredDetail(since *time.Time, enough bool, measured time.Time) bool {
+	if !enough {
+		*since = time.Time{}
+	} else if since.IsZero() {
+		*since = measured
+	} else if measured.Sub(*since) >= 500*time.Millisecond {
+		*since = time.Time{}
+		return true
+	}
+	return false
+}
+
+func (q *videoQuality) protectDetail(now time.Time, previous int) {
+	b := &q.budget
+	g := &b.guard
+	automatic := q.rateChoice == 'a' && q.fpsChoice == 'a' && q.resolution == 'a' && q.modes&videoResize != 0
+	demanding := automatic || q.rateChoice >= '2' && q.rateChoice <= '4' ||
+		q.resolution != 'a' && q.fpsChoice >= '3' && q.fpsChoice <= '5'
+	if !demanding || b.kbps == 0 || q.modes&videoIndependent == 0 {
+		*g = detailGuard{}
+		return
+	}
+	if now.Sub(b.measured) > time.Second {
+		g.cadence, g.size, g.exit = time.Time{}, time.Time{}, time.Time{}
+		return
+	}
+	if b.kbps <= 2000 && (previous >= 4*b.kbps || now.Sub(g.pressure) <= 2500*time.Millisecond || q.stallCap != nil) {
+		g.active = true
+	}
+	if !g.active {
+		return
+	}
+	// A change of size generates a keyframe. Do not bounce between two
+	// sizes when transport estimates straddle a threshold. Bursts of
+	// scrolling text can still overload 1 Mbps at 720p even at maximum QP.
+	g.severe = g.severe || b.kbps <= 700
+	g.half = g.half || b.kbps <= 1100
+	if recoveredDetail(&g.cadence, g.severe && b.kbps >= 950, b.measured) {
+		g.severe = false
+	}
+	if recoveredDetail(&g.size, g.half && b.kbps >= 1450, b.measured) {
+		g.half = false
+	}
+	if recoveredDetail(&g.exit, b.kbps >= 2600, b.measured) {
+		*g = detailGuard{}
+	}
 }
 
 // The paired encoder understands a one-byte prefix followed by seven
@@ -149,6 +260,7 @@ func (q *videoQuality) encoderLimit(frame videoFrameInfo, bytes int, now time.Ti
 	b.peak = max(b.peak, bytes)
 	previousRate := b.kbps
 	b.kbps, b.measured = q.delivery.latest(now)
+	q.protectDetail(now, previousRate)
 	// Packet-train estimates can climb through several intermediate
 	// values. Keep one fresh low observation across that short ramp.
 	if b.kbps < 8000 {
@@ -172,7 +284,7 @@ func (q *videoQuality) encoderLimit(frame videoFrameInfo, bytes int, now time.Ti
 	// even that can take longer to drain than the interval between clicks.
 	// Enter only on confirmed capacity. Keep the intermediate half-size
 	// step on the way back and do not change a manual selection.
-	if q.modes&videoCompact == 0 || q.resolution != 'a' || q.rateChoice != 'a' || q.fpsChoice != 'a' {
+	if !q.modes.largeCompact() || q.resolution != 'a' || q.rateChoice != 'a' || q.fpsChoice != 'a' {
 		q.compact = false
 	} else if q.compact {
 		q.spatial = autoVideoTier{}
@@ -192,7 +304,7 @@ func (q *videoQuality) encoderLimit(frame videoFrameInfo, bytes int, now time.Ti
 		b.slowSince = b.measured
 	}
 	flight := q.controlFlight(now)
-	if q.rateChoice != 'a' || b.kbps == 0 {
+	if b.kbps == 0 {
 		b.limit = 0
 		return limitCode(q.limitKbps)
 	}
@@ -203,8 +315,9 @@ func (q *videoQuality) encoderLimit(frame videoFrameInfo, bytes int, now time.Ti
 	// time to return its receipt. Budget large moving pictures against
 	// usable flight credit as well. Without this, the serial writer stalls
 	// the capture pipe and the receiver compensates with a growing buffer.
-	// Short links, stale feedback and manual rates retain their own limits.
-	if b.kbps >= 3000 && q.delay.valid && q.delay.rtt >= 65 && q.lastFeedback.Add(3*time.Second).After(now) &&
+	// Match the 35 ms fast receipt threshold used by flightWindow. Even a
+	// 43 ms path can stall a 26 Mbps stream on a 72 KiB unconfirmed tail.
+	if b.kbps >= 3000 && q.delay.valid && q.delay.rtt >= 35 && q.lastFeedback.Add(3*time.Second).After(now) &&
 		max(b.peak, b.previousPeak) >= 32*1024 {
 		// Reserve time for transport feedback batching, and 12% for
 		// headers and deviation between pictures. Preserve text at high RTT.
@@ -213,6 +326,9 @@ func (q *videoQuality) encoderLimit(frame videoFrameInfo, bytes int, now time.Ti
 	}
 	// Avoid reconfiguring the live encoder on every small fluctuation.
 	old := b.limitKbps()
+	if b.guard.active && !b.guard.exit.IsZero() && old > 0 {
+		kbps = min(kbps, old)
+	}
 	if old == 0 || kbps*10 <= old*7 ||
 		now.Sub(b.changed) >= 2*time.Second && (kbps*10 <= old*9 || kbps*10 >= old*12) {
 		b.limit = limitCode(kbps)
@@ -224,22 +340,17 @@ func (q *videoQuality) encoderLimit(frame videoFrameInfo, bytes int, now time.Ti
 	return b.limit
 }
 
+// Only large sources can retire an oversized picture mid-flight on a
+// capacity estimate alone. FHD uses the separate detail guard.
+func (m videoModes) largeCompact() bool {
+	return m&videoCompact != 0 && m&(videoQuadHD|videoUltraHD) != 0
+}
+
 func (b *videoBudget) limitKbps() int {
 	if b.limit > 64 {
 		return (int(b.limit) - 48) * 1000
 	}
 	return int(b.limit) * 250
-}
-
-func (b *videoBudget) light(now time.Time) bool {
-	elapsed := now.Sub(b.since)
-	if elapsed < 750*time.Millisecond {
-		return false
-	}
-	bytes := b.bytes
-	b.since, b.bytes = now, 0
-	return elapsed <= 3*time.Second && b.kbps > 0 &&
-		int64(bytes)*8*2 < int64(b.kbps)*elapsed.Milliseconds()
 }
 
 // A resize generates an IDR. Estimate its wire time by area using an actual

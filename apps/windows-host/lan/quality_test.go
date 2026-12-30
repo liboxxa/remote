@@ -677,6 +677,36 @@ func TestResolutionWithRecoveredPacketLoss(t *testing.T) {
 	}
 }
 
+func TestSmallRepairsDoNotPermanentlyPinStallRescue(t *testing.T) {
+	const modes = videoIndependent | videoFullHD | videoHighRefresh | videoResize
+	for _, sample := range []string{"0/43/3/3/0/9", "0/43/310/3/0/9", "0/43/3/12/0/9", "0/43/3/3/0/880"} {
+		t.Run(sample, func(t *testing.T) {
+			q := newVideoQuality()
+			now := time.Unix(3000, 0)
+			q.settingsFrame(2, 2, modes)
+			q.command("settings/3/4", now)
+			q.command("resolution/1", now)
+			q.command("stalled/1", now)
+			if q.guardStatus() != "quality/guard/1/0/0" {
+				t.Fatal("no rescue diagnostic")
+			}
+			q.takeKeyframe(now)
+			for range 28 {
+				now = now.Add(1100 * time.Millisecond)
+				q.command("net/"+sample, now)
+			}
+			_, rate, fps, _, _ := q.settingsFrame(0, 0, modes)
+			if sample == "0/43/3/3/0/9" {
+				if rate != quality120 || fps != quality60 || q.guardStatus() != "quality/guard/0/0/0" {
+					t.Fatalf("clean decoding remained at %d/%d", rate, fps)
+				}
+			} else if rate != 0 || fps != 0 {
+				t.Fatalf("premature recovery: %d/%d", rate, fps)
+			}
+		})
+	}
+}
+
 func TestPinnedQualityRecoversAfterDecoderStall(t *testing.T) {
 	q := newVideoQuality()
 	const modes = videoIndependent | videoResize | videoFullHD

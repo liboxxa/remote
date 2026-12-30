@@ -39,8 +39,11 @@ func TestClickFrameFollowup(t *testing.T) {
 	input.start(device)
 	input.captureClock = func() uint64 { return 0x1234567800000001 }
 	const start = 0x1234567800000001
+	receipt := func(tick uint64, stamp uint32) string {
+		return input.pictureReceipt(tick, stamp, true, time.Now())
+	}
 	tap := []byte{8, 1, 0, 0, 0, 5, 0, 7, 0, 0}
-	if input.reliable(tap) != nil || input.pictureReceipt(start+1, 0) != "" {
+	if input.reliable(tap) != nil || receipt(start+1, 0) != "" {
 		t.Fatal("receipt for an unauthorized input")
 	}
 	input.enable()
@@ -48,32 +51,74 @@ func TestClickFrameFollowup(t *testing.T) {
 		t.Fatal("tap")
 	}
 	for _, tick := range []uint64{0, start - 1, start} {
-		if input.pictureReceipt(tick, 9) != "" {
+		if receipt(tick, 9) != "" {
 			t.Fatal("attributed an old or repeated frame to a click")
 		}
 	}
-	if input.pictureReceipt(start+1, 0xffffffff) != "picture/00000001/ffffffff" || input.pictureReceipt(start+2, 0) != "" {
+	if receipt(start+1, 0xffffffff) != "picture/00000001/ffffffff" || receipt(start+2, 0) != "" {
 		t.Fatal("need a single receipt for the first subsequent capture")
 	}
 	tap[1]++
-	if input.reliable(tap) != nil || input.pictureReceipt(start+1, 11) != "" {
+	if input.reliable(tap) != nil || receipt(start+1, 11) != "" {
 		t.Fatal("sampling must be limited, independently of the input")
 	}
 	input.nextClickSample = time.Time{}
 	tap[1]++
 	device.reject = true
-	if input.reliable(tap) != nil || input.pictureReceipt(start+1, 12) != "" {
+	if input.reliable(tap) != nil || receipt(start+1, 12) != "" {
 		t.Fatal("receipt for a refused tap")
 	}
 	device.reject = false
 	button := []byte{2, 4, 0, 0, 0, 0, 0, 0, 0, 0, 1}
-	if input.reliable(button) != nil || input.pictureReceipt(start+1, 0) != "" {
+	if input.reliable(button) != nil || receipt(start+1, 0) != "" {
 		t.Fatal("mouse down is not a completed edge")
 	}
 	button[1], button[10] = 5, 0
 	if input.reliable(button) != nil || input.pendingClick.Load() == nil || input.suspend() != nil ||
-		input.pictureReceipt(start+1, 0) != "" {
+		receipt(start+1, 0) != "" {
 		t.Fatal("a release can be sampled but cannot cross an input fence")
+	}
+}
+
+func TestPictureReceiptDefersOnlyTheFirstStamp(t *testing.T) {
+	now := time.Unix(300, 0)
+	for _, tc := range []struct {
+		mode string
+		want string
+	}{
+		{"same", "picture/00000001/ffffffff"}, {"repeat", "picture/00000001/ffffffff"},
+		{"late", ""}, {"busy", ""}, {"suspended", ""},
+		{"replacement", "picture/00000002/00000000"},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			r := newRemoteInput(context.Background())
+			r.start(new(pairedTapDevice))
+			r.enable()
+			r.pendingClick.Store(&clickSample{epoch: 1, tick: 100})
+			if r.pictureReceipt(100, 42, false, now) != "" || r.pictureReceipt(101, 0xffffffff, false, now) != "" {
+				t.Fatal("cannot send without the session lock")
+			}
+			next := now.Add(100 * time.Millisecond)
+			tick := uint64(103)
+			switch tc.mode {
+			case "repeat":
+				tick = 0 // Repeated pixels can carry the previous receipt, never originate one.
+			case "suspended":
+				if err := r.suspend(); err != nil {
+					t.Fatal(err)
+				}
+			case "replacement":
+				r.pendingClick.Store(&clickSample{epoch: 2, tick: 102})
+			case "late":
+				next = next.Add(time.Millisecond)
+			}
+			if got := r.pictureReceipt(tick, 0, tc.mode != "busy", next); got != tc.want {
+				t.Fatalf("got %q want %q", got, tc.want)
+			}
+			if r.pendingClick.Load() != nil || r.pictureReceipt(104, 7, true, next) != "" {
+				t.Fatal("kept a second pending sample")
+			}
+		})
 	}
 }
 

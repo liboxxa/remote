@@ -221,7 +221,7 @@ for (const mode of ['live', 'delayed', 'late-echo', 'withdrawn', 'outage', 'no-s
 }
 // A radio change can be announced while the old route is still carrying a
 // drag. Keep it alive through the release, without extending standby expiry.
-for (const end of ['release', 'receipt', 'expiry', 'offline', 'stale', 'transfer']) {
+for (const end of ['release', 'receipt', 'expiry', 'offline', 'stale', 'transfer', 'direct']) {
     const { receiver, path } = fixture();
     let now = 3000, scheduled, serial = 0, released = 0;
     context.RomateLink.clipboardState = () => {};
@@ -244,6 +244,11 @@ for (const end of ['release', 'receipt', 'expiry', 'offline', 'stale', 'transfer
         input: { active: true, holding: true, release() { released++; }, transport(on) { this.active = on; } }
     });
     Object.assign(path, { decoded: true, advancing: true, previewAt: now, ready: true, token, timeout: 77 });
+    if (end === 'direct') {
+        Object.assign(receiver, { warming: 'direct', preferredRoute: 'auto' });
+        receiver.playoutSample.path = 'relay';
+        Object.assign(path, { verified: true, directRtt: 90 });
+    }
     try {
         context.tryStandbyCommit(receiver, path);
         context.tryStandbyCommit(receiver, path);
@@ -277,7 +282,7 @@ for (const end of ['release', 'receipt', 'expiry', 'offline', 'stale', 'transfer
             assert.equal(path.timeout, 77);
             waiting = false;
             tick(3600);
-        } else if (end === 'release') {
+        } else if (end === 'release' || end === 'direct') {
             receiver.input.holding = false;
             receiver.input.lastEdge = 3049;
             tick(3050);
@@ -513,10 +518,10 @@ for (const block of ['transfer', 'picker', 'display', 'cooldown', 'expiry', 'man
     at(3000); at(93000);
     assert.equal(receiver.nextDirectCheck, 0, 'do not change an explicit user choice');
     receiver.preferredRoute = 'auto';
-    at(93000); at(112999);
-    at(113001, { ...sample, bufferMs: 300 });
+    at(93000); at(96999);
+    at(97001, { ...sample, bufferMs: 300 });
     assert.deepEqual(reports, [], 'wait for a stable relay before probing');
-    for (const now of [113002, 160000, 310000]) {
+    for (const now of [97002, 113003, 158004, 278005]) {
         at(now);
         assert.equal(receiver.warming, 'direct');
         assert.equal(receiver.restartRound, 3);
@@ -525,9 +530,45 @@ for (const block of ['transfer', 'picker', 'display', 'cooldown', 'expiry', 'man
         at(now + 1);
     }
     at(600000);
-    assert.deepEqual(reports, [3, 3, 3], 'stop after three unsuccessful direct checks');
+    assert.deepEqual(reports, [3, 3, 3, 3], 'cap the number of direct checks');
     at(600001, { ...sample, path: 'direct' });
     assert.equal(receiver.directTries, 0);
+}
+{
+    const { receiver } = fixture();
+    Object.assign(receiver, { restartRound: 0, standby: null, preferredRoute: 'auto', directTries: 0 });
+    const sample = { path: 'relay', rttMs: 113, decodedFps: 24, lossPercent: 2.4, bufferMs: 180,
+        nacksPerSecond: 8, videoKbps: 950 };
+    const tick = (now, change) => {
+        receiver.lastProbe = now - 300;
+        context.observeRelay(receiver, { ...sample, ...change }, now);
+    };
+    tick(3000); tick(7050);
+    for (const [i, change] of [{ videoKbps: 8000 }, { decodedFps: 0 }, { bufferMs: 900 },
+        { lossPercent: 7 }, { nacksPerSecond: 40 }, { rttMs: null }].entries()) tick(15000 + i * 1100, change);
+    assert.deepEqual(reports, [], 'no second stream on a saturated or unmeasured relay');
+    tick(22000); tick(23100);
+    assert.deepEqual(reports, [3], 'moderate sustained relay loss must not prevent every direct trial');
+    assert.equal(receiver.warming, 'direct');
+}
+{
+    const { receiver } = fixture();
+    Object.assign(receiver, { restartRound: 0, standby: null, preferredRoute: 'auto', directTries: 0 });
+    const sample = { path: 'relay', rttMs: 109, decodedFps: 24, lossPercent: 0, bufferMs: 68,
+        nacksPerSecond: null, videoKbps: 1200 };
+    const tick = (now, change) => {
+        receiver.lastProbe = now - 200;
+        context.observeRelay(receiver, { ...sample, ...change }, now);
+    };
+    tick(1000);
+    tick(5100);
+    tick(6200, { lossPercent: 0.1 });
+    tick(7300);
+    tick(8400, { videoKbps: 8000 });
+    tick(9500);
+    assert.deepEqual(reports, [], 'unknown repair count requires two healthy, bounded samples');
+    tick(10600);
+    assert.deepEqual(reports, [3], 'WebViews without nackCount can still return to direct');
 }
 {
     const { receiver } = fixture();
@@ -580,4 +621,86 @@ for (const block of ['transfer', 'picker', 'display', 'cooldown', 'expiry', 'man
     samples(8);
     assert.equal(reports.length, 2, 'cap the number of automatic relay trials per session');
 }
-console.log('Receiver handoff tests passed.');
+{
+    const { receiver } = fixture();
+    const candidate = 'a=candidate:1 1 udp 100 192.0.2.11 3456 typ srflx\r\n';
+    receiver.peer.localDescription = { sdp: candidate };
+    receiver.remoteSDP = candidate.replace('srflx', 'host') + 'a=ice-pwd:private';
+    Object.assign(receiver, { preferredRoute: 'auto', directTries: 1, directOutcome: 'timeout' });
+    const stats = new Map([
+        ['L', { protocol: 'udp', candidateType: 'relay' }],
+        ['R', { protocol: 'udp', candidateType: 'srflx' }],
+        ['P', { type: 'candidate-pair', state: 'succeeded', localCandidateId: 'L', remoteCandidateId: 'R' }]
+    ]);
+    const proof = path => {
+        const sample = { path };
+        context.directEvidence(receiver, sample, stats);
+        return JSON.parse(JSON.stringify(sample.probe));
+    };
+    assert.deepEqual(proof('relay'), { state: 'timeout', mapped: 1, succeeded: false, tries: 1 });
+    stats.get('L').candidateType = 'prflx';
+    assert.equal(proof('relay').succeeded, true);
+    assert.deepEqual(proof('direct'), { state: 'restored', mapped: 1, succeeded: true, tries: 1 });
+    receiver.remoteSDP = candidate;
+    receiver.preferredRoute = 'udp';
+    assert.equal(proof('relay').mapped, 3, 'a later fallback gets its own discovery snapshot');
+    assert.equal(proof('relay').state, 'pinned');
+    delete receiver.peer.localDescription;
+}
+
+async function verifyDirectStats() {
+    const { receiver, path } = fixture();
+    Object.assign(receiver, { warming: 'direct', preferredRoute: 'auto', playoutSample: { path: 'relay', rttMs: 114 },
+        stats: { reset() {} }, files: { pause() {} }, input: { active: false, transport() {} } });
+    Object.assign(path, { decoded: true, advancing: true, previewAt: 3000, ready: true, token, echoMs: 90 });
+    const pair = { type: 'candidate-pair', state: 'succeeded', localCandidateId: 'L', remoteCandidateId: 'R', currentRoundTripTime: .221 };
+    const stats = new Map([
+        ['T', { type: 'transport', dtlsState: 'connected', selectedCandidatePairId: 'P' }],
+        ['L', { protocol: 'udp', candidateType: 'srflx' }],
+        ['R', { protocol: 'udp', candidateType: 'prflx' }], ['P', pair]
+    ]);
+    let retry, reads = 0;
+    context.setTimeout = (fn, ms) => { if (ms === 250) retry = fn; return 1; };
+    try {
+        path.peer.getStats = async () => ++reads === 1 ? new Map() : stats;
+        await context.verifyAlternative(receiver, path);
+        assert.ok(retry, 'stats can lag the decoded frame');
+        retry();
+        await Promise.resolve();
+        await Promise.resolve();
+        assert.equal(reads, 2);
+        assert.equal(path.committing, undefined);
+        pair.currentRoundTripTime = .093;
+        retry();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(reads, 3, 'a noisy first RTT should not waste the entire trial');
+        assert.equal(path.committing, true);
+        assert.deepEqual(packets, [['standby', 'path/commit/' + token]]);
+    } finally {
+        context.setTimeout = setTimeout;
+    }
+}
+async function verifyAfterDrag() {
+    const { receiver, path } = fixture();
+    Object.assign(receiver, { warming: 'direct', preferredRoute: 'auto', playoutSample: { path: 'relay', rttMs: 114 } });
+    Object.assign(path, { decoded: true, advancing: true, previewAt: 3000, ready: true, token,
+        verified: true, measuredAt: 1800, directRtt: 90, rechecks: 3 });
+    let reads = 0;
+    path.peer.getStats = async () => {
+        reads++;
+        return new Map([
+            ['T', { type: 'transport', dtlsState: 'connected', selectedCandidatePairId: 'P' }],
+            ['L', { protocol: 'udp', candidateType: 'srflx' }], ['R', { protocol: 'udp', candidateType: 'host' }],
+            ['P', { state: 'succeeded', localCandidateId: 'L', remoteCandidateId: 'R', currentRoundTripTime: .25 }]
+        ]);
+    };
+    context.tryStandbyCommit(receiver, path);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(reads, 1);
+    assert.equal(receiver.directOutcome, 'slower');
+    assert.equal(receiver.input.active, true);
+    assert.equal(path.committing, undefined);
+    assert.deepEqual(packets, [['standby', 'path/cancel/' + token]]);
+}
+verifyDirectStats().then(verifyAfterDrag).then(() => console.log('Receiver handoff tests passed.'))
+    .catch(error => { console.error(error); process.exitCode = 1; });

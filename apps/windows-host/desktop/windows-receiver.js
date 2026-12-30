@@ -97,10 +97,8 @@
         }
     }, true);
 
-    function qualityDetails(detail) {
-        if (typeof detail !== 'string' || detail.length > 4096) return '';
-        let stats;
-        try { stats = JSON.parse(detail); } catch { return ''; }
+    function qualityDetails(stats) {
+        if (!stats) return '';
         function value(name, unit, precision = 0) {
             const number = stats?.[name];
             return Number.isFinite(number) && number >= 0 && number < 1000000 ? number.toFixed(precision) + unit : '—';
@@ -119,9 +117,21 @@
             if (matched) pictures += '，其中首帧 ' + exact + '\nP50 / P95 / P99  ' + value('pictureP50', '') + ' / ' +
                 value('pictureP95', '') + ' / ' + value('pictureP99', ' ms');
         }
+        const requested = rates[stats.rateRequest];
+        const applied = rates[stats.rateApplied];
+        const compatible = stats.videoPolicy === 'h264' ? '\n视频协商  H.264 兼容模式' :
+            stats.videoPolicy === 'native' ? '\n视频协商  WebView2 默认参数' : '';
+        const quality = requested && applied && requested !== applied ? '\n所选 ' + requested + '，当前 ' + applied : '';
+        const cadence = stats.fpsRequest > 0 && stats.fpsRequest !== stats.fpsApplied ?
+            '\n帧率设置 ' + value('fpsRequest', '') + '，编码档位 ' + value('fpsApplied', ' FPS') : '';
+        const rescue = stats.rescue === 1 ? '\n停帧保护中，稳定后逐步恢复' :
+            stats.rescue === 2 ? '\n解码保护中，暂降帧率' : '';
+        const ceiling = (stats.constrained ? '\n弱网保护中，暂时限制分辨率或帧率' : '') +
+            (stats.budgetKbps > 0 ? '\n主机网络预算  ' + value('budgetKbps', ' Kbps') : '');
         return '视频' + codec + '  ' + value('videoKbps', ' Kbps') + '     丢包  ' + value('lossPercent', '%', 1) +
             '\n抖动  ' + value('jitterMs', ' ms') + '     缓冲  ' + value('bufferMs', ' ms') +
-            '\n解码  ' + value('decodeMs', ' ms', 1) + startup + clicks + pictures;
+            '\n解码  ' + value('decodeMs', ' ms', 1) + '     重传请求  ' + value('nacksPerSecond', ' 次/秒', 1) +
+            compatible + quality + cadence + rescue + ceiling + startup + clicks + pictures;
     }
 
     // Files never expose a local path or a generic filesystem API to the page.
@@ -198,12 +208,21 @@
         },
         updateVideo(frames, width, height, path, protocol, rtt, fps, detail) {
             if (frames <= 0 || changingDisplay) return;
+            let stats;
+            if (typeof detail === 'string' && detail.length <= 4096) {
+                try { stats = JSON.parse(detail); } catch { /* Video remains usable without statistics. */ }
+            }
+            const check = stats?.probe;
             const route = path === 'relay' ? '中继' : path === 'direct' ? '直连' : '';
             const transport = route && ['udp', 'tcp', 'tls'].includes(protocol) ? ' ' + protocol.toUpperCase() : '';
             send('video', [control && localControl ? '键鼠控制' : '仅观看', width + '×' + height, appliedQuality,
                 fps >= 0 ? fps + ' FPS' : '', route + transport, rtt >= 0 ? rtt + ' ms' : '',
                 control && privacy === 'on' ? '隐私屏已开启' : ''].filter(Boolean).join(' · '),
-                { details: qualityDetails(detail) });
+                { details: qualityDetails(stats), path, protocol, rtt,
+                    probe: check?.state, checks: check?.tries, mapped: check?.mapped, succeeded: check?.succeeded,
+                    rescue: stats?.rescue, constrained: stats?.constrained, budget: stats?.budgetKbps,
+                    requested: Number(stats?.rateRequest), applied: stats?.rateApplied,
+                    buffer: Math.round(stats?.bufferMs), loss: Math.round(stats?.lossPercent * 10) });
         },
         clipboardState(epoch) { send('clipboard', epoch); },
         clipboardSyncFromPeer(epoch, enabled) { send('clipboard-peer', enabled ? '1' : '0', { epoch }); },
@@ -220,6 +239,7 @@
                 case 'route-changing': control = false; privacy = ''; send('recovering', 'handoff'); return;
                 case 'recovering': send('recovering'); return;
                 case 'audio-ready': send('audio-ready'); return;
+                case 'video-incompatible': send('ended', '本机无法设置视频接收参数，请更新 WebView2 后重试。'); return;
                 case 'ended': send('ended'); return;
                 default: send('ended', '无法建立或维持远程桌面连接。');
             }

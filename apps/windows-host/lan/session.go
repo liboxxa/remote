@@ -19,6 +19,16 @@ const (
 	motionChannel  = "romate-motion/1"
 )
 
+// The unordered health channel carries probes (at most 22 bytes) and
+// 25-byte picture receipts. A single in-flight heartbeat must not suppress
+// the measurement. Never add a second picture receipt to the queue.
+func sendPictureReceipt(channel controlStream, receipt string) {
+	const maxProbe = len("probe/ffffffffffffffff")
+	if channel.ReadyState() == webrtc.DataChannelStateOpen && channel.BufferedAmount() <= uint64(maxProbe) {
+		_ = channel.SendText(receipt)
+	}
+}
+
 func prepareSession(request, lifetime context.Context, stop context.CancelFunc, ip net.IP,
 	sources sessionSources, offerSDP string, factory inputFactory, report hostEvents) (string, <-chan struct{}, error) {
 	link := &sessionPeer{}
@@ -116,16 +126,17 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 	var firstVideo sync.Once
 	writeVideo := func(sample media.Sample) (uint32, error) {
 		stamp, err := track.write(sample)
-		err = recovery.videoResult(err, time.Now())
+		now := time.Now()
+		err = recovery.videoResult(err, now)
 		if err == nil {
 			firstVideo.Do(func() { report.send(hostEvent{Type: "video-started"}) })
-			if frame, ok := sample.Metadata.(videoFrameInfo); ok && frame.captureTick != 0 {
-				if receipt := input.pictureReceipt(frame.captureTick, stamp); receipt != "" && recovery.mu.TryLock() {
-					// A missed measurement is preferable to delaying media,
-					// a heartbeat or the current interaction.
-					if p := recovery.pulse; p != nil && recovery.connected && recovery.suspended.IsZero() &&
-						p.ReadyState() == webrtc.DataChannelStateOpen && p.BufferedAmount() == 0 {
-						_ = p.SendText(receipt)
+			if frame, ok := sample.Metadata.(videoFrameInfo); ok && input.pendingClick.Load() != nil {
+				// Never wait for the recovery lock in the serial video writer.
+				locked := recovery.mu.TryLock()
+				receipt := input.pictureReceipt(frame.captureTick, stamp, locked, now)
+				if locked {
+					if p := recovery.pulse; receipt != "" && p != nil && recovery.connected && recovery.suspended.IsZero() {
+						sendPictureReceipt(p, receipt)
 					}
 					recovery.mu.Unlock()
 				}

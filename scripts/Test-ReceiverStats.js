@@ -107,4 +107,29 @@ assert.equal(totals('turn', 3000, 'local', 'turn1', 2, 18), true, 'a fresh count
 assert.equal(totals('both-relay', 4000, 'turn2', 'turn1', 10, 90), true);
 assert.equal(totals('unknown', 5000, 'missing', 'turn1', 10, 90), false);
 assert.deepEqual([traffic.total, traffic.relay], [1420, 840]);
+{
+    const confirm = vm.runInNewContext(source + '\nconfirmedHostLeg;');
+    const peer = {};
+    const receiver = { peer, hostLeg: { peer, protocol: 'udp', at: 5000 } };
+    const selected = new Map([
+        ['transport', { type: 'transport', dtlsState: 'connected', selectedCandidatePairId: 'pair' }],
+        ['pair', { id: 'pair', type: 'candidate-pair', state: 'succeeded', localCandidateId: 'local',
+            remoteCandidateId: 'remote', bytesReceived: 900, bytesSent: 100, timestamp: 5000 }],
+        ['local', local], ['remote', { ...remote, candidateType: 'prflx' }]
+    ]);
+    const corrected = confirm(selected, receiver, 5400);
+    assert.equal(selected.get('remote').candidateType, 'prflx', 'keep raw ICE stats untouched');
+    const view = stats.sample(initial, audio, transport, pair, local, corrected.get('remote'));
+    assert.deepEqual([view.path, view.protocol], ['relay', 'udp']);
+    const volume = vm.runInNewContext(source + '\nnew ReceiverTraffic();');
+    volume.sample(corrected);
+    assert.deepEqual([volume.total, volume.relay], [1000, 2000]);
+    assert.equal(confirm(selected, receiver, 7501), selected, 'host hint expires');
+    assert.equal(confirm(selected, { ...receiver, peer: {} }, 5400), selected, 'no hint across handoffs');
+    selected.set('remote', remote);
+    assert.equal(confirm(selected, receiver, 5400), selected, 'no rewrite of an explicit host candidate');
+    selected.set('remote', { ...remote, candidateType: 'relay' });
+    receiver.hostLeg.protocol = 'tcp';
+    assert.equal(confirm(selected, receiver, 5300).get('remote').relayProtocol, 'tcp');
+}
 console.log('Verified WebRTC diagnostics and session traffic for direct paths, TURN, route changes, and counter resets.');

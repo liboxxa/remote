@@ -42,6 +42,7 @@ namespace Romate.Desktop
             var status = Field<TextBlock>(controller, "status");
             var traffic = Field<TextBlock>(controller, "trafficStatus");
             string profile = (string)values["profile"];
+            if (synthetic) VerifyDiagnosticHistory(profile);
             var browser = Field<WebView2>(controller, "browser");
             var settings = Field<System.Windows.Controls.Primitives.ToggleButton>(controller, "settings");
             var startup = new System.Diagnostics.Stopwatch();
@@ -86,6 +87,9 @@ namespace Romate.Desktop
                             history[0].RelayBytes < initialTraffic[1] || history[0].RelayBytes > history[0].Bytes * 4 ||
                             (turn != "" && history[0].RelayBytes == initialTraffic[1])))
                             throw new InvalidOperationException("Saved traffic counters reset or missed the manual relay.");
+                        if (!timingRoute && synthetic && values.ContainsKey("manualRoute") && (bool)values["manualRoute"] &&
+                            (history[0].LastRoute != 1 || history[0].Probe != "restored" || history[0].Tries != 1))
+                            throw new InvalidOperationException("The restored direct route did not reach the local traffic record.");
                     } catch (Exception error) { failure = error; }
                 }
                 app.Shutdown(failure == null ? 0 : 1);
@@ -1022,10 +1026,49 @@ namespace Romate.Desktop
             await browser.ExecuteScriptAsync("window.setReceiverLimit(session.id, 0)");
         }
 
+        private static void VerifyDiagnosticHistory(string profile)
+        {
+            var sample = TrafficHistory.Start(false);
+            sample.Sample(new Dictionary<string, object> {
+                { "path", "relay" }, { "protocol", "udp" }, { "probe", "private-text" },
+                { "mapped", 99 }, { "checks", -1 }, { "rtt", 600001 }, { "buffer", 500 }, { "loss", 45 },
+                { "rescue", 1 }, { "budget", 750 }, { "requested", 3 }, { "applied", 0 }
+            });
+            if (sample.LastRoute != 3 || sample.Probe != null || sample.RttMs != 0 || sample.ProbeSummary() != "")
+                throw new InvalidOperationException("Untrusted diagnostic fields reached the saved record.");
+            sample.Sample(new Dictionary<string, object> {
+                { "path", "direct" }, { "protocol", "udp" }, { "probe", "restored" },
+                { "mapped", 3 }, { "checks", 1 }, { "rtt", 93 }, { "buffer", 15 }, { "loss", 0 },
+                { "constrained", true }, { "budget", 1500 }, { "requested", null }, { "applied", 2 }
+            });
+            if (sample.LastRoute != 1 || sample.RttMs != 93 || sample.MaxBufferMs != 500 || sample.MaxLossTenths != 45 ||
+                sample.Guards != 5 || sample.MinBudgetKbps != 750 || !sample.RouteSummary().Contains("曾选用超清，实际为流畅") ||
+                !sample.RouteSummary().Contains("已从中继转为直连"))
+                throw new InvalidOperationException("Peak counters or last sampled route were lost.");
+            var folder = Path.Combine(profile, "traffic-test");
+            Directory.CreateDirectory(folder);
+            string file = Path.Combine(folder, "traffic-history.json");
+            var history = new List<TrafficHistory.Record>();
+            var largest = new TrafficHistory.Record { Started = DateTime.MaxValue.Ticks, Bytes = 9007199254740991L,
+                RelayBytes = 9007199254740991L, LastRoute = 3, Probe = "unavailable", RttMs = 600000,
+                MaxBufferMs = 600000, MaxLossTenths = 1000, Tries = 4, Mapped = 3,
+                Guards = 7, MinBudgetKbps = 79000, Requested = 3, Applied = 4 };
+            for (int i = 0; i < 100; ++i) history.Add(largest);
+            File.WriteAllText(file, Json.Serialize(history));
+            TrafficHistory.Save(folder, largest);
+            sample.Bytes = 1;
+            TrafficHistory.Save(folder, sample);
+            var text = File.ReadAllText(file);
+            var stored = Json.Deserialize<List<TrafficHistory.Record>>(text);
+            if (text.Contains("private-text") || stored.Count != 100 || stored[0].Probe != "restored" ||
+                stored[99].MaxBufferMs != 600000 || new FileInfo(file).Length > 32 * 1024)
+                throw new InvalidOperationException("Maximum-sized diagnostics exceeded the bounded history.");
+        }
+
         private static async Task VerifyReturnToDirect(WebView2 browser, string relay)
         {
-            // Use real TURN for the active connection. Expire only the
-            // observation interval after verifying the manual pin.
+            // Keep the real observation timer and TURN transport. Only
+            // unpin the incumbent after verifying the explicit choice.
             if (await browser.ExecuteScriptAsync("window.requestReceiverRoute(session.id, '" + relay + "')") != "true")
                 throw new InvalidOperationException("Could not prepare an active relay test path.");
             const string onRelay = "session === approvedSession && !session.restartRound && !session.recovering && " +
@@ -1034,15 +1077,17 @@ namespace Romate.Desktop
             if (await browser.ExecuteScriptAsync(onRelay + " && session.preferredRoute === '" + relay + "' && !session.nextDirectCheck") != "true")
                 throw new InvalidOperationException("A manual relay selection must stay pinned until automatic mode.");
             await browser.ExecuteScriptAsync(@"window.relayPeer = session.peer; window.returnRound = session.nextRound;
-                session.preferredRoute = 'auto'; session.nextDirectCheck = performance.now() - 1;");
+                session.preferredRoute = 'auto';");
+            var elapsed = System.Diagnostics.Stopwatch.StartNew();
             const string returned = "session === approvedSession && session.nextRound === returnRound + 1 && session.peer !== relayPeer && " +
                 "relayPeer.connectionState === 'closed' && session.playoutSample?.path === 'direct' && !session.recovering && " +
                 "session.input.active && !session.standby && session.directTries === 0";
             for (int i = 0; i < 140 && await browser.ExecuteScriptAsync(returned) != "true"; ++i) await Task.Delay(100);
-            if (await browser.ExecuteScriptAsync(returned) != "true")
+            if (await browser.ExecuteScriptAsync(returned) != "true" || elapsed.ElapsedMilliseconds < 3900)
                 throw new InvalidOperationException("Direct path return did not finish. " +
                     await browser.ExecuteScriptAsync("[session?.nextRound,returnRound,session?.directTries,session?.playoutSample?.path,session?.playoutSample?.rttMs]"));
-            Console.WriteLine("Automatically returned from TURN {0} to a verified direct path.", relay);
+            Console.WriteLine("Automatically returned from TURN {0} to a verified direct path after unpinning in {1} ms.",
+                relay, elapsed.ElapsedMilliseconds);
         }
 
         private static async Task VerifyNetworkChanges(WebView2 browser, bool reject)

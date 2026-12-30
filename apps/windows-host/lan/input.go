@@ -68,8 +68,10 @@ type remoteInput struct {
 // Only the input epoch crosses the capture boundary. Neither the key,
 // pointer position nor the native system clock is sent back as telemetry.
 type clickSample struct {
-	epoch uint32
-	tick  uint64
+	epoch  uint32
+	tick   uint64
+	stamp  uint32
+	heldAt time.Time
 }
 
 func (r *remoteInput) completedClick() {
@@ -82,14 +84,32 @@ func (r *remoteInput) completedClick() {
 	}
 	if tick := r.captureClock(); tick != 0 {
 		r.nextClickSample = now.Add(250 * time.Millisecond)
-		r.pendingClick.Store(&clickSample{r.epoch, tick})
+		r.pendingClick.Store(&clickSample{epoch: r.epoch, tick: tick})
 	}
 }
 
-func (r *remoteInput) pictureReceipt(captureTick uint64, stamp uint32) string {
+func (r *remoteInput) pictureReceipt(captureTick uint64, stamp uint32, ready bool, now time.Time) string {
 	click := r.pendingClick.Load()
-	if click == nil || captureTick <= click.tick || !r.pendingClick.CompareAndSwap(click, nil) {
+	if click == nil || click.heldAt.IsZero() && captureTick <= click.tick {
 		return ""
+	}
+	// The recovery lock can be busy on the first eligible picture. Keep
+	// its original RTP timestamp for one more frame, in the same slot
+	// cleared by input suspension or replaced by the next sampled click.
+	if !ready && click.heldAt.IsZero() {
+		held := *click
+		held.stamp, held.heldAt = stamp, now
+		r.pendingClick.CompareAndSwap(click, &held)
+		return ""
+	}
+	if !r.pendingClick.CompareAndSwap(click, nil) || !ready {
+		return ""
+	}
+	if !click.heldAt.IsZero() {
+		if now.Before(click.heldAt) || now.Sub(click.heldAt) > 100*time.Millisecond {
+			return ""
+		}
+		stamp = click.stamp
 	}
 	return fmt.Sprintf("picture/%08x/%08x", click.epoch, stamp)
 }

@@ -76,7 +76,7 @@ out/romate-release.exe sign -key 'C:/private/romate-release.pem' -packages out/r
 #### 已有渠道发布下一版
 
 1. 在原发布机上确定新的三段版本号和更高的 `AndroidVersionCode`。例如从 0.1.24、26 升到 0.1.25、27。沿用现有 MSI 产品族、Android 应用签名和发布清单签名私钥。
-2. 0.1.54 的正式渠道需使用 `-IncludeScreenSharing`，核对四种 ABI 的动态库及许可文件。运行 `Build-TrialPackages.ps1`，传入新的 `-Version`、`-AndroidVersionCode` 和当前渠道配置。0.1.50 起使用下文的新机资料。旧的 `out/update-renewal/public-config.json` 只用于核对旧渠道。支持从 0.1.49 及以前的安装直接升级时，继续传入上一个信令地址和公开证书。
+2. 0.1.54 起正式渠道需使用 `-IncludeScreenSharing`，核对四种 ABI 的动态库及许可文件。运行 `Build-TrialPackages.ps1`，传入新的 `-Version`、`-AndroidVersionCode` 和当前渠道配置。0.1.50 起使用下文的新机资料。旧的 `out/update-renewal/public-config.json` 只用于核对旧渠道。支持从 0.1.49 及以前的安装直接升级时，继续传入上一个信令地址和公开证书。
 3. `Build-TrialPackages.ps1` 在生成发版目录前运行 `Test-AndroidPayload.ps1`。0.1.54 起，Windows 构建时还会核对程序文件属性中的产品版本与应用内三段版本号一致，文件版本增加末尾 `.0`，托管程序集标识不变。需通过正式 APK 的七个共享资源、单一 DEX、无测试钩子、非调试清单、共享组件与四 ABI 许可检查。用独立的反馈测试 APK 执行同一检查时应拒绝。准备 UTF-8 更新说明，用 `romate-release sign` 生成同目录的 `latest.rmu`。两端安装包和签名清单这三个文件一起上传到服务器暂存目录。发布清单私钥与 Android 应用签名私钥保留在发布机。
 4. 在服务器运行 `romate-release publish`。发布工具验证签名、摘要和版本递增，先写入两个安装包，再切换公开清单。常规发版无需重启信令、中继或更新服务。
    每次提升产品版本后，从客户端配置的公网 HTTPS 地址重新下载 `latest.rmu` 和其中对应的两个版本化安装包。使用现有渠道公钥校验清单，核对版本、Android versionCode、双端包长度及 SHA-256，并确认公网文件与本次签发的制品一致。

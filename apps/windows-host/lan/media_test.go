@@ -416,26 +416,36 @@ func TestCaptureClockIsLocalAndOptIn(t *testing.T) {
 
 func TestCompactGeometryRequiresLocalOptIn(t *testing.T) {
 	const allowed = videoIndependent | videoResize | videoUltraHD | videoCompact
+	const fhd = videoIndependent | videoResize | videoFullHD | videoCompact
 	for _, test := range []struct {
-		offered, flags videoModes
-		width, height  uint32
-		ok             bool
+		offered, flags   videoModes
+		sourceW, sourceH uint32
+		width, height    uint32
+		ok               bool
 	}{
-		{allowed, videoUltraHD | videoCompact, 960, 540, true},
-		{allowed &^ videoCompact, videoUltraHD | videoCompact, 960, 540, false},
-		{allowed, videoUltraHD, 960, 540, false},
-		{allowed, videoUltraHD | videoCompact, 962, 540, false},
+		{allowed, videoUltraHD | videoCompact, 3840, 2160, 960, 540, true},
+		{allowed &^ videoCompact, videoUltraHD | videoCompact, 3840, 2160, 960, 540, false},
+		{allowed, videoUltraHD, 3840, 2160, 960, 540, false},
+		{allowed, videoUltraHD | videoCompact, 3840, 2160, 962, 540, false},
+		{allowed, videoUltraHD | videoCompact, 1920, 1080, 640, 360, false},
+		{fhd, videoFullHD | videoCompact, 1920, 1080, 640, 360, true},
+		{fhd, videoFullHD | videoCompact, 1800, 1000, 600, 332, true},
+		{fhd, videoFullHD | videoCompact, 1798, 1080, 598, 360, false},
+		{fhd, videoFullHD | videoCompact, 1920, 998, 640, 332, false},
+		{fhd, videoFullHD | videoCompact, 1920, 1080, 642, 360, false},
+		{fhd, videoFullHD, 1920, 1080, 640, 360, false},
+		{fhd &^ videoCompact, videoFullHD | videoCompact, 1920, 1080, 640, 360, false},
 	} {
 		var stream bytes.Buffer
 		stream.WriteString("RMA7")
-		words := []uint32{3840, 2160, uint32(test.flags), 4, qualityLow, 0, qualityLow, 3, test.width, test.height}
+		words := []uint32{test.sourceW, test.sourceH, uint32(test.flags), 4, qualityLow, 0, qualityLow, 3, test.width, test.height}
 		if err := binary.Write(&stream, binary.LittleEndian, words); err != nil {
 			t.Fatal(err)
 		}
 		stream.Write([]byte{0, 0, 1, 0x65})
 		var received bool
 		err := readVideoFrames(&stream, test.offered, func(sample media.Sample, _, _ int, negotiated videoModes) error {
-			received = negotiated == allowed && sample.Metadata.(videoFrameInfo).resolution == 3
+			received = negotiated == test.offered && sample.Metadata.(videoFrameInfo).resolution == 3
 			return nil
 		})
 		if test.ok != received || test.ok != errors.Is(err, io.EOF) {

@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
+	"strings"
 	"testing"
 	"time"
 
@@ -132,6 +134,7 @@ func TestEncoderHonorsLongPathFlightCredit(t *testing.T) {
 		{"distant", 180, 67000, 8000, 2500, time.Second},
 		{"cursor", 180, 2700, 8000, 6250, time.Second},
 		{"short", 25, 65000, 8000, 6250, time.Second},
+		{"moderate with a large frame", 43, 65000, 50000, 7500, time.Second},
 		{"expired", 180, 65000, 8000, 6250, 4 * time.Second},
 		{"narrow", 180, 65000, 1000, 750, time.Second},
 		{"distant-floor", 500, 70000, 8000, 1500, time.Second},
@@ -147,8 +150,8 @@ func TestEncoderHonorsLongPathFlightCredit(t *testing.T) {
 				t.Fatalf("ceiling = %d want %d", q.budget.limitKbps(), tc.want)
 			}
 			q.rateChoice = '2'
-			if limit = q.encoderLimit(videoFrameInfo{encoderTimed: true, resolution: 2}, tc.bytes, now); limit != 0 {
-				t.Fatal("flight budget changed manual rate")
+			if limit = q.encoderLimit(videoFrameInfo{encoderTimed: true, resolution: 2}, tc.bytes, now); limit != limitCode(tc.want) {
+				t.Fatal("selecting a manual rate bypassed the measured network budget")
 			}
 		})
 	}
@@ -184,7 +187,7 @@ func TestFrameFlightDoesNotSpendOldCreditTwice(t *testing.T) {
 	if wait == nil || m.seenBytes != before || m.waitForReport(now) != wait {
 		t.Fatal("stale TWCC moved the acknowledged position")
 	}
-	p := newFramePacer(m, now, time.Second/30, 300)
+	p := newFramePacer(m, now, time.Second/30, 300, false)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if p.boundFlight(ctx) != context.Canceled {
@@ -231,7 +234,7 @@ func TestDrainHighRateTailAfterCollapse(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	p := newFramePacer(m, now, time.Second/30, 10)
+	p := newFramePacer(m, now, time.Second/30, 10, false)
 	if p.boundFlight(ctx) != context.Canceled {
 		t.Fatal("a small refresh failed to wait behind old data or ignored disconnect")
 	}
@@ -287,7 +290,7 @@ func TestFlightProgressWithHolesDoesNotUpgradeLink(t *testing.T) {
 	fb = burstReport(m, now, 100, 0, 500)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	pacer := newFramePacer(m, now, time.Second/30, 14)
+	pacer := newFramePacer(m, now, time.Second/30, 14, false)
 	if pacer.boundFlight(ctx) != context.Canceled {
 		t.Fatal("medium frames bypassed flight control")
 	}
@@ -614,7 +617,7 @@ func TestLargeRefreshRechecksDeliveryBetweenTrains(t *testing.T) {
 	for range 5 {
 		m.observe(15000, now.Add(-time.Second))
 	}
-	p := newFramePacer(m, now, time.Second/30, 164)
+	p := newFramePacer(m, now, time.Second/30, 164, false)
 	if p.batch != 6 || p.wait(6, now) < 35*time.Millisecond {
 		t.Fatalf("stale capacity dumped the frame: %+v", p)
 	}
@@ -632,13 +635,13 @@ func TestLargeRefreshRechecksDeliveryBetweenTrains(t *testing.T) {
 	}
 	// A fast link must not pay for the full trial on every picture.
 	m.feedback(burstReport(m, now.Add(210*time.Millisecond), 8, 0, 500), now.Add(300*time.Millisecond))
-	fast := newFramePacer(m, now.Add(311*time.Millisecond), time.Second/30, 164)
+	fast := newFramePacer(m, now.Add(311*time.Millisecond), time.Second/30, 164, false)
 	if fast.batch != 12 || fast.wait(12, now.Add(311*time.Millisecond)) > 10*time.Millisecond {
 		t.Fatal("fresh delivery throttled")
 	}
 	for _, tc := range []struct{ rate, packets int }{{15000, 5}, {55000, 164}, {0, 164}} {
 		m := &deliveryMeter{kbps: tc.rate, updated: now.Add(-time.Second)}
-		p := newFramePacer(m, now, time.Second/30, tc.packets)
+		p := newFramePacer(m, now, time.Second/30, tc.packets, false)
 		if p.probing || p.wait(6, now) > 10*time.Millisecond {
 			t.Fatal("guarded small or unmeasured picture", tc)
 		}
@@ -822,6 +825,124 @@ func TestPacedDesktopCanDetectRecovery(t *testing.T) {
 	}
 }
 
+func TestCompactH264KeepsSliceAndPacketCount(t *testing.T) {
+	const mtu = 1172
+	for _, start := range [][]byte{{0, 0, 0, 1}, {0, 0, 1}} {
+		for _, size := range []int{3600, 3601, 3784, 4011, 4680} {
+			body := bytes.Repeat([]byte{0x55}, size)
+			data := append(append(bytes.Clone(start), 0x41), body...)
+			plain, compact := videoPayload{}, videoPayload{compact: true}
+			normal, parts := plain.Payload(mtu, data), compact.Payload(mtu, data)
+			if len(parts) != 4 || len(normal) != len(parts) || len(normal[0]) != mtu {
+				t.Fatalf("packet count or MTU changed outside the compact tier at %d", size)
+			}
+			var joined []byte
+			for i, part := range parts {
+				if len(part) < minTrainPayload || len(part) > mtu || part[0] != 0x5c ||
+					part[1]&31 != 1 || (part[1]&0x80 != 0) != (i == 0) || (part[1]&0x40 != 0) != (i == 3) {
+					t.Fatalf("invalid FU-A %d of %d bytes", i, len(part))
+				}
+				joined = append(joined, part[2:]...)
+			}
+			if !bytes.Equal(joined, body) {
+				t.Fatal("slice changed in transit")
+			}
+		}
+	}
+	body := bytes.Repeat([]byte{0x55}, 3900)
+	for _, data := range [][]byte{
+		nil, body, append([]byte{0, 0, 1, 0x65}, body...),
+		append([]byte{0, 0, 1, 0x41, 3, 0, 0, 1, 0x41}, body...),
+		append([]byte{0, 0, 1, 0x41}, body[:3599]...),
+		append([]byte{0, 0, 1, 0x41}, bytes.Repeat([]byte{0x55}, 4681)...),
+	} {
+		if compactH264MTU(mtu, data) != mtu {
+			t.Fatal("adjusted an ineligible picture")
+		}
+	}
+}
+
+func TestCompactSpacingUntilRecoveryConfirmed(t *testing.T) {
+	now := time.Unix(1700, 0)
+	for _, tc := range []struct {
+		kbps, packets, age int
+		compact, paced     bool
+	}{
+		{520, 4, 351, true, true}, {250, 5, 400, true, true}, {7300, 4, 600, true, true},
+		{520, 4, 351, false, false}, {520, 3, 351, true, false}, {520, 4, 350, true, false},
+		{0, 4, 400, true, false}, {520, 4, 20001, true, false},
+	} {
+		m := &deliveryMeter{kbps: tc.kbps, updated: now.Add(-time.Duration(tc.age) * time.Millisecond)}
+		p := newFramePacer(m, now, time.Second/30, tc.packets, tc.compact)
+		sent := now
+		for i := range tc.packets {
+			wait := p.wait(i, sent)
+			if tc.paced && (i == 1 || i == 2) {
+				if wait != 1700*time.Microsecond {
+					t.Fatal("incorrect spacing", tc, i, wait)
+				}
+			} else if wait != 0 {
+				t.Fatal("unnecessary delay", tc, i, wait)
+			}
+			sent = sent.Add(wait)
+		}
+	}
+}
+
+func TestPacedSmallPicturesRetainTimingEvidence(t *testing.T) {
+	for _, recovered := range []bool{false, true} {
+		now := time.Unix(1700, 0)
+		m := &deliveryMeter{}
+		for range 5 {
+			m.observe(950, now)
+		}
+		for range 4 {
+			now = now.Add(600 * time.Millisecond)
+			p := newFramePacer(m, now, time.Second/60, 9, false)
+			if p.batch != 6 || !p.recheckSlow {
+				t.Fatal("no fresh estimate and no opportunity to re-measure")
+			}
+			fb := &rtcp.TransportLayerCC{BaseSequenceNumber: m.sequence, PacketStatusCount: 6}
+			sent := now
+			for i := range 6 {
+				wait := p.wait(i, sent)
+				if i%2 != 0 && wait != 0 || wait > 2*time.Millisecond {
+					t.Fatal("delayed a whole batch", i, wait)
+				}
+				sent = sent.Add(wait)
+				m.record(9, 1000, sent)
+				delta := int64(8500)
+				if recovered {
+					// Two datagrams delivered with the same receive timestamp.
+					delta = wait.Round(250 * time.Microsecond).Microseconds()
+				}
+				fb.RecvDeltas = append(fb.RecvDeltas, &rtcp.RecvDelta{Delta: delta})
+			}
+			if sent.Sub(now) != 3400*time.Microsecond || sent.Add(p.wait(6, sent)) != now.Add(p.window*6/9) {
+				t.Fatal("spacing changed the pacing deadline for the next batch")
+			}
+			m.feedback(fb, now.Add(120*time.Millisecond))
+		}
+		if got := m.estimate(now.Add(200 * time.Millisecond)); recovered && got < 10000 || !recovered && got > 950 {
+			t.Fatalf("link recovered=%v, estimate=%d kbps", recovered, got)
+		}
+	}
+}
+
+func TestSmallPictureSpacingIsBounded(t *testing.T) {
+	now := time.Unix(1700, 0)
+	for _, tc := range []struct{ rate, packets, age int }{
+		{0, 9, 500}, {499, 9, 500}, {950, 5, 500}, {950, 33, 500}, {950, 9, 350},
+		{950, 9, 20001}, {3000, 9, 500}, {50000, 9, 500},
+	} {
+		m := &deliveryMeter{kbps: tc.rate, updated: now.Add(-time.Duration(tc.age) * time.Millisecond)}
+		p := newFramePacer(m, now, time.Second/60, tc.packets, false)
+		if p.recheckSlow || p.wait(2, now) != 0 || p.wait(4, now) > 0 && tc.rate >= 500 {
+			t.Fatalf("unexpected measurement %v", tc)
+		}
+	}
+}
+
 func TestRepairBudgetUsesCurrentPath(t *testing.T) {
 	m := &deliveryMeter{}
 	b := repairBudget{m}
@@ -870,6 +991,46 @@ func TestAutomaticCompactPictureOnConstrainedPath(t *testing.T) {
 	q.encoderLimit(frame, 900, now)
 	if _, tier := q.resolutionFrame(frame, frameDuration); tier != 0 {
 		t.Fatal("should first restore half size on fresh evidence")
+	}
+}
+
+func TestCompactFullHDNeedsSevereGuard(t *testing.T) {
+	const modes = videoIndependent | videoResize | videoFullHD | videoCompact
+	for _, manual := range []bool{false, true} {
+		now := time.Unix(500, 0)
+		q := newVideoQuality()
+		q.settingsFrame(2, 2, modes)
+		if manual {
+			q.command("settings/2/2", now)
+			q.command("resolution/2", now)
+		}
+		q.delivery = &deliveryMeter{}
+		v := videoTrack{delivery: q.delivery, quality: q}
+		frame := videoFrameInfo{resolution: 2, width: 1920, height: 1080, encoderTimed: true}
+		check := func(rate, want int) {
+			t.Helper()
+			now = now.Add(550 * time.Millisecond)
+			q.delivery.kbps, q.delivery.updated = rate, now
+			if v.retireLargeFrame(frame, 120, now) {
+				t.Fatal("unexpected mid-frame retirement of Full HD")
+			}
+			q.encoderLimit(frame, 6000, now)
+			_, tier := q.resolutionFrame(frame, frameDuration)
+			if tier != want || q.compact || manual != (q.resolution == '2') {
+				t.Fatalf("manual=%v at %d kbps got %d want %d", manual, rate, tier, want)
+			}
+		}
+		check(550, 2) // No load or pressure at startup.
+		check(15000, 2)
+		check(1000, 0)
+		check(701, 0)
+		check(700, 3)
+		check(960, 3)
+		check(940, 3)
+		check(960, 3)
+		check(960, 0)
+		check(3000, 0)
+		check(3000, 2)
 	}
 }
 
@@ -941,8 +1102,8 @@ func TestBudgetPreservesManualRateAndRejectsLargeResize(t *testing.T) {
 		t.Fatal("narrow connection would repeatedly try the 22 Mbps tier")
 	}
 	q.command("settings/2/2", now)
-	if q.encoderLimit(f, 30, now) != 0 {
-		t.Fatal("pinned bitrate stayed capped")
+	if q.encoderLimit(f, 30, now) != 10 || q.rateChoice != '2' {
+		t.Fatal("manual detail must keep its selection and respect the delivery estimate")
 	}
 	q.command("settings/a/a", now)
 	q.delivery.kbps = 30_000
@@ -957,6 +1118,197 @@ func TestBudgetPreservesManualRateAndRejectsLargeResize(t *testing.T) {
 	q.resetPathFeedback()
 	if q.encoderLimit(f, 1000, now.Add(time.Second)) != 0 || !q.budget.canResize(1) {
 		t.Fatal("stale route survived reset")
+	}
+}
+
+func TestPinnedDetailUnderBandwidthCliff(t *testing.T) {
+	const modes = videoIndependent | videoResize | videoFullHD | videoHighRefresh
+	now := time.Unix(400, 0)
+	q := newVideoQuality()
+	q.settingsFrame(0, 0, modes)
+	q.command("settings/3/3", now)
+	q.command("resolution/2", now)
+	q.command("limit/16000", now)
+	q.delivery = &deliveryMeter{}
+	frame := videoFrameInfo{resolution: 2, width: 1920, height: 1080, encoderTimed: true}
+	observe := func(rate int, fresh bool, wantFPS, wantSize int, guard string) {
+		t.Helper()
+		now = now.Add(500 * time.Millisecond)
+		if fresh {
+			q.delivery.kbps, q.delivery.updated = rate, now
+		}
+		code := q.encoderLimit(frame, 45000, now)
+		report, rateTier, fps, _, _ := q.settingsFrame(3, 3, modes)
+		_, size := q.resolutionFrame(frame, frameDuration)
+		if !strings.HasPrefix(report, "quality/settings/3/3/") || rateTier != 3 || q.resolution != '2' ||
+			q.limitKbps != 16000 || size != wantSize || fps != wantFPS || q.guardStatus() != guard {
+			t.Fatalf("report=%s rate=%d fps=%d size=%d guard=%s", report, rateTier, fps, size, q.guardStatus())
+		}
+		if rate == 950 && code != limitCode(750) {
+			t.Fatalf("950 kbps estimate escaped to ceiling code %d", code)
+		}
+	}
+	observe(50000, true, 3, 2, "quality/guard/0/0/0")
+	observe(950, true, 4, 0, "quality/guard/0/750/1")
+	observe(1350, true, 4, 0, "quality/guard/0/750/1")
+	observe(50000, true, 4, 0, "quality/guard/0/750/1")
+	observe(50000, false, 4, 0, "quality/guard/0/750/1")
+	observe(50000, true, 3, 2, "quality/guard/0/0/0")
+	observe(950, true, 4, 0, "quality/guard/0/750/1")
+	q.resetPathFeedback()
+	observe(0, false, 3, 2, "quality/guard/0/0/0")
+}
+
+func TestAutomaticDetailUnderBandwidthCliff(t *testing.T) {
+	const modes = videoIndependent | videoResize | videoFullHD | videoHighRefresh
+	now := time.Unix(400, 0)
+	q := newVideoQuality()
+	q.settingsFrame(2, 2, modes)
+	q.delivery = &deliveryMeter{}
+	q.fpsTarget.tier = quality120
+	frame := videoFrameInfo{resolution: 2, width: 1920, height: 1080, encoderTimed: true}
+	check := func(rate, size, fps int) {
+		t.Helper()
+		now = now.Add(600 * time.Millisecond)
+		q.delivery.kbps, q.delivery.updated = rate, now
+		q.encoderLimit(frame, 9000, now)
+		_, _, requested, _, _ := q.settingsFrame(3, 3, modes)
+		_, target := q.resolutionFrame(frame, frameDuration)
+		if target != size || requested != fps || q.spatial.tier != qualityHigh || q.fpsTarget.tier != quality120 {
+			t.Fatalf("at %d kbps size=%d fps=%d spatial=%d cadence=%d", rate, target, requested, q.spatial.tier, q.fpsTarget.tier)
+		}
+	}
+	check(950, 2, quality120) // a small first sample alone does not prove overload
+	check(50000, 2, quality120)
+	check(950, 0, quality60)
+	check(1300, 0, quality60)
+	check(1800, 0, quality60)
+	check(1900, 1, quality60)
+	check(10000, 1, quality60)
+	check(10000, 2, quality120)
+}
+
+func TestNarrowStartNeedsSustainedLoadAndRisingRTT(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		rate, rtt, start, end int
+		stale, guarded        bool
+	}{
+		{"full", 1000, 165, 106250, 106250, false, true},
+		{"one-picture", 1000, 250, 260000, 0, false, false},
+		{"below-load", 1000, 250, 106249, 140000, false, false},
+		{"distant", 1000, 164, 130000, 130000, false, false},
+		{"stale", 1000, 250, 130000, 130000, true, false},
+		{"wide", 3000, 250, 400000, 400000, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Unix(600, 0)
+			b := videoBudget{kbps: tc.rate, since: now}
+			d := routeDelay{valid: true, rtt: 90}
+			for i, size := range []int{tc.start, tc.end} {
+				now = now.Add(time.Second)
+				b.bytes += size
+				b.measured = now
+				if tc.stale {
+					b.measured = now.Add(-2 * time.Second)
+				}
+				b.observeLoad(now, d, 0, tc.rtt, 35, 0)
+				if b.bytes != 0 || !b.guard.pressure.IsZero() != (tc.guarded && i == 1) {
+					t.Fatalf("unexpected load after sample %d: %+v", i, b.guard)
+				}
+			}
+		})
+	}
+}
+
+func TestAllPinnedStillMeasuresFlightTime(t *testing.T) {
+	q := newVideoQuality()
+	now := time.Unix(400, 0)
+	q.settingsFrame(2, 2, videoIndependent|videoResize|videoFullHD|videoHighRefresh)
+	q.command("settings/3/4", now)
+	q.command("resolution/2", now)
+	q.command("net/0/43/12/0/0/9", now)
+	q.delivery = &deliveryMeter{kbps: 50000, updated: now}
+	if code := q.encoderLimit(videoFrameInfo{resolution: 2, encoderTimed: true}, 65000, now); code != limitCode(7500) {
+		t.Fatalf("pinned stream exceeded 43 ms flight credit, code %d", code)
+	}
+	if q.guardStatus() != "quality/guard/0/7500/0" {
+		t.Fatal("did not distinguish network budget and the requested quality")
+	}
+}
+
+func TestPinnedDetailDoesNotResizeOnEveryNarrowSample(t *testing.T) {
+	q := newVideoQuality()
+	const modes = videoIndependent | videoResize | videoFullHD | videoHighRefresh
+	q.settingsFrame(0, 0, modes)
+	now := time.Unix(500, 0)
+	q.command("settings/3/3", now)
+	q.command("resolution/2", now)
+	q.delivery = &deliveryMeter{}
+	frame := videoFrameInfo{resolution: 2, width: 1920, height: 1080, encoderTimed: true}
+	observe := func(kbps, size, fps int) {
+		t.Helper()
+		now = now.Add(500 * time.Millisecond)
+		if kbps > 0 {
+			q.delivery.kbps, q.delivery.updated = kbps, now
+		}
+		q.encoderLimit(frame, 32000, now)
+		_, _, cadence, _, _ := q.settingsFrame(3, 3, modes)
+		_, resolution := q.resolutionFrame(frame, frameDuration)
+		if resolution != size || cadence != fps {
+			t.Fatalf("rate %d, got size %d, cadence %d", kbps, resolution, cadence)
+		}
+	}
+	observe(10000, 2, quality120)
+	observe(700, 0, qualityHigh)
+	observe(710, 0, qualityHigh)
+	observe(680, 0, qualityHigh)
+	observe(970, 0, qualityHigh)
+	observe(0, 0, qualityHigh) // the same measurement is not evidence of recovery
+	observe(920, 0, qualityHigh)
+	observe(950, 0, qualityHigh)
+	observe(970, 0, quality60)
+	observe(1450, 0, quality60)
+	observe(1390, 0, quality60)
+	observe(1450, 0, quality60)
+	observe(1510, 1, quality60)
+	observe(2300, 1, quality60)
+	observe(2400, 1, quality60)
+	observe(2600, 1, quality60)
+	observe(2700, 2, quality120)
+	observe(2000, 2, quality120) // a modest decline alone is not a collapse
+	q.command("net/42/110/220/20/0/100", now)
+	observe(1900, 1, quality60)
+	observe(1100, 0, quality60)
+}
+
+func TestPinnedLargeSourcesUseOnlyNegotiatedGuardSizes(t *testing.T) {
+	for _, tc := range []struct {
+		mode         videoModes
+		kbps, target int
+	}{
+		{videoQuadHD | videoCompact, 1900, 0},
+		{videoQuadHD | videoCompact, 950, 3},
+		{videoUltraHD | videoCompact, 1900, 3},
+		{videoUltraHD, 950, 0},
+	} {
+		modes := videoIndependent | videoResize | tc.mode
+		q := newVideoQuality()
+		now := time.Unix(400, 0)
+		q.settingsFrame(2, 2, modes)
+		q.command("settings/2/2", now)
+		q.command("resolution/2", now)
+		q.budget.kbps = 50000
+		q.delivery = &deliveryMeter{kbps: tc.kbps, updated: now}
+		frame := videoFrameInfo{encoderTimed: true, resolution: 2}
+		q.encoderLimit(frame, 48000, now)
+		if _, target := q.resolutionFrame(frame, frameDuration); target != tc.target {
+			t.Fatalf("mode=%d rate=%d got size %d", modes, tc.kbps, target)
+		}
+		q.encoderLimit(frame, 100, now.Add(21*time.Second))
+		if _, target := q.resolutionFrame(frame, frameDuration); target != 2 || q.budget.guard.active {
+			t.Fatal("expired estimate kept a temporary limit")
+		}
 	}
 }
 

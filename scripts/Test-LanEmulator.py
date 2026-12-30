@@ -1364,7 +1364,8 @@ def main():
     parser.add_argument("--synthetic-files", action="store_true", help="isolate the file picker test from the physical desktop and input")
     parser.add_argument("--turn-udp-port", type=int, help="preserve this local TURN UDP listener during relay fallback")
     parser.add_argument("--weak-link", choices=("lan", "cliff", "deep", "scale", "edge", "wideedge", "slow", "wifi", "long", "burst",
-                                                    "random", "sparse", "parity", "jitter", "outage", "blackout", "duplex", "return", "roam", "ackgap"),
+                                                    "random", "loss1", "loss8", "sparse", "parity", "jitter", "outage",
+                                                    "blackout", "duplex", "return", "roam", "ackgap"),
                         help="build a synthetic LAN host and verify sustained input during emulated congestion")
     parser.add_argument("--weak-seconds", type=int, default=70, help="duration of synthetic input and video testing (70-3600)")
     parser.add_argument("--feedback", action="store_true", help="test touch to decoded pixels with the isolated feedback builds")

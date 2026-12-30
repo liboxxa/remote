@@ -112,7 +112,10 @@ func (s *sessionRecovery) canScale(frame, previous videoFrameInfo) bool {
 	}
 	s.quality.mu.Lock()
 	defer s.quality.mu.Unlock()
-	return s.quality.resolution == 'a'
+	q := s.quality
+	r := q.guardScale
+	return q.resolution == 'a' || r.selection == q.resolution &&
+		r.from == previous.resolution && r.to == frame.resolution
 }
 
 func (d *displayState) clearScale() {

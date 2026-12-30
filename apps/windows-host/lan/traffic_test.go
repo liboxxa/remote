@@ -7,6 +7,27 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
+func TestHostLegDisclosesOnlySelectedTransport(t *testing.T) {
+	for _, test := range []struct {
+		kind           webrtc.ICECandidateType
+		protocol, want string
+	}{
+		{webrtc.ICECandidateTypeSrflx, "udp", "direct"},
+		{webrtc.ICECandidateTypePrflx, "", "direct"},
+		{webrtc.ICECandidateTypeRelay, "udp", "udp"},
+		{webrtc.ICECandidateTypeRelay, "tcp", "tcp"},
+		{webrtc.ICECandidateTypeRelay, "tls", "tls"},
+		{webrtc.ICECandidateTypeRelay, "unexpected/private", "relay"},
+		{webrtc.ICECandidateTypeUnknown, "udp", ""},
+	} {
+		local := webrtc.ICECandidateStats{CandidateType: test.kind, RelayProtocol: test.protocol,
+			IP: "192.0.2.1", Port: 1234, URL: "turn:private.invalid"}
+		if got := hostLeg(local); got != test.want {
+			t.Fatalf("wrong route label: %q", got)
+		}
+	}
+}
+
 func TestSessionTrafficAccumulatesDirectAndRelayPaths(t *testing.T) {
 	traffic := sessionTraffic{pairs: make(map[trafficPair]trafficCounters)}
 	local := webrtc.ICECandidateStats{CandidateType: webrtc.ICECandidateTypeHost, IP: "192.0.2.1", Port: 8000, Protocol: "udp"}

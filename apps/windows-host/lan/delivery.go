@@ -88,6 +88,9 @@ func (m *deliveryMeter) noteBatch(first, last sentPacket, elapsed int64, now tim
 // Never walk more than a quarter of the local send history.
 const maxFeedbackPackets = 1024
 
+// The payloader also uses this floor when balancing a compact P picture.
+const minTrainPayload = 900
+
 // TWCC uses a wrapping 24-bit reference in 64 ms units. Only forward
 // intervals of at most 100 ms can contribute to a cross-report train.
 const arrivalPeriod = int64(1<<24) * 64_000
@@ -240,7 +243,7 @@ func (m *deliveryMeter) feedback(fb *rtcp.TransportLayerCC, now time.Time) {
 			}
 		}
 		gap := cur.at.Sub(prev.at)
-		if cur.bytes < 900 || prev.bytes < 900 || cur.stamp != prev.stamp ||
+		if cur.bytes < minTrainPayload || prev.bytes < minTrainPayload || cur.stamp != prev.stamp ||
 			gap < 0 || gap > 4*time.Millisecond {
 			train = packetTrain{}
 		} else {
@@ -263,7 +266,7 @@ func (m *deliveryMeter) feedback(fb *rtcp.TransportLayerCC, now time.Time) {
 		}
 		m.wakeSender()
 	}
-	if !reordered && prev.bytes >= 900 && train.intervals < 3 && !now.Before(m.updated) {
+	if !reordered && prev.bytes >= minTrainPayload && train.intervals < 3 && !now.Before(m.updated) {
 		m.tail = pendingTrain{train: train, prev: prev, arrival: arrival, next: fb.FbPktCount + 1}
 	}
 	if rate != 0 && !now.Before(m.updated) {

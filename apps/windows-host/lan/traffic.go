@@ -62,6 +62,34 @@ func trafficDelta(current, previous uint64) uint64 {
 	return current - previous
 }
 
+func hostLeg(local webrtc.ICECandidateStats) string {
+	switch local.CandidateType {
+	case webrtc.ICECandidateTypeHost, webrtc.ICECandidateTypeSrflx, webrtc.ICECandidateTypePrflx:
+		return "direct"
+	case webrtc.ICECandidateTypeRelay:
+		switch local.RelayProtocol {
+		case "udp", "tcp", "tls":
+			return local.RelayProtocol
+		}
+		return "relay"
+	}
+	return ""
+}
+
+// A TURN allocation can be learned as peer-reflexive before its SDP
+// candidate is installed. Only the host can reliably identify this leg.
+// Bind the observation to the connection that produced the stats.
+func (r *sessionRoutes) reportHostLeg(route *sessionPeer, leg string) bool {
+	r.gate.RLock()
+	defer r.gate.RUnlock()
+	if r.closed || !r.negotiated.Load() || r.live.Load() != route {
+		return false
+	}
+	c := r.streams[sessionChannel]
+	return c != nil && c.ReadyState() == webrtc.DataChannelStateOpen &&
+		c.BufferedAmount() < 1024 && c.SendText("ice/host/"+leg) == nil
+}
+
 func startTrafficReport(peer *webrtc.PeerConnection, recovery *sessionRecovery) func() {
 	stop, done := make(chan struct{}), make(chan struct{})
 	go func() {
@@ -70,6 +98,7 @@ func startTrafficReport(peer *webrtc.PeerConnection, recovery *sessionRecovery) 
 		defer ticker.Stop()
 		traffic := sessionTraffic{pairs: make(map[trafficPair]trafficCounters)}
 		var publishedRelay uint64
+		var reportingRelay bool
 		emit := func() {
 			active := peer
 			var route *sessionPeer
@@ -83,6 +112,10 @@ func startTrafficReport(peer *webrtc.PeerConnection, recovery *sessionRecovery) 
 					if selected, ok := s.Transport().ICETransport().GetSelectedCandidatePairStats(); ok {
 						if local, ok := stats[selected.LocalCandidateID].(webrtc.ICECandidateStats); ok {
 							route.delivery.observeRelay(local, time.Now())
+							leg := hostLeg(local)
+							if leg != "" && (reportingRelay || leg != "direct") && recovery.routes.reportHostLeg(route, leg) {
+								reportingRelay = leg != "direct"
+							}
 						}
 					}
 				}

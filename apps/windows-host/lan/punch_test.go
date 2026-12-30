@@ -26,6 +26,9 @@ func TestDelayedNATPunch(t *testing.T) {
 	t.Run("fast relay and delayed direct", func(t *testing.T) {
 		runNATPunch(t, 550*time.Millisecond, 0, true, false, restricted, restricted)
 	})
+	t.Run("mapped pair opens after the first relay window", func(t *testing.T) {
+		runNATPunch(t, 1850*time.Millisecond, 100*time.Millisecond, true, false, restricted, restricted)
+	})
 	t.Run("direct unavailable", func(t *testing.T) {
 		runNATPunch(t, time.Minute, 0, true, true, restricted, restricted)
 	})
@@ -46,6 +49,34 @@ func TestMixedNATPunch(t *testing.T) {
 }
 
 func runNATPunch(t *testing.T, outage, answerDelay time.Duration, offerRelay, wantRelay bool, hostNAT, controllerNAT vnet.NATType) {
+	t.Helper()
+	runNATTrial(t, natTrial{outage: outage, answerDelay: answerDelay, offerRelay: offerRelay,
+		wantRelay: wantRelay, hostNAT: hostNAT, controllerNAT: controllerNAT})
+}
+
+type natTrial struct {
+	outage, answerDelay                     time.Duration
+	offerRelay, hostRelay, wantRelay, probe bool
+	hostNAT, controllerNAT                  vnet.NATType
+}
+
+func TestBothEndpointsGatherTURN(t *testing.T) {
+	restricted := vnet.NATType{FilteringBehavior: vnet.EndpointAddrPortDependent}
+	t.Run("late direct check", func(t *testing.T) {
+		runNATTrial(t, natTrial{hostNAT: restricted, controllerNAT: restricted, hostRelay: true, offerRelay: true,
+			outage: 1850 * time.Millisecond, answerDelay: 100 * time.Millisecond})
+	})
+	t.Run("relay remains active during direct probe", func(t *testing.T) {
+		addressFilter := vnet.NATType{FilteringBehavior: vnet.EndpointAddrDependent}
+		runNATTrial(t, natTrial{hostNAT: addressFilter, controllerNAT: addressFilter, hostRelay: true, offerRelay: true,
+			outage: time.Minute, answerDelay: 100 * time.Millisecond, wantRelay: true, probe: true})
+	})
+}
+
+func runNATTrial(t *testing.T, trial natTrial) {
+	hostNAT, controllerNAT := trial.hostNAT, trial.controllerNAT
+	outage, answerDelay := trial.outage, trial.answerDelay
+	offerRelay, wantRelay := trial.offerRelay, trial.wantRelay
 	const stunIP = "192.0.2.10"
 	logs := logging.NewDefaultLoggerFactory()
 	check := func(err error) {
@@ -57,6 +88,8 @@ func runNATPunch(t *testing.T, outage, answerDelay time.Duration, offerRelay, wa
 	config := &vnet.RouterConfig{CIDR: "0.0.0.0/0", LoggerFactory: logs}
 	if hostNAT.MappingBehavior != vnet.EndpointIndependent || controllerNAT.MappingBehavior != vnet.EndpointIndependent {
 		config.MinDelay, config.MaxJitter = 28*time.Millisecond, 5*time.Millisecond
+	} else if offerRelay && answerDelay > 0 {
+		config.MinDelay, config.MaxJitter = 45*time.Millisecond, 3*time.Millisecond
 	}
 	wan, err := vnet.NewRouter(config)
 	check(err)
@@ -107,67 +140,131 @@ func runNATPunch(t *testing.T, outage, answerDelay time.Duration, offerRelay, wa
 	})
 	check(err)
 	defer server.Close()
-	makePeer := func(node *vnet.Net, settings webrtc.SettingEngine) *webrtc.PeerConnection {
+	makePeer := func(node *vnet.Net, settings webrtc.SettingEngine, probe bool) *webrtc.PeerConnection {
 		settings.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
 		settings.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
 		settings.SetNet(node)
 		servers := []webrtc.ICEServer{{URLs: []string{"stun:" + stunIP + ":3478"}}}
-		if offerRelay && node == phone {
+		if node == phone && offerRelay || node == desktop && trial.hostRelay {
 			// Deliberately nominate the first available path, including TURN.
-			settings.SetRelayAcceptanceMinWait(0)
-			settings.SetSrflxAcceptanceMinWait(0)
+			if node == phone {
+				settings.SetRelayAcceptanceMinWait(0)
+				settings.SetSrflxAcceptanceMinWait(0)
+			}
 			servers = append(servers, webrtc.ICEServer{URLs: []string{"turn:" + stunIP + ":3478?transport=udp"},
 				Username: "phone", Credential: "fixture"})
+		}
+		if probe {
+			servers = directServers(servers)
 		}
 		peer, err := newMediaPeer(settings, webrtc.Configuration{ICEServers: servers}, nil)
 		check(err)
 		return peer
 	}
-	host := &sessionPeer{}
-	host.PeerConnection = makePeer(desktop, host.wanSettings())
-	defer host.Close()
-	controller := makePeer(phone, webrtc.SettingEngine{})
-	defer controller.Close()
-	channel, err := controller.CreateDataChannel(sessionChannel, nil)
-	check(err)
-	opened := make(chan struct{})
-	channel.OnOpen(func() { close(opened) })
-	ctx, cancel := context.WithTimeout(t.Context(), 9*time.Second)
-	defer cancel()
-	offer, err := controller.CreateOffer(nil)
-	check(err)
-	complete := webrtc.GatheringCompletePromise(controller)
-	check(controller.SetLocalDescription(offer))
-	select {
-	case <-complete:
-	case <-ctx.Done():
-		t.Fatal("controller failed to gather")
-	}
-	start := time.Now()
-	blockedUntil.Store(start.Add(outage).UnixNano())
-	answer, err := host.answer(ctx, controller.LocalDescription().SDP)
-	check(err)
-	if !strings.Contains(answer, " typ srflx") || !strings.Contains(controller.LocalDescription().SDP, " typ srflx") {
-		t.Fatal("missing virtual STUN mappings")
-	}
-	if offerRelay != strings.Contains(controller.LocalDescription().SDP, " typ relay") {
-		t.Fatal("unexpected virtual TURN availability")
-	}
-	// The controller cannot punch until signaling has delivered the answer.
-	time.Sleep(time.Until(start.Add(answerDelay)))
-	check(controller.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: answer}))
-	select {
-	case <-opened:
-		pair, err := host.SCTP().Transport().ICETransport().GetSelectedCandidatePair()
-		check(err)
-		if dropped.Load() == 0 || pair == nil || pair.Local.Typ == webrtc.ICECandidateTypeRelay ||
-			(pair.Remote.Typ == webrtc.ICECandidateTypeRelay) != wantRelay ||
-			(!wantRelay && pair.Remote.Address != "203.0.113.15") {
-			t.Fatalf("wanted relay=%t, got %v (%d suppressed checks)", wantRelay, pair, dropped.Load())
+	var peers []*webrtc.PeerConnection
+	defer func() {
+		for _, peer := range peers {
+			_ = peer.Close()
 		}
-		t.Logf("data channel ready after %v, relay=%t, dropped %d initial checks", time.Since(start), wantRelay, dropped.Load())
-	case <-ctx.Done():
-		t.Fatalf("failed to punch after initial outage, dropped %d checks", dropped.Load())
+	}()
+	connect := func(probe bool) *webrtc.DataChannel {
+		host := &sessionPeer{standby: probe}
+		host.PeerConnection = makePeer(desktop, host.wanSettings(), probe)
+		host.OnDataChannel(func(incoming *webrtc.DataChannel) {
+			incoming.OnMessage(func(msg webrtc.DataChannelMessage) {
+				if incoming.Label() == sessionChannel && msg.IsString && string(msg.Data) == "check" {
+					_ = incoming.SendText("echo")
+				}
+			})
+		})
+		peers = append(peers, host.PeerConnection)
+		controller := makePeer(phone, webrtc.SettingEngine{}, probe)
+		peers = append(peers, controller)
+		channel, err := controller.CreateDataChannel(sessionChannel, nil)
+		check(err)
+		opened := make(chan struct{})
+		channel.OnOpen(func() { close(opened) })
+		ctx, cancel := context.WithTimeout(t.Context(), 9*time.Second)
+		defer cancel()
+		offer, err := controller.CreateOffer(nil)
+		check(err)
+		complete := webrtc.GatheringCompletePromise(controller)
+		check(controller.SetLocalDescription(offer))
+		select {
+		case <-complete:
+		case <-ctx.Done():
+			t.Fatal("controller failed to gather")
+		}
+		start := time.Now()
+		if !probe {
+			blockedUntil.Store(start.Add(outage).UnixNano())
+		}
+		answer, err := host.answer(ctx, controller.LocalDescription().SDP)
+		check(err)
+		if !strings.Contains(answer, " typ srflx") || !strings.Contains(controller.LocalDescription().SDP, " typ srflx") {
+			t.Fatal("missing virtual STUN mappings")
+		}
+		if (offerRelay && !probe) != strings.Contains(controller.LocalDescription().SDP, " typ relay") ||
+			(trial.hostRelay && !probe) != strings.Contains(answer, " typ relay") {
+			t.Fatal("unexpected virtual TURN availability")
+		}
+		// The controller cannot punch until signaling has delivered the answer.
+		time.Sleep(time.Until(start.Add(answerDelay)))
+		// Mirror the WebView's delay only when both STUN mappings exist.
+		initial, withheld := directOffer(answer)
+		check(controller.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: initial}))
+		if withheld != nil {
+			timer := time.AfterFunc(2400*time.Millisecond, func() {
+				for _, candidate := range withheld.candidates {
+					_ = controller.AddICECandidate(candidate)
+				}
+			})
+			defer timer.Stop()
+		}
+		select {
+		case <-opened:
+			transport := host.SCTP().Transport().ICETransport()
+			pair, err := transport.GetSelectedCandidatePair()
+			check(err)
+			if pair == nil || dropped.Load() == 0 {
+				t.Fatal("missing pair or initial outage")
+			}
+			// A relay may appear as prflx while its advertised address is pending.
+			relay := pair.Local.Typ == webrtc.ICECandidateTypeRelay || pair.Remote.Typ == webrtc.ICECandidateTypeRelay ||
+				pair.Remote.Address == stunIP
+			if relay != (wantRelay && !probe) || (!relay && pair.Remote.Address != "203.0.113.15") {
+				t.Fatalf("unexpected relay=%t probe=%t (%d suppressed checks)", relay, probe, dropped.Load())
+			}
+			selected, ok := transport.GetSelectedCandidatePairStats()
+			local, found := host.GetStats()[selected.LocalCandidateID].(webrtc.ICECandidateStats)
+			if !ok || !found || local.CandidateType != pair.Local.Typ || hostLeg(local) == "" ||
+				(pair.Local.Typ == webrtc.ICECandidateTypeRelay && hostLeg(local) != "udp") {
+				t.Fatal("the selected host leg could not be confirmed from ICE statistics")
+			}
+			t.Logf("data channel ready after %v, relay=%t, host=%s, dropped %d initial checks", time.Since(start), relay, hostLeg(local), dropped.Load())
+		case <-ctx.Done():
+			t.Fatalf("failed to punch after initial outage, dropped %d checks", dropped.Load())
+		}
+		return channel
+	}
+	incumbent := connect(false)
+	if trial.probe {
+		blockedUntil.Store(0)
+		standby := connect(true)
+		for _, path := range []*webrtc.DataChannel{incumbent, standby} {
+			echo := make(chan struct{}, 1)
+			path.OnMessage(func(msg webrtc.DataChannelMessage) {
+				if msg.IsString && string(msg.Data) == "echo" {
+					echo <- struct{}{}
+				}
+			})
+			check(path.SendText("check"))
+			select {
+			case <-echo:
+			case <-time.After(2 * time.Second):
+				t.Fatal("the relay and the checked direct path must both deliver data")
+			}
+		}
 	}
 }
 

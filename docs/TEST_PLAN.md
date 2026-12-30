@@ -1,5 +1,15 @@
 # 测试计划
 
+## 0.1.55 视频兼容、线路和手动画质
+
+1. 运行 `node scripts/Test-ReceiverRecovery.js`。分别让引擎接受、拒绝一次至三次本地视频描述，检查旧连接已关闭、每次使用新的 PeerConnection、最多发出一份提议，兼容模式不声明可选格式，切路保留协商方式。测试关闭、权限拒绝、缺少格式选择 API 以及手机仅观看。隔离 APK 可在首次建立本地描述时注入同一媒体错误，用 API 35 运行 `Test-LanEmulator.py --diagnostics --expect-path direct`。核对错误证书拒绝、授权码、首帧、断开后报告和清除。严禁在正式包保留注入。
+2. 在隔离虚拟网络执行 `go test ./apps/windows-host/lan -count=3 -run 'TestDelayedNATPunch|TestMixedNATPunch|TestBothEndpointsGatherTURN|TestHostLeg'`，核对有映射、双侧 TURN、永久受限、延迟检查、恢复直连期间新旧通道均有回声。执行 `node scripts/Test-ReceiverStats.js` 和 `node scripts/Test-ReceiverHandoff.js`，覆盖迟到的统计、过期或错连接提示、锁定中继、受损中继、无 NACK、连续拖动、重试耗尽与超时。
+3. 用 Windows 合成测试分别执行 `--manual-route --turn udp`、`--manual-route --turn tcp` 和 `--recover-incumbent`。同下节配置隔离主机及 TURN。核验首次可比较样本后的自然等待、真实预备连接、双向回声、按松和有序回执。断开后校验最后线路，验证 100 条最长记录、越界和未知状态过滤，确认只保存有界数值与固定状态。
+4. 运行 `go test ./apps/windows-host/lan -run 'TestPinned|TestAllPinned|TestAutomaticDetail|TestPacedSmall|TestSmallPicture|TestSmallRepairs|TestVerifiedScale|TestBudgetPreserves|TestPicture'`。覆盖全自动、手动档、限速覆盖关系、近期大帧、暂时降档、过期与切路重置。用同一条估值反复刷新、在阈值两侧波动，检查不会往返调整。模拟收包时间合并，验证低速时不会误判带宽恢复，恢复后能形成新估值。保护触发、解除时只允许同一采集流程内预期的自动变化保持控制，手动改尺寸或无回执时仍需释放。
+5. 按[隔离对照](LINK_TRIALS.md#0155-视频兼容与选路复测)分别记录解码为零的窗口、画面回调间隔、累计卡顿、输入配对与回报、匹配覆盖率、受限时实际宽高和解除后恢复时间。比较不同目标帧率时固定文字切换的时间间隔。保持包含未匹配样本的分母，缺测不计成零延迟。
+6. 用 `go test ./apps/windows-host/lan -run 'TestCompact|TestNarrowStart|TestAutomaticCompact'` 验证紧急小图需要本机声明、有效尺寸、拥塞证据和新反馈。检查四片 H.264 的数据重组、首尾标志、间隔、正常尺寸和多片帧。在同一正式编码器上分别运行 `Test-NvencStream.py --resolution`、`Test-NvencStream.py --software`，验证缩至 360p 再回到 1080p 时首个访问单元内的 IDR、SPS、PPS 和真实尺寸。与未请求紧急小图的路径对照。
+7. 在专用 Android 模拟器上，用下节的合成主机分别运行 `Test-LanEmulator.py --weak-link loss1 --weak-trace` 与 `--weak-link loss8 --weak-trace`，传入本地测试网卡的 `--listen` 和合成画面编码器。主机出口附加 42 ms，排队上限 1200 ms。在第 16 至 42 秒从 15 Mbps 限至 1 或 8 Mbps，按数据报随机丢弃 4%，第 24 和 36 秒各一秒提高到 17.9%。独立检查两段峰值和普通区间确实有随机丢包、接收端持续解码、主机按松严格配对，以及恢复后画面是否继续增长。这里沿用移动端 70 秒标准时序，另参见 [Windows 的长限速对照](LINK_TRIALS.md#随机丢包叠加短时高丢包)。
+
 ## 0.1.54 稳定性、画质和跨端交接
 
 1. Go 全量、竞态和静态检查分别执行 `go test -count=1 ./...`、`go test -race -count=1 ./...`、`go vet ./...`。用 Node 运行 `scripts/Test-*.js`。重点看连续 96 条合法输入、错误同步、旧通道迟到消息、聚合反馈、弱网包列、纠错预算、双侧中继、输入释放和暂时无法预热的地址变更。使用带有 144 FPS、扩展码率、真彩和小尺寸的采集探针运行 NVENC WebRTC 与文字测量。

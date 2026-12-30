@@ -1061,8 +1061,10 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
         createBitstream(session);
     }
     const auto compactSize = scaledStream(size, 3);
-    const bool compact = resize && enabled(L"ROMATE_VIDEO_COMPACT") && (modes & (quadHDMode | ultraHDMode)) &&
-        (size.width >= 2400 || size.height >= 1400) && compactSize.width >= 64 && compactSize.height >= 64 &&
+    const bool compactSource = (large && (size.width >= 2400 || size.height >= 1400)) ||
+        ((modes & fullHDMode) && size.width >= 1800 && size.height >= 1000);
+    const bool compact = resize && enabled(L"ROMATE_VIDEO_COMPACT") && compactSource &&
+        compactSize.width >= 64 && compactSize.height >= 64 &&
         (software || (compactSize.width >= static_cast<UINT>(std::max(2, encoderCap(session, NV_ENC_CAPS_WIDTH_MIN, activeCodec))) &&
                       compactSize.height >= static_cast<UINT>(std::max(2, encoderCap(session, NV_ENC_CAPS_HEIGHT_MIN, activeCodec)))));
     const bool wide = !av1 && !hevc && !software && resize && (modes & (quadHDMode | ultraHDMode | highRefreshMode)) &&

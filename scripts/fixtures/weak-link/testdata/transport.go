@@ -44,6 +44,7 @@ type limitedSocket struct {
 	done          chan struct{}
 	dropped, sent uint64
 	largeVideo    uint64
+	lossSecond    int64
 	random        *rand.Rand
 	deferred      atomic.Int32
 }
@@ -317,6 +318,24 @@ func (s *limitedSocket) WriteTo(data []byte, a net.Addr) (int, error) {
 	if elapsed := labElapsed(now); elapsed >= 0 {
 		if elapsed >= 16000 && elapsed < 42000 {
 			kbps = limited
+			// Drop datagrams on the synthetic host's outgoing socket only.
+			// The rate applies before retransmission, including to replies.
+			if condition == "loss1" || condition == "loss8" {
+				loss := 40
+				if elapsed%12000 < 1000 {
+					loss = 179
+				}
+				if s.random.IntN(1000) < loss {
+					// Record the first actual random drop per second, separately
+					// from tail drops caused solely by the queue limit.
+					if second := elapsed / 1000; second != s.lossSecond {
+						s.lossSecond = second
+						fmt.Fprintln(os.Stderr, "lab-loss", second, loss)
+					}
+					s.dropped++
+					return len(data), nil
+				}
+			}
 			if condition == "edge" || condition == "wideedge" {
 				kbps = normal
 				if size := edgeSize.Load(); size != 0 {

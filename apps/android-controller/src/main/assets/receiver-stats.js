@@ -1,3 +1,21 @@
+// A peer-reflexive check can reach us from the host's TURN allocation
+// before the corresponding relay candidate was signaled. Correct only
+// the selected remote leg, for the lifetime of a fresh host observation.
+function confirmedHostLeg(stats, receiver, now) {
+    const hint = receiver.hostLeg;
+    if (!hint || hint.peer !== receiver.peer || now < hint.at || now - hint.at > 2500) return stats;
+    for (const transport of stats.values()) {
+        if (transport.type !== 'transport' || transport.dtlsState !== 'connected') continue;
+        const pair = stats.get(transport.selectedCandidatePairId);
+        const remote = stats.get(pair?.remoteCandidateId);
+        if (pair?.state !== 'succeeded' || !['prflx', 'relay'].includes(remote?.candidateType)) continue;
+        const result = new Map(stats);
+        result.set(pair.remoteCandidateId, { ...remote, candidateType: 'relay', relayProtocol: hint.protocol });
+        return result;
+    }
+    return stats;
+}
+
 class ReceiverStats {
     constructor() {
         this.reset();
@@ -28,7 +46,8 @@ class ReceiverStats {
 
         const path = local?.candidateType === 'relay' || remote?.candidateType === 'relay'
             ? 'relay' : (local?.candidateType && remote?.candidateType ? 'direct' : '');
-        const protocol = local?.candidateType === 'relay' ? local.relayProtocol : path === 'direct' ? local.protocol : '';
+        const protocol = local?.candidateType === 'relay' ? local.relayProtocol :
+            path === 'direct' ? local.protocol : remote?.relayProtocol;
         const address = local?.address ?? '';
         const family = address.includes(':') ? 6 : /^(?:\d{1,3}\.){3}\d{1,3}$/.test(address) ? 4 : null;
         const received = videoDelta.read('packetsReceived');

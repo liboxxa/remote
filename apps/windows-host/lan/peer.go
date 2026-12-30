@@ -374,6 +374,7 @@ type sessionPeer struct {
 type deferredRelays struct {
 	candidates []webrtc.ICECandidateInit
 	addresses  map[netip.Addr]bool
+	mapped     bool
 }
 
 // A STUN mapping may already admit packets from a TURN server on the same
@@ -422,6 +423,9 @@ func directOffer(offer string) (string, *deferredRelays) {
 				}
 				if addrErr == nil {
 					directIPs[addr.Unmap()] = true
+					if c.Component() == 1 && c.Type() == ice.CandidateTypeServerReflexive {
+						later.mapped = true
+					}
 				}
 				direct = direct || c.Component() == 1
 			}
@@ -470,6 +474,11 @@ func (peer *sessionPeer) answer(ctx context.Context, offerSDP string) (string, e
 		headStart := 1500 * time.Millisecond
 		if restarting {
 			headStart = 950 * time.Millisecond
+		} else if deferred.mapped && strings.Contains(sdp, " typ srflx") {
+			// The controlling peer can only start punching after receiving
+			// the answer. Allow four more check intervals when both STUN
+			// lookups worked. Do not extend a relay-only or recovery attempt.
+			headStart = 2400 * time.Millisecond
 		}
 		time.AfterFunc(headStart, addRelays)
 	} else {
