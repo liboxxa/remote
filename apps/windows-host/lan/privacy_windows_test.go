@@ -3,10 +3,49 @@ package main
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 	"unsafe"
 )
+
+func TestPrivacyPictureHasBoundedSizeAndBrightness(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("ROMATE_PRIVACY_PROFILE", dir)
+	if localPrivacyPicture() != nil {
+		t.Fatal("unexpected background")
+	}
+	header := []byte{'R', 'P', 'P', '1', 1, 0, 1, 0, 1, 0}
+	raw := append(header, 249, 252, 255, 255)
+	protected, err := windowsProfileData(raw, false, maxPrivacyBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "privacy-screen.dpapi")
+	if err = os.WriteFile(path, protected, 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := localPrivacyPicture()
+	if p == nil || p.width != 1 || p.height != 1 || p.pixels[0] != 83 || p.pixels[2] != 85 || p.pixels[3] != 0 {
+		t.Fatal("background could obscure local safety text", p)
+	}
+	for _, index := range []int{0, 4, 5, 6, 7, 8, 9} {
+		bad := append([]byte(nil), raw...)
+		bad[index] = 255
+		if parsePrivacyPicture(bad) != nil {
+			t.Fatal("accepted invalid thumbnail", index)
+		}
+	}
+	if parsePrivacyPicture(header) != nil || parsePrivacyPicture(append(raw, 1)) != nil {
+		t.Fatal("non-canonical picture")
+	}
+	if err = os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if localPrivacyPicture() != nil {
+		t.Fatal("read an unprotected bitmap")
+	}
+}
 
 func TestPrivacyLocalExitTakesPrecedence(t *testing.T) {
 	for _, state := range []string{"local", "unavailable"} {

@@ -29,9 +29,25 @@ def reference(height, phase):
             yield 15 + (column * 19 + row * 23) % 68 if ink else 228 + row % 21
 
 
-def capture(encoder, uhd, motion, frames_to_capture, rate):
-    env = {key: value for key, value in os.environ.items() if not key.startswith("ROMATE_VIDEO_")}
+def color_reference(height, phase):
+    for gray in reference(height, phase):
+        yield from ((235, 42, 34) if gray < 127 else (17, 106, 218))
+
+
+def capture(encoder, uhd, motion, frames_to_capture, rate, color=None, av1=None, ceiling=0, viewport=0, hevc=None):
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith("ROMATE_VIDEO_") and key != "ROMATE_TEST_MARKER"}
     env.update(ROMATE_VIDEO_SETTINGS="1", ROMATE_VIDEO_FHD="1", ROMATE_VIDEO_UHD=str(int(uhd)))
+    if viewport:
+        env.update(ROMATE_VIDEO_COMPACT="1", ROMATE_VIDEO_RESOLUTION="1")
+    if color is not None:
+        env.update(ROMATE_VIDEO_RESOLUTION="1", ROMATE_VIDEO_COLOR_CAP="1", ROMATE_VIDEO_COLOR=str(int(color)))
+    if av1 is not None:
+        env.update(ROMATE_VIDEO_RESOLUTION="1", ROMATE_VIDEO_AV1_CAP="1", ROMATE_VIDEO_AV1_LARGE="1",
+                   ROMATE_VIDEO_AV1=str(int(av1)))
+    if hevc is not None:
+        env.update(ROMATE_VIDEO_RESOLUTION="1", ROMATE_VIDEO_HEVC_CAP="1", ROMATE_VIDEO_HEVC_LARGE="1",
+                   ROMATE_VIDEO_HEVC=str(int(hevc)))
     if rate == 3:
         env["ROMATE_VIDEO_HFR"] = "1"
     if uhd and rate == 4:
@@ -43,16 +59,31 @@ def capture(encoder, uhd, motion, frames_to_capture, rate):
         watchdog = threading.Timer(15, child.terminate)
         watchdog.start()
         try:
-            if rate != 2:
-                child.stdin.write(bytes([ord('A') + rate]))
+            if rate != 2 or ceiling or viewport:
+                controls = bytes([ord('A') + rate])
+                if ceiling:
+                    controls += bytes([128 + ceiling // 250])
+                if viewport:
+                    controls += b"K" if viewport == 1080 else b"N"
+                child.stdin.write(controls)
                 child.stdin.flush()
-            magic, width, height, _ = struct.unpack("<4sIII", child.stdout.read(16))
-            if magic != b"RMA6" or (width, height) != wanted:
+            magic, width, height, modes = struct.unpack("<4sIII", child.stdout.read(16))
+            resize = color is not None or av1 is not None or hevc is not None or bool(viewport)
+            if magic != (b"RMA7" if resize else b"RMA6") or (width, height) != wanted:
                 raise RuntimeError("NVENC did not produce the requested text fixture")
+            if av1 is not None and (not modes & (1 << 20) or bool(modes & (1 << 21)) != av1):
+                raise RuntimeError("NVENC did not negotiate the requested codec")
+            if hevc is not None and (not modes & (1 << 23) or bool(modes & (1 << 24)) != hevc):
+                raise RuntimeError("NVENC did not negotiate HEVC Main")
+            if color is not None and (not modes & (1 << 17) or bool(modes & (1 << 18)) != color):
+                raise RuntimeError("NVENC did not negotiate the requested chroma format")
             frames = []
             started = time.monotonic()
             for _ in range(frames_to_capture):
                 length, fps, _, applied_rate = struct.unpack("<4I", child.stdout.read(16))
+                target = (0, 1920, 1080) if viewport == 1080 else (3, 960, 540) if viewport else (2, width, height)
+                if resize and struct.unpack("<3I", child.stdout.read(12)) != target:
+                    raise RuntimeError("The encoder changed resolution during the comparison")
                 if not 0 < length <= 1024 * 1024 or (fps, applied_rate) != (2, rate):
                     raise RuntimeError("Unexpected frame length or quality tier")
                 frame = child.stdout.read(length)
@@ -65,13 +96,15 @@ def capture(encoder, uhd, motion, frames_to_capture, rate):
             child.terminate()
 
 
-def sample(ffmpeg, encoded, sample_frames):
+def sample(ffmpeg, encoded, sample_frames, color=False, av1=False, hevc=False):
     selected = "+".join(f"eq(n\\,{index})" for index in sample_frames)
-    filters = f"select={selected},crop={BLOCK}:{BLOCK}:{LEFT}:{TOP},format=gray"
-    result = subprocess.run([str(ffmpeg), "-v", "error", "-f", "h264", "-i", "pipe:0",
+    pixel_format = "rgb24" if color else "gray"
+    filters = f"select={selected},crop={BLOCK}:{BLOCK}:{LEFT}:{TOP},format={pixel_format}"
+    codec = "obu" if av1 else "hevc" if hevc else "h264"
+    result = subprocess.run([str(ffmpeg), "-v", "error", "-xerror", "-f", codec, "-i", "pipe:0",
                              "-vf", filters, "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1"],
                             input=encoded, capture_output=True, check=True, timeout=20)
-    if len(result.stdout) != BLOCK * BLOCK * len(sample_frames):
+    if len(result.stdout) != BLOCK * BLOCK * len(sample_frames) * (3 if color else 1):
         raise RuntimeError("Unexpected decoded text samples")
     return result.stdout
 
@@ -81,29 +114,105 @@ def psnr(actual, expected):
     return 10 * math.log10(255 ** 2 / mse) if mse else math.inf
 
 
+def rate_recovery(encoder, ffmpeg, codec):
+    """Request 4K refreshes under a tight budget, then verify text detail returns."""
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith("ROMATE_VIDEO_") and key != "ROMATE_TEST_MARKER"}
+    env.update(ROMATE_VIDEO_SETTINGS="1", ROMATE_VIDEO_FHD="1", ROMATE_VIDEO_UHD="1",
+               ROMATE_VIDEO_RESOLUTION="1")
+    flag = {"av1": 21, "hevc": 24}[codec]
+    for suffix in ("", "_CAP", "_LARGE"):
+        env["ROMATE_VIDEO_" + codec.upper() + suffix] = "1"
+    frames = []
+    with subprocess.Popen([str(encoder), "--stream-test-motion-text"], env=env,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+        watchdog = threading.Timer(24, child.terminate)
+        watchdog.start()
+        try:
+            magic, width, height, modes = struct.unpack("<4sIII", child.stdout.read(16))
+            if magic != b"RMA7" or (width, height) != (3840, 2160) or not (modes & (1 << flag)):
+                raise RuntimeError("The requested 4K codec was not active")
+            commands = {20: b"\x86", 36: b"i", 50: b"\x81i", 70: b"\x80i"}
+            for index in range(100):
+                if index in commands:
+                    child.stdin.write(commands[index])
+                    child.stdin.flush()
+                header = child.stdout.read(28)
+                if len(header) != 28:
+                    raise RuntimeError(f"{codec} stopped during constrained refresh at frame {index}")
+                size, fps, _, tier, scale, w, h = struct.unpack("<7I", header)
+                if not 0 < size <= 1024 * 1024 or (fps, tier, scale, w, h) != (2, 2, 2, width, height):
+                    raise RuntimeError("Unexpected quality, dimensions or length during refresh")
+                data = child.stdout.read(size)
+                if len(data) != size:
+                    raise RuntimeError("Truncated refresh")
+                frames.append(data)
+        finally:
+            watchdog.cancel()
+            child.terminate()
+    indices = (19, 49, 69, 99)
+    raw = sample(ffmpeg, b"".join(frames), indices, av1=codec == "av1", hevc=codec == "hevc")
+    count = BLOCK * BLOCK
+    scores = [psnr(raw[i * count:(i+1) * count], bytes(reference(height, 3))) for i in range(len(indices))]
+    if min(scores[0], scores[-1]) < 25 or scores[-1] < scores[0] - 5:
+        raise RuntimeError(f"{codec} text stayed blurry after removing the ceiling: {scores}")
+    print(f"4K {codec} continuous 100 frames, max during 1500/250 kbps request "
+          f"{max(map(len, frames[20:70]))} bytes, text PSNR at {indices}: "
+          f"{[round(value, 2) for value in scores]} dB")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Compare NVENC text detail at the same resolution, bitrate tier and FPS")
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--ffmpeg", type=Path, required=True)
     parser.add_argument("--motion", action="store_true", help="compare the first frames after a text scene change")
+    parser.add_argument("--recovery", action="store_true", help="also check constrained AV1 or HEVC refresh and recovery")
+    parser.add_argument("--ceiling-kbps", default=0, type=int, help="same network ceiling on both encoders")
+    parser.add_argument("--viewport", choices=(1080, 540), type=int, default=0,
+                        help="scale a 4K synthetic text source to the indicated height")
+    features = parser.add_mutually_exclusive_group()
+    features.add_argument("--av1", action="store_true", help="use the same encoder twice, H.264 then AV1 Main")
+    features.add_argument("--hevc", action="store_true", help="use the same encoder twice, H.264 then HEVC Main")
+    features.add_argument("--color", action="store_true",
+                        help="use the -Scene Native -ColorPatch fixture twice, first 4:2:0 then 4:4:4")
     parser.add_argument("--rate", type=int, choices=(2, 3, 4), default=2,
                         help="bitrate tier: clear (2), ultra (3, 1080p), or high (4)")
     args = parser.parse_args()
+    if not 0 <= args.ceiling_kbps <= 16000 or args.ceiling_kbps % 250:
+        parser.error("the comparison ceiling must be in steps of 250 Kbps, up to 16000")
+    if args.viewport and (args.color or args.av1 or args.hevc or args.rate != 2):
+        parser.error("--viewport tests the H.264 clear tier at a reduced resolution")
+    if (args.av1 or args.hevc) and args.rate == 3:
+        parser.error("AV1 and HEVC use the standard tiers up to 60 Hz")
+    if args.recovery and not (args.av1 or args.hevc):
+        parser.error("--recovery requires --av1 or --hevc")
     sample_frames = (0, 10, 11, 19, 20, 21, 29) if args.motion else SAMPLE_FRAMES
     if args.motion:
         print(f"Sample frames: {sample_frames}", flush=True)
-    for uhd in ((False,) if args.rate == 3 else (False, True)):
-        height = 2160 if uhd else 1080
-        expected = [bytes(reference(height, (i // 10 % 2) * 3 if args.motion else 0)) for i in sample_frames]
-        for name, executable in (("baseline", args.baseline), ("candidate", args.candidate)):
-            raw, first_bytes, fps = capture(executable, uhd, args.motion, sample_frames[-1] + 1, args.rate)
-            decoded = sample(args.ffmpeg, raw, sample_frames)
-            count = BLOCK * BLOCK
+    for uhd in ((True,) if args.viewport else (False,) if args.rate == 3 else (False, True)):
+        height = args.viewport or (2160 if uhd else 1080)
+        source = color_reference if args.color else reference
+        expected = [bytes(source(height, (i // 10 % 2) * 3 if args.motion else 0)) for i in sample_frames]
+        for candidate, executable in ((False, args.baseline), (True, args.candidate)):
+            name = ("candidate" if candidate else "baseline") if not args.color else ("4:4:4" if candidate else "4:2:0")
+            if args.av1:
+                name = "AV1" if candidate else "H.264"
+            if args.hevc:
+                name = "HEVC" if candidate else "H.264"
+            raw, first_bytes, fps = capture(executable, uhd, args.motion, sample_frames[-1] + 1, args.rate,
+                                            candidate if args.color else None, candidate if args.av1 else None,
+                                            args.ceiling_kbps, args.viewport, candidate if args.hevc else None)
+            decoded = sample(args.ffmpeg, raw, sample_frames, args.color, args.av1 and candidate, args.hevc and candidate)
+            count = len(expected[0])
+            if args.color and max(abs(r-b) for r, b in zip(decoded[0::3], decoded[2::3], strict=True)) < 45:
+                raise RuntimeError("The decoded fixture has no colored text")
             scores = [psnr(decoded[i * count:(i + 1) * count], frame) for i, frame in enumerate(expected)]
-            print(f"{'4K' if uhd else '1080p'} {name}: text PSNR "
+            print(f"{'4K' if height == 2160 else str(height)+'p'} {name}: text PSNR "
                   f"{', '.join(f'{score:.2f}' for score in scores)} dB; "
-                  f"first IDR {first_bytes} bytes; {fps:.1f} FPS", flush=True)
+                  f"first refresh {first_bytes} bytes; total {len(raw)} bytes; {fps:.1f} FPS", flush=True)
+    if args.recovery:
+        rate_recovery(args.candidate, args.ffmpeg, "av1" if args.av1 else "hevc")
 
 
 if __name__ == "__main__":

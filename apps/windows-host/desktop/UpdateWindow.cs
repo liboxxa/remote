@@ -32,7 +32,7 @@ namespace Romate.Desktop
         {
             get
             {
-                return !exitRequested && pendingInstall == null &&
+                return !exitRequested && pendingInstall == null && controllerWindows.Count == 0 &&
                     (!running || (!stopping && directoryMode && commands != null && Ui<TextBlock>("StateLabel").Text == "在线"));
             }
         }

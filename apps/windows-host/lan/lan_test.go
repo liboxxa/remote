@@ -253,6 +253,7 @@ func testPairedPeers(t *testing.T, control, recoverControl, resize bool) {
 	var dropPongs atomic.Bool
 	var fallback atomic.Bool
 	established := make(chan struct{}, 1)
+	inputRecovery := make(chan struct{}, 1)
 	fallbackReceived := make(chan struct{}, 1)
 	displayEvents := make(chan string, 8)
 	if resize {
@@ -280,6 +281,9 @@ func testPairedPeers(t *testing.T, control, recoverControl, resize bool) {
 		channel.OnOpen(func() { _ = channel.SendText(recoveryHello) })
 		channel.OnMessage(func(message webrtc.DataChannelMessage) {
 			value := string(message.Data)
+			if message.IsString && value == "recover/input" {
+				inputRecovery <- struct{}{}
+			}
 			if message.IsString && strings.HasPrefix(value, "probe/") && fallback.Load() && channel.SendText(value) == nil {
 				select {
 				case fallbackReceived <- struct{}{}:
@@ -428,8 +432,10 @@ func testPairedPeers(t *testing.T, control, recoverControl, resize bool) {
 		}
 		expectEnabled := func() {
 			t.Helper()
-			if capability, mode := nextControlMessage(), nextControlMessage(); capability != "motion-end/1" || mode != "enabled" {
-				t.Fatalf("unexpected pointer capability or permission: %q, %q", capability, mode)
+			for _, want := range []string{"motion-end/1", "ack-probe/1", "tap/1", "enabled"} {
+				if got := nextControlMessage(); got != want {
+					t.Fatalf("unexpected input capability or permission: %q, want %q", got, want)
+				}
 			}
 		}
 		expectEnabled()
@@ -493,6 +499,47 @@ func testPairedPeers(t *testing.T, control, recoverControl, resize bool) {
 			case <-ctx.Done():
 				t.Fatal("recovery heartbeat was not negotiated")
 			}
+			// A stalled ordered transport can release more than 48 valid
+			// events at once. It must fence the old inputs, not end the video.
+			for range 96 {
+				if err := input.Send([]byte{inputKey, 'A', 1}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			select {
+			case barrier := <-grant:
+				if !strings.HasPrefix(barrier, "sync/") {
+					t.Fatalf("expected new input epoch after burst, got %q", barrier)
+				}
+				if err := input.Send([]byte{inputKey, 'B', 1}); err != nil {
+					t.Fatal(err)
+				}
+				if err := input.SendText(barrier); err != nil {
+					t.Fatal(err)
+				}
+				expectEnabled()
+			case <-ctx.Done():
+				t.Fatal("valid input burst disconnected the session")
+			}
+			select {
+			case <-inputRecovery:
+			case <-ctx.Done():
+				t.Fatal("input-only recovery not advertised")
+			}
+			if err := channel.SendText("input/resync"); err != nil {
+				t.Fatal(err)
+			}
+			nextEpoch := nextControlMessage()
+			if !strings.HasPrefix(nextEpoch, "sync/") {
+				t.Fatalf("input backpressure affected the whole session: %q", nextEpoch)
+			}
+			if err := input.Send([]byte{inputKey, 'B', 1}); err != nil {
+				t.Fatal(err)
+			}
+			if err := input.SendText(nextEpoch); err != nil {
+				t.Fatal(err)
+			}
+			expectEnabled()
 			fallback.Store(true)
 			dropPongs.Store(true)
 			for range 2 {

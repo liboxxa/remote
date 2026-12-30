@@ -20,7 +20,7 @@ class Target {
     focus() {}
 }
 
-const elements = new Map(['video', '#virtual-mouse', '#control-tools', '#keyboard', '#right-click',
+const elements = new Map(['video', '#input-notice', '#virtual-mouse', '#control-tools', '#keyboard', '#right-click',
     '#remote-text', '#remote-cursor', '#cursor-color', '#cursor-invert', '#virtual-primary', '#virtual-secondary'].map(name => [name, new Target()]));
 for (const name of ['#cursor-color', '#cursor-invert']) {
     const canvas = elements.get(name);
@@ -104,11 +104,29 @@ function clickX() {
 }
 
 message('enabled');
+{
+    const start = sent.length;
+    for (const invalid of [null, 'a', [91], [256], [65, 65], [65, 1], Array(25).fill(65)])
+        assert.equal(input.setMappedKeys(invalid), false);
+    assert.equal(input.setMappedKeys([162, 65]), true);
+    assert.equal(input.setMappedKeys([162, 65]), true);
+    document.dispatch('keydown', { code: 'KeyA', target: video });
+    assert.equal(input.setMappedKeys([]), true);
+    document.dispatch('keyup', { code: 'KeyA', target: video });
+    document.dispatch('keydown', { code: 'Space', target: video });
+    assert.equal(input.setMappedKeys([32]), true);
+    document.dispatch('keyup', { code: 'Space', target: video });
+    assert.equal(input.setMappedKeys([]), true);
+    assert.deepEqual(sent.splice(start).map(p => Array.from(p)),
+        [[1, 162, 1], [1, 65, 1], [1, 162, 0], [1, 65, 0], [1, 32, 1], [1, 32, 0]]);
+}
 const panel = elements.get('#virtual-mouse');
 assert.equal(panel.hidden, true, 'virtual controls start hidden in a new connection');
 assert.equal(elements.get('#remote-text').hidden, true, 'the software keyboard starts closed');
 tap(300, 0);
+assert.equal(input.lastEdge, 0, 'remember the last ordered operation for planned cutover');
 tap(300, 200);
+assert.equal(input.lastEdge, 200);
 assert.equal(sent.some(packet => typeof packet === 'string'), false, 'older hosts receive no focus request');
 message('focus/1');
 tap(300, 800);
@@ -123,6 +141,7 @@ assert.equal(elements.get('#remote-text').hidden, false);
 tap(300, 1700);
 tap(300, 1900);
 message('paused');
+assert.equal(input.setMappedKeys([65]), false);
 message('focus/00000002');
 assert.equal(keyboard, 1, 'a paused session discards previous focus results');
 
@@ -618,4 +637,300 @@ privateInput.close();
 start = sent.length;
 advance(now + 11000);
 assert.equal(sent.length, start, 'a closed session cannot send delayed privacy requests');
+const pressure = [];
+const shortcuts = environment.openDesktopInput(peer, () => {}, () => {}, () => {}, () => {});
+message('enabled');
+start = sent.length;
+shortcuts.useTool('desktop');
+assert.equal(sent.length, start, 'never send an unnegotiated shortcut');
+message('shortcuts/1');
+shortcuts.useTool('desktop');
+assert.deepEqual([...sent.at(-1)], [7, 1]);
+shortcuts.useTool('windows');
+assert.deepEqual([...sent.at(-1)], [7, 2]);
+start = sent.length;
+shortcuts.useTool('unrecognized');
+message('paused');
+shortcuts.useTool('windows');
+assert.equal(sent.length, start, 'unsupported or paused shortcuts must be ignored');
+shortcuts.close();
+const loaded = environment.openDesktopInput(peer, () => {}, () => {}, () => pressure.push('end'),
+    () => {}, true, true, () => {}, expired => pressure.push(expired ? 'expired' : 'pause'));
+message('enabled');
+channel.bufferedAmount = 17 * 1024;
+start = sent.length;
+tap(640, now + 50);
+channel.bufferedAmount = 0;
+tap(640, now + 100);
+assert.deepEqual(pressure, ['pause'], 'congestion suspends input once without closing video');
+assert.equal(sent.length, start, 'draining a buffer must not replay a click');
+message('sync/00000010');
+assert.equal(sent.at(-1), 'sync/00000010');
+message('enabled');
+tap(640, now + 150);
+assert.equal(new DataView(sent.at(-2)).getUint32(1, true), 17, 'fresh clicks start in the acknowledged epoch');
+// SCTP can reject a send against its shared buffer even when the input
+// channel itself is empty. Lose the event, never the release barrier.
+const sendNormal = channel.send;
+const full = () => { throw Object.assign(new Error('SCTP queue full'), { name: 'OperationError' }); };
+channel.send = full;
+start = sent.length;
+tap(640, now + 100);
+assert.deepEqual(pressure, ['pause', 'pause'], 'a browser enqueue rejection must not disconnect the desktop');
+assert.equal(loaded.active, false);
+tap(640, now + 200);
+message('sync/00000020');
+message('sync/00000030');
+channel.send = sendNormal;
+advance(now + 250);
+assert.deepEqual(sent.slice(start), ['sync/00000030'], 'retry only the newest sync, never the blocked press');
+assert.equal(loaded.active, false, 'waiting for host to confirm the reset');
+message('enabled');
+tap(640, now + 300);
+assert.equal(new DataView(sent.at(-2)).getUint32(1, true), 49);
+channel.send = full;
+message('sync/00000040');
+loaded.transport(false);
+channel.send = sendNormal;
+advance(now + 250);
+assert.ok(!sent.includes('sync/00000040'), 'no stale sync on a new path');
+loaded.transport(true);
+channel.send = full;
+message('sync/00000048');
+advance(now + 3010);
+advance(now + 100);
+assert.deepEqual(pressure, ['pause', 'pause', 'expired'], 'a stuck sync escalates to transport recovery only once');
+message('sync/00000050');
+loaded.close();
+channel.send = sendNormal;
+advance(now + 250);
+assert.ok(!sent.includes('sync/00000050'), 'a disconnected viewer cannot send delayed sync');
+assert.deepEqual(pressure, ['pause', 'pause', 'expired']);
+const broken = environment.openDesktopInput(peer, () => {}, () => {}, () => pressure.push('end'),
+    () => {}, true, true);
+message('enabled');
+channel.send = () => { throw Object.assign(new Error('closed'), { name: 'InvalidStateError' }); };
+tap(640, now + 100);
+assert.equal(broken.active, false);
+assert.deepEqual(pressure, ['pause', 'pause', 'expired', 'end'], 'an unrecoverable error must stop input once');
+broken.close();
+channel.send = sendNormal;
+// Idle interaction should leave a short, non-executable tail on the
+// unordered stream. Never copy a mouse edge, keystroke or sync marker.
+const hints = [];
+const hintChannel = Object.assign(new Target(), { readyState: 'open', bufferedAmount: 0,
+    send: value => hints.push(value) });
+const hintPeer = { createDataChannel(name) {
+    return name === 'romate-motion/1' ? hintChannel : peer.createDataChannel(name);
+} };
+const sparse = environment.openDesktopInput(hintPeer, () => {}, () => {}, () => assert.fail('probe failure ended input'),
+    () => {}, true, true);
+function tickProbe() { for (const ms of [14, 17, 17, 29, 29]) advance(now + ms); }
+message('enabled');
+tap(640, now + 500);
+tickProbe();
+assert.equal(hints.length, 0, 'do not send extra traffic to an old host');
+message('ack-probe/1');
+start = sent.length;
+tap(640, now + 500);
+tickProbe();
+assert.deepEqual(hints, ['.', '.', '.', '.', '.']);
+advance(now + 30);
+assert.equal(hints.length, 5, 'no more than five hints per train');
+assert.deepEqual(clicks(start), [[0, 1], [0, 0]]);
+tap(640, now + 100);
+tickProbe();
+assert.equal(hints.length, 5, 'rate limit independent tap bursts');
+tap(640, now + 500);
+advance(now + 14);
+message('paused');
+advance(now + 20);
+message('enabled');
+assert.equal(hints.length, 6, 'do not send hints after suspension');
+tap(640, now + 500);
+hintChannel.bufferedAmount = 1;
+tickProbe();
+hintChannel.bufferedAmount = 0;
+assert.equal(hints.length, 6, 'do not make a busy stream worse');
+tap(640, now + 500);
+advance(now + 260);
+assert.equal(hints.length, 6, 'do not deliver stale timers');
+hintChannel.send = full;
+tap(640, now + 500);
+tickProbe();
+assert.equal(sparse.active, true, 'lost hints cannot affect input authorization');
+hintChannel.send = value => hints.push(value);
+tap(640, now + 500);
+sparse.close();
+tickProbe();
+assert.equal(hints.length, 6);
+const confirmed = environment.openDesktopInput(hintPeer, () => {}, () => {}, () => assert.fail('ack interrupted input'),
+    () => {}, true, true);
+message('sync/ffffffff');
+message('ack-probe/1');
+message('tap/1');
+message('enabled');
+hints.length = 0;
+tap(640, now + 500);
+assert.equal(new DataView(sent.at(-1)).getUint32(1, true), 0, 'the next position epoch wraps to uint32');
+cursorPacket(1, true, 1000, 2000, 0xffffffff);
+assert.equal(confirmed.clickStats(), undefined, 'no timing for a stale epoch');
+advance(now + 14);
+assert.deepEqual(hints, ['.'], 'an old cursor cannot retire a pending hint');
+cursorPacket(2, true, 1000, 2000, 0);
+assert.deepEqual({ ...confirmed.clickStats() }, { clickAcks: 1, clickP50: 14, clickP95: 14 });
+tickProbe();
+assert.deepEqual(hints, ['.'], 'stop on the matching cursor after wrap');
+hints.length = 0;
+tap(640, now + 500);
+elements.get('#remote-text').dispatch('beforeinput', { inputType: 'deleteContentBackward' });
+cursorPacket(3, true, 1000, 2000, 1);
+advance(now + 14);
+assert.deepEqual(hints, ['.'], 'a cursor does not acknowledge the subsequent key');
+channel.bufferedAmount = 513;
+advance(now + 17);
+channel.bufferedAmount = 0;
+tickProbe();
+assert.deepEqual(hints, ['.'], 'cancel the remaining hints when the reliable channel is busy');
+assert.equal(confirmed.clickStats().clickAcks, 2, 'time the click even when a key follows it');
+confirmed.transport(false);
+assert.equal(confirmed.clickStats(), undefined, 'never mix a new route with old timing samples');
+confirmed.close();
+const single = environment.openDesktopInput(peer, () => {}, () => {}, () => assert.fail('unexpected input close'),
+    () => {}, true, true);
+message('tap/1');
+message('sync/0000000a');
+message('enabled');
+start = sent.length;
+tap(640, now + 500);
+assert.equal(sent.length, start + 1, 'a completed touch must never wait for a second reliable packet to release');
+const combined = new DataView(sent.at(-1));
+assert.equal(combined.byteLength, 10);
+assert.equal(combined.getUint8(0), 8);
+assert.equal(combined.getUint32(1, true), 11);
+assert.equal(combined.getUint8(9), 0);
+advance(now + 45);
+cursorPacket(1, true, 0, 0, 11);
+cursorPacket(2, true, 0, 0, 11);
+assert.equal(single.clickStats().clickAcks, 1, 'each click can contribute at most one reply');
+for (let i = 0; i < 140; i++) {
+    tap(640, now + 40);
+    advance(now + (i % 10) * 5);
+    cursorPacket(i + 3, true, 0, 0, 12 + i);
+}
+assert.deepEqual({ ...single.clickStats() }, { clickAcks: 128, clickP50: 25, clickP95: 45 });
+advance(now + 30001);
+assert.equal(single.clickStats(), undefined, 'expired samples must disappear while idle');
+start = sent.length;
+pointer('pointerdown', 9, 640);
+pointer('pointermove', 9, 730);
+pointer('pointerup', 9, 760);
+assert.deepEqual(clicks(start), [[0, 1], [0, 0]], 'drag must retain separate edges');
+elements.get('#remote-text').dispatch('beforeinput', { inputType: 'deleteContentBackward' });
+assert.deepEqual([...sent.at(-1)], [9, 8], 'a soft backspace is a single complete action');
+start = sent.length;
+assert.equal(single.pendingDelivery(now), null, 'a legacy host cannot understand a receipt request');
+message('drain/1');
+assert.equal(single.pendingDelivery(now), true);
+assert.equal(single.pendingDelivery(now + 40), true);
+assert.equal(sent.length, start + 1);
+const firstDrain = sent.at(-1);
+assert.match(firstDrain, /^drain\/[a-f0-9]{8}$/);
+// Two input callbacks can have an identical coarse timestamp.
+elements.get('#remote-text').dispatch('beforeinput', { inputType: 'deleteContentBackward' });
+message(firstDrain);
+assert.equal(single.pendingDelivery(now + 80), true);
+assert.equal(sent.length, start + 2, 'do not send unbounded marker traffic');
+assert.equal(single.pendingDelivery(now + 200), true);
+const secondDrain = sent.at(-1);
+assert.notEqual(secondDrain, firstDrain);
+message(firstDrain);
+assert.equal(single.pendingDelivery(now + 220), true);
+message(secondDrain);
+assert.equal(single.pendingDelivery(now + 240), false, 'ordered channel confirmed the latest input');
+assert.equal(sent.length, start + 3, 'no input is replayed');
+message('sync/00000010');
+message('enabled');
+message(secondDrain);
+assert.equal(single.pendingDelivery(now + 250), false, 'sync invalidates the old receipt');
+start = sent.length;
+single.handoffSync('11111111');
+assert.equal(sent.length, start, 'no standby marker on a live transport');
+single.transport(false);
+single.handoffSync('0000045g');
+single.handoffSync('00000456/1');
+assert.equal(sent.length, start);
+single.handoffSync('00000456');
+assert.deepEqual(sent.slice(start), ['sync/00000456']);
+message('enabled');
+assert.equal(single.active, false, 'the host grant alone must still wait for picture and heartbeat');
+single.transport(true);
+assert.equal(single.active, true);
+message('input/refused');
+assert.equal(elements.get('#input-notice').hidden, false);
+advance(now + 4300);
+assert.equal(elements.get('#input-notice').hidden, true);
+message('input/refused');
+single.close();
+assert.equal(elements.get('#input-notice').hidden, true);
+{
+    const feedback = environment.openDesktopInput(peer, () => {}, () => {}, () => assert.fail('video timing affected input'),
+        () => {}, true, true);
+    let callback;
+    video.requestVideoFrameCallback = fn => { callback = fn; return 3; };
+    video.cancelVideoFrameCallback = id => { assert.equal(id, 3); callback = null; };
+    message('tap/1');
+    message('sync/fffffffd');
+    message('enabled');
+    tap(640, now + 500);
+    assert.equal(callback, undefined, 'old host does not start a video sample');
+    message('picture/1');
+    tap(640, now + 500);
+    const first = now;
+    assert.equal(typeof callback, 'function', 'observe a post-click frame');
+    callback(first + 12, { rtpTimestamp: 0xfffffffe });
+    callback(first + 27, { rtpTimestamp: 0xffffffff });
+    advance(first + 41);
+    feedback.picture('picture/fffffffe/ffffffff');
+    feedback.picture('picture/ffffffff/ffffffffjunk');
+    assert.equal(feedback.clickStats().pictureAcks, 0);
+    feedback.picture('picture/ffffffff/ffffffff');
+    assert.equal(callback, null);
+    assert.equal(feedback.clickStats().pictureP50, 27, 'measure callback, not delayed receipt');
+    tap(640, now + 500);
+    const second = now;
+    feedback.picture('picture/00000000/00000000');
+    callback(second + 5, { rtpTimestamp: 0xffffffff });
+    callback(second + 86, { rtpTimestamp: 0 });
+    advance(second + 95);
+    assert.deepEqual({ ...feedback.clickStats() }, {
+        pictureAttempts: 2, pictureAcks: 2, pictureExact: 2, pictureP50: 27, pictureP95: 86, pictureP99: 86
+    });
+    tap(640, now + 500);
+    feedback.picture('picture/00000001/00000002');
+    callback(now + 25, { rtpTimestamp: 3 });
+    assert.equal(feedback.clickStats().pictureAcks, 3, 'an advancing frame proves crossing the capture boundary');
+    assert.equal(feedback.clickStats().pictureExact, 2, 'do not count a subsequent frame as the original one');
+    assert.equal(feedback.clickStats().pictureAttempts, 3);
+    tap(640, now + 500);
+    callback(now + 10, { rtpTimestamp: 0xfffffffe });
+    callback(now + 15, { rtpTimestamp: 1 });
+    callback(now + 38, { rtpTimestamp: 2 });
+    feedback.picture('picture/00000002/ffffffff');
+    assert.equal(feedback.clickStats().pictureAcks, 4, 'retrospective match across wrap');
+    assert.equal(feedback.clickStats().pictureExact, 2);
+    assert.equal(feedback.clickStats().pictureP50, 25, 'match the earliest callback after the boundary');
+    tap(640, now + 500);
+    callback(now + 18, { rtpTimestamp: 0x100000 });
+    feedback.picture('picture/00000003/00000000');
+    assert.equal(feedback.clickStats().pictureAcks, 4, 'no match outside the three second RTP window');
+    const stale = callback;
+    feedback.transport(false);
+    stale(now + 75, { rtpTimestamp: 4 });
+    feedback.picture('picture/00000003/00000004');
+    assert.equal(feedback.clickStats(), undefined);
+    feedback.close();
+    delete video.requestVideoFrameCallback;
+    delete video.cancelVideoFrameCallback;
+}
 console.log('Verified cursor acknowledgment, touch and mouse changes, horizontal panning, scrolling, zoom and input release.');

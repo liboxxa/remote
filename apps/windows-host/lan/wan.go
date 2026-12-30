@@ -43,7 +43,7 @@ func runWAN(parent context.Context, endpoint, ca string, sources sessionSources,
 	if directory && (deviceToken == "" || device.mode != rendezvous.DirectoryMode) {
 		return errors.New("-directory requires a registered host credential and an existing device identity in bound mode")
 	}
-	httpClient, pin, err := signalingClient(ca)
+	httpClient, pin, err := signalingClient(ca, sources.proxy)
 	if err != nil {
 		return err
 	}
@@ -203,7 +203,7 @@ func runWANRoom(parent context.Context, client rendezvous.Client, enrollment, pi
 	}
 	sources = approval.sources(sources)
 
-	peer, err := newWANPeer(config)
+	peer, err := newWANPeer(config, sources.proxy)
 	if err != nil {
 		return err
 	}
@@ -309,7 +309,11 @@ func publishDecline(ctx context.Context, client rendezvous.Client, invitation re
 	return client.Publish(ctx, invitation.ID, rendezvous.Answer, host, reply)
 }
 
-func signalingClient(ca string) (*http.Client, string, error) {
+func signalingClient(ca, proxy string) (*http.Client, string, error) {
+	server, err := parseNetworkProxy(proxy)
+	if err != nil {
+		return nil, "", err
+	}
 	options := &tls.Config{MinVersion: tls.VersionTLS13}
 	pin := "-"
 	if ca != "" {
@@ -332,13 +336,24 @@ func signalingClient(ca string) (*http.Client, string, error) {
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
+	if server != nil {
+		transport.Proxy = http.ProxyURL(server)
+	}
 	transport.TLSClientConfig = options
-	return &http.Client{Timeout: 16 * time.Second, Transport: transport}, pin, nil
+	return &http.Client{
+		Timeout: 16 * time.Second, Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}, pin, nil
 }
 
-func newWANPeer(config rendezvous.Configuration) (*sessionPeer, error) {
-	peer := &sessionPeer{}
-	conn, err := newMediaPeer(peer.wanSettings(), webrtc.Configuration{ICEServers: iceServers(config)}, &peer.delivery)
+func newWANPeer(config rendezvous.Configuration, proxy string) (*sessionPeer, error) {
+	server, err := parseNetworkProxy(proxy)
+	if err != nil {
+		return nil, err
+	}
+	servers := iceServers(config)
+	peer := &sessionPeer{turnProxy: newTurnProxy(server, servers)}
+	conn, err := newMediaPeer(peer.wanSettings(), webrtc.Configuration{ICEServers: servers}, &peer.delivery)
 	if err != nil {
 		return nil, err
 	}

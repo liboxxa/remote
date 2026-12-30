@@ -6,7 +6,10 @@ param(
     [ValidateRange(1, 2100000000)]
     [int]$VersionCode = 1,
     [string]$SignalProperties,
-    [string]$UpdateConfig
+    [string]$UpdateConfig,
+    [switch]$IncludeScreenSharing,
+    [ValidateSet('arm64-v8a','armeabi-v7a','x86','x86_64')]
+    [string[]]$ShareAbi = @('arm64-v8a','armeabi-v7a','x86','x86_64')
 )
 
 $ErrorActionPreference = 'Stop'
@@ -33,6 +36,19 @@ function Invoke-BuildTool {
 $manifestPath = Join-Path $output.FullName 'AndroidManifest.xml'
 $manifest = [xml](Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $project 'src/main/AndroidManifest.xml'))
 $manifest.DocumentElement.SetAttribute('package', 'org.romate.probe')
+if ($IncludeScreenSharing) {
+    $sharing = & "$PSScriptRoot/Build-AndroidShare.ps1" -AndroidSdk $AndroidSdk -Abi $ShareAbi
+} else {
+    # A controller-only build has no projection service or notification permission.
+    foreach ($element in @($manifest.SelectNodes('//service|//uses-permission|//activity'))) {
+        if ($element.GetAttribute('name','http://schemas.android.com/apk/res/android') -in
+            '.ShareActivity','.ShareService','android.permission.FOREGROUND_SERVICE','android.permission.RECORD_AUDIO',
+            'android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION','android.permission.POST_NOTIFICATIONS',
+            'android.permission.SYSTEM_ALERT_WINDOW') {
+            [void]$element.ParentNode.RemoveChild($element)
+        }
+    }
+}
 if ($UpdateConfig) {
     $permission = $manifest.CreateElement('uses-permission')
     $name = $manifest.CreateAttribute('android', 'name', 'http://schemas.android.com/apk/res/android')
@@ -58,10 +74,12 @@ $sources = @(Get-ChildItem -LiteralPath (Join-Path $project 'src/main/java') -Re
 Invoke-BuildTool (Join-Path $JavaHome 'bin/javac.exe') (
     @('-encoding', 'UTF-8', '--release', '17', '-classpath', $platform, '-d', $classes.FullName) + $sources
 )
-$classFiles = @(Get-ChildItem -LiteralPath $classes.FullName -Recurse -Filter '*.class' -File |
-    Select-Object -ExpandProperty FullName)
-Invoke-BuildTool (Join-Path $tools 'd8.bat') (
-    @('--lib', $platform, '--min-api', '30', '--output', $dex.FullName) + $classFiles
+# Passing every absolute .class path through d8.bat can exceed cmd.exe's
+# 8191-character limit, especially in a separate instrumented build tree.
+$classArchive = Join-Path $output.FullName 'classes.jar'
+[System.IO.Compression.ZipFile]::CreateFromDirectory($classes.FullName, $classArchive)
+Invoke-BuildTool (Join-Path $tools 'd8.bat') @(
+    '--lib', $platform, '--min-api', '30', '--output', $dex.FullName, $classArchive
 )
 $archive = [System.IO.Compression.ZipFile]::Open($unsigned, [System.IO.Compression.ZipArchiveMode]::Update)
 try {
@@ -69,6 +87,16 @@ try {
         $archive, (Join-Path $dex.FullName 'classes.dex'), 'classes.dex',
         [System.IO.Compression.CompressionLevel]::NoCompression
     ) | Out-Null
+    if ($IncludeScreenSharing) {
+        foreach ($abi in $ShareAbi) {
+            [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                $archive, "$sharing/$abi/libromate_share.so", "lib/$abi/libromate_share.so",
+                [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
+        }
+        [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+            $archive, "$sharing/android-share-notices.txt", 'assets/android-share-notices.txt',
+            [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
+    }
     if ($SignalProperties) {
         [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
             $archive, (Resolve-Path -LiteralPath $SignalProperties).Path, 'assets/romate-signal.properties',

@@ -9,7 +9,11 @@ import (
 )
 
 func protectDeviceKey(raw []byte, encrypted bool) ([]byte, error) {
-	if len(raw) == 0 || len(raw) > 8192 {
+	return windowsProfileData(raw, encrypted, 8192)
+}
+
+func windowsProfileData(raw []byte, encrypted bool, maximum int) ([]byte, error) {
+	if len(raw) == 0 || len(raw) > maximum {
 		return nil, errors.New("invalid Windows device key file")
 	}
 	in := windows.DataBlob{Size: uint32(len(raw)), Data: &raw[0]}

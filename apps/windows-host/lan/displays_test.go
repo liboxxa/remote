@@ -89,6 +89,73 @@ func TestDisplayCatalog(t *testing.T) {
 	}
 }
 
+func TestVerifiedScaleContinuityAndStalePicture(t *testing.T) {
+	for _, tc := range []struct {
+		name                        string
+		scale, manual, restart, ack bool
+	}{
+		{"same-source", true, false, false, true},
+		{"stalled", true, false, false, false},
+		{"older-controller", false, false, false, false},
+		{"user-requested", true, true, false, false},
+		{"new-capture", true, false, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			client := &bufferedDisplay{state: webrtc.DataChannelStateOpen}
+			d := &displayState{client: client, displays: []captureDisplay{{name: "DISPLAY1"}}, pending: -1, scaleSupported: tc.scale}
+			session := &sessionRecovery{ctx: ctx, stop: cancel, input: newRemoteInput(ctx), display: d, quality: newVideoQuality(), connected: true}
+			if tc.manual {
+				session.quality.resolution = '0'
+			}
+			device := &testInput{}
+			session.input.start(device)
+			session.input.enable()
+			if err := session.input.reliable([]byte{inputKey, 'A', 1}); err != nil {
+				t.Fatal(err)
+			}
+			err := session.playDisplays(ctx, func(string) mediaSource {
+				return func(_ context.Context, write func(media.Sample) error) error {
+					for _, frame := range []videoFrameInfo{
+						{width: 1920, height: 1080, resolution: 2},
+						{width: 960, height: 540, resolution: 0, encoderTimed: !tc.restart},
+					} {
+						if err := write(media.Sample{Metadata: frame}); err != nil {
+							return err
+						}
+					}
+					return nil
+				}
+			}, func(media.Sample) (uint32, error) { return 23, nil }, func() {})
+			if err != nil || ctx.Err() != nil {
+				t.Fatal(err, ctx.Err())
+			}
+			if tc.scale && !tc.manual && !tc.restart {
+				if !session.input.enabled || len(device.seen) != 1 || client.sent[len(client.sent)-1] != "display/scale/00000017" {
+					t.Fatalf("scale interrupted the held key: %v %v", device.seen, client.sent)
+				}
+				if tc.ack {
+					d.confirmScale("00000017")
+				} else {
+					d.confirmScale("00000016")
+				}
+				session.tick(time.Now().Add(3 * time.Second))
+				if tc.ack {
+					if !session.input.enabled || len(device.seen) != 1 || !d.scaleAt.IsZero() {
+						t.Fatal("acknowledged scale interrupted input")
+					}
+					return
+				}
+			}
+			if session.input.enabled || !reflect.DeepEqual(device.seen, []string{"key 65 true", "key 65 false"}) ||
+				client.sent[len(client.sent)-1] != "display/frame/00000017" || d.marker == "" {
+				t.Fatalf("unconfirmed frame did not fence input: %v %v", device.seen, client.sent)
+			}
+		})
+	}
+}
+
 func TestPointerMapsToPhysicalDisplayWithinVirtualDesktop(t *testing.T) {
 	for _, test := range []struct {
 		point               uint16

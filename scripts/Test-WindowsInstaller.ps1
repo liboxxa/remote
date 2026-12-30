@@ -6,7 +6,16 @@ param(
 $ErrorActionPreference = 'Stop'
 $identity = [Guid]::NewGuid().ToString('N').Substring(0, 8)
 $testName = "Romate Installer Test $identity"
-$root = (New-Item -ItemType Directory -Path (Join-Path $PSScriptRoot "../out/windows/installer-test-$identity")).FullName
+# Windows Installer may reject the package (1620) and log (1622) if
+# the workspace puts out on a separate volume using a junction.
+$output = Join-Path $PSScriptRoot '../out'
+if (Test-Path -LiteralPath $output -PathType Container) {
+    $folder = Get-Item -LiteralPath $output
+    if ($folder.LinkType -eq 'Junction') {
+        $output = (Get-Item -LiteralPath (@($folder.Target)[0]) -ErrorAction Stop).FullName
+    }
+}
+$root = (New-Item -ItemType Directory -Path (Join-Path $output "windows/installer-test-$identity")).FullName
 $payload = (New-Item -ItemType Directory -Path (Join-Path $root 'payload')).FullName
 $local = [Environment]::GetFolderPath('LocalApplicationData')
 $installed = Join-Path $local "Programs/$testName"
@@ -31,10 +40,15 @@ function Get-TestRegistration {
 }
 
 function Invoke-Msi([string]$Action, [string]$Target, [string]$LogName) {
+    if ($Action -eq '/i' -and !(Test-Path -LiteralPath $Target -PathType Leaf)) {
+        throw "No MSI for $LogName in $root."
+    }
     $log = Join-Path $root "$LogName.log"
     $installer = Join-Path $env:WINDIR 'System32/msiexec.exe'
     $command = @($Action, ('"' + $Target + '"'), '/qn', '/norestart', '/L*v', ('"' + $log + '"'))
-    (Start-Process -FilePath $installer -ArgumentList $command -Wait -PassThru -WindowStyle Hidden).ExitCode
+    $code = (Start-Process -FilePath $installer -ArgumentList $command -Wait -PassThru -WindowStyle Hidden).ExitCode
+    Write-Host "Windows Installer $LogName returned $code."
+    return $code
 }
 
 function Confirm-Installation([string]$Version) {

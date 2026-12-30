@@ -28,17 +28,23 @@ type mediaSource func(context.Context, func(media.Sample) error) error
 type videoEncoder func(videoModes, *videoQuality, func(string) bool) mediaSource
 type videoFrameInfo struct {
 	gap                       time.Duration
+	captureTick               uint64
 	resolution, width, height uint32
 	encoderTimed              bool
+	colorCap, colorActive     bool
+	av1Cap, av1Active         bool
+	hevcCap, hevcActive       bool
 }
 
 type sessionSources struct {
+	proxy                     string
 	maintenance               *updateMaintenance
 	clipboard                 *desktopClipboard
 	files                     *desktopFiles
 	video, audio, routedAudio mediaSource
 	encoder                   videoEncoder
 	displayEncoder            func(string) videoEncoder
+	preview                   previewSource
 	displays                  func(context.Context) []captureDisplay
 	rememberedAccess          string
 }
@@ -52,6 +58,9 @@ func processSource(executable string, diagnostics io.Writer, read func(io.Reader
 
 func processEncoder(executable string, diagnostics io.Writer, options ...string) videoEncoder {
 	return func(offered videoModes, quality *videoQuality, status func(string) bool) mediaSource {
+		if offered&videoResize != 0 {
+			offered |= videoCompact
+		}
 		return processMedia(executable, diagnostics, quality, offered, func(input io.Reader, commands io.Writer, write func(media.Sample) error) error {
 			if offered&videoIndependent != 0 && quality.initialLow() {
 				if _, err := io.WriteString(commands, "AFK"); err != nil {
@@ -59,8 +68,9 @@ func processEncoder(executable string, diagnostics io.Writer, options ...string)
 				}
 			}
 			requested, requestedRate, requestedResolution := qualityHigh, qualityHigh, 2
-			sentStatus, sentResolution := "", ""
+			sentStatus, sentResolution, sentLimit := "", "", ""
 			var requestedLimit byte
+			var requestedWide int
 			var sentRevision uint64
 			idlePacing := true
 			stable := false
@@ -71,21 +81,33 @@ func processEncoder(executable string, diagnostics io.Writer, options ...string)
 				if applied < 0 {
 					return nil
 				}
-				var storage [7]byte
+				var storage [8]byte
 				command := storage[:0]
 				var pendingStatus string
 				var revision uint64
 				var automatic bool
 				var resolutionStatus string
+				var rate int
+				frame, _ := sample.Metadata.(videoFrameInfo)
+				limit := requestedLimit
+				if modes&videoIndependent != 0 {
+					// Let a confirmed drop affect this command's rate, FPS and
+					// resolution together, even if the next picture is delayed.
+					limit = quality.encoderLimit(frame, len(sample.Data), time.Now())
+				}
 				if appliedRate >= 0 {
-					var rate, fps int
+					var fps int
 					pendingStatus, rate, fps, revision, automatic = quality.settingsFrame(applied, appliedRate, modes)
 					if rate != requestedRate {
 						command = append(command, byte('A'+rate))
 						requestedRate = rate
 					}
 					if fps != requested {
-						command = append(command, byte('F'+fps))
+						cadence := byte('F' + fps)
+						if fps == quality144 {
+							cadence = 'P' // K through N belong to resolution
+						}
+						command = append(command, cadence)
 						requested = fps
 					}
 				} else {
@@ -98,13 +120,17 @@ func processEncoder(executable string, diagnostics io.Writer, options ...string)
 				}
 				if modes&videoIndependent != 0 {
 					// Fixed-size RMA6 pictures also carry the encoder clock.
-					frame, _ := sample.Metadata.(videoFrameInfo)
-					if limit := quality.encoderLimit(frame, len(sample.Data), time.Now()); limit != requestedLimit {
-						command = append(command, 0x80|limit)
-						requestedLimit = limit
-					}
 					var resolution int
 					resolutionStatus, resolution = quality.resolutionFrame(frame, sample.Duration)
+					limit = quality.scaledLimit(limit, modes, rate, resolution)
+					wide := 0
+					if modes&videoWideRate != 0 {
+						wide = quality.wideRate(modes, rate, requested, resolution, time.Now())
+					}
+					if wide != requestedWide || (wide == 0 && limit != requestedLimit) {
+						command = appendCeiling(command, limit, wide)
+						requestedLimit, requestedWide = limit, wide
+					}
 					if modes&videoResize != 0 && resolution != requestedResolution {
 						command = append(command, byte('K'+resolution))
 						requestedResolution = resolution
@@ -143,6 +169,11 @@ func processEncoder(executable string, diagnostics io.Writer, options ...string)
 				}
 				if resolutionStatus != sentResolution && status(resolutionStatus) {
 					sentResolution = resolutionStatus
+				}
+				if offered&videoIndependent != 0 {
+					if value := quality.limitStatus(); value != sentLimit && status(value) {
+						sentLimit = value
+					}
 				}
 				return nil
 			})
@@ -243,10 +274,27 @@ func processMedia(executable string, diagnostics io.Writer, quality *videoQualit
 				qhd1600At120 = "1"
 			}
 			process.Env = append(process.Env, "ROMATE_VIDEO_QHD120="+qhd120, "ROMATE_VIDEO_QHD1600_120="+qhd1600At120)
+			for _, mode := range []struct {
+				name string
+				flag videoModes
+			}{
+				{"HFR144", video144}, {"QHD144", videoQuadHD144}, {"QHD1600_144", videoQHD1600At144}, {"UHD144", videoUltraHD144},
+				{"COLOR_CAP", videoColorCap}, {"COLOR", videoColorActive},
+				{"AV1_CAP", videoAV1Cap}, {"AV1", videoAV1Active}, {"AV1_LARGE", videoAV1Large},
+				{"HEVC_CAP", videoHEVCCap}, {"HEVC", videoHEVCActive}, {"HEVC_LARGE", videoHEVCLarge},
+				{"WIDE_RATE", videoWideRate},
+				{"CAPTURE_CLOCK", videoCaptureClock},
+			} {
+				value := "0"
+				if modes&mode.flag != 0 {
+					value = "1"
+				}
+				process.Env = append(process.Env, "ROMATE_VIDEO_"+mode.name+"="+value)
+			}
 			if modes&videoResize != 0 {
-				process.Env = append(process.Env, "ROMATE_VIDEO_RESOLUTION=1")
+				process.Env = append(process.Env, "ROMATE_VIDEO_RESOLUTION=1", "ROMATE_VIDEO_COMPACT=1")
 			} else {
-				process.Env = append(process.Env, "ROMATE_VIDEO_RESOLUTION=0")
+				process.Env = append(process.Env, "ROMATE_VIDEO_RESOLUTION=0", "ROMATE_VIDEO_COMPACT=0")
 			}
 			input, err = process.StdinPipe()
 			if err != nil {
@@ -282,6 +330,11 @@ func processMedia(executable string, diagnostics io.Writer, quality *videoQualit
 		waitErr := process.Wait()
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if modes&(videoColorActive|videoAV1Active|videoHEVCActive) != 0 && (pipeEnded || errors.Is(context.Cause(childCtx), errCaptureUnavailable)) {
+			// Let the display controller retry the compatible encoder on the
+			// same adapter before moving down to a different hardware backend.
+			return errCaptureUnavailable
 		}
 		if errors.Is(context.Cause(childCtx), errCaptureUnavailable) {
 			// A hung driver cannot provide an exit code. Retry an established
@@ -348,7 +401,24 @@ func readVideoFrames(input io.Reader, offered videoModes, write func(media.Sampl
 		modes = videoModes(binary.LittleEndian.Uint32(options[:]))
 		large := modes & (videoQuadHD | videoUltraHD)
 		independent := version == "RMA6" || version == "RMA7"
-		if modes & ^(videoFullHD|videoHighRefresh|videoQuadHD|videoQuadHD120|videoUltraHD|videoUltraHD60|videoUltraHD120) != 0 ||
+		const known = videoFullHD | videoHighRefresh | videoQuadHD | videoQuadHD120 | videoUltraHD | videoUltraHD60 |
+			videoUltraHD120 | videoCompact | video144 | videoColorCap | videoColorActive | videoWideRate |
+			videoAV1Cap | videoAV1Active | videoHEVCCap | videoHEVCActive | videoCaptureClock
+		mainActive := modes & (videoAV1Active | videoHEVCActive)
+		if modes & ^known != 0 ||
+			(modes&videoCaptureClock != 0 && version != "RMA7") ||
+			(modes&(videoAV1Cap|videoHEVCCap) != 0 && (version != "RMA7" || large == 0 && modes&videoFullHD == 0)) ||
+			(large != 0 && modes&videoAV1Cap != 0 && offered&videoAV1Large == 0) ||
+			(large != 0 && modes&videoHEVCCap != 0 && offered&videoHEVCLarge == 0) ||
+			(modes&videoAV1Active != 0 && modes&videoAV1Cap == 0) ||
+			(modes&videoHEVCActive != 0 && modes&videoHEVCCap == 0) ||
+			mainActive == videoAV1Active|videoHEVCActive ||
+			(mainActive != 0 && modes&(videoColorActive|videoWideRate|video144|videoHighRefresh|videoQuadHD120|videoUltraHD120) != 0) ||
+			(modes&videoWideRate != 0 && (version != "RMA7" || large == 0 && modes&videoHighRefresh == 0)) ||
+			(modes&videoColorCap != 0 && (version != "RMA7" || modes&(videoFullHD|videoQuadHD|videoUltraHD) == 0)) ||
+			(modes&videoColorActive != 0 && (modes&videoColorCap == 0 || modes&(videoUltraHD|video144) == videoUltraHD|video144)) ||
+			(modes&video144 != 0 && (!independent || !modes.allows144(offered, height))) ||
+			(modes&videoCompact != 0 && (version != "RMA7" || large == 0 || width < 2400 && height < 1400)) ||
 			(modes&videoQuadHD120 != 0 && modes&videoQuadHD == 0) ||
 			(modes&videoUltraHD120 != 0 && modes&videoUltraHD60 == 0) ||
 			(large != 0 && (!independent || large == videoQuadHD|videoUltraHD || modes&(videoFullHD|videoHighRefresh) != 0)) ||
@@ -386,7 +456,7 @@ func readVideoFrames(input io.Reader, offered videoModes, write func(media.Sampl
 		width%2 != 0 || height < 2 || height > maxHeight || height%2 != 0 {
 		return errors.New("invalid media header")
 	}
-	var fields [28]byte
+	var fields [36]byte
 	headerSize := 4
 	if version != "RMA1" {
 		headerSize = 8
@@ -398,7 +468,10 @@ func readVideoFrames(input io.Reader, offered videoModes, write func(media.Sampl
 		headerSize = 16
 	}
 	if version == "RMA7" {
-		headerSize = len(fields)
+		headerSize = 28
+		if modes&videoCaptureClock != 0 {
+			headerSize += 8
+		}
 	}
 	first := true
 	for {
@@ -407,7 +480,7 @@ func readVideoFrames(input io.Reader, offered videoModes, write func(media.Sampl
 		}
 		size := binary.LittleEndian.Uint32(fields[:4])
 		if size == 0 || size > maxFrameBytes {
-			return errors.New("invalid H.264 access-unit length")
+			return errors.New("invalid encoded access-unit length")
 		}
 		applied, duration := -1, frameDuration
 		if version != "RMA1" {
@@ -433,16 +506,22 @@ func readVideoFrames(input io.Reader, offered videoModes, write func(media.Sampl
 			// the first picture needs the host to bridge a capture restart.
 			picture.encoderTimed = !first
 			rate := binary.LittleEndian.Uint32(fields[12:16])
-			if !modes.supports(rate) {
+			if rate > quality60 || !modes.supports(rate) {
 				return errors.New("invalid encoder bitrate tier")
 			}
 			appliedRate = int(rate)
 		}
 		if version == "RMA7" {
+			picture.colorCap, picture.colorActive = modes&videoColorCap != 0, modes&videoColorActive != 0
+			picture.av1Cap, picture.av1Active = modes&videoAV1Cap != 0, modes&videoAV1Active != 0
+			picture.hevcCap, picture.hevcActive = modes&videoHEVCCap != 0, modes&videoHEVCActive != 0
 			picture.resolution = binary.LittleEndian.Uint32(fields[16:20])
 			picture.width = binary.LittleEndian.Uint32(fields[20:24])
 			picture.height = binary.LittleEndian.Uint32(fields[24:28])
-			if !picture.matches(width, height) {
+			if modes&videoCaptureClock != 0 {
+				picture.captureTick = binary.LittleEndian.Uint64(fields[28:36])
+			}
+			if picture.resolution == 3 && modes&videoCompact == 0 || !picture.matches(width, height) {
 				return errors.New("invalid encoder resolution")
 			}
 		}
@@ -451,7 +530,7 @@ func readVideoFrames(input io.Reader, offered videoModes, write func(media.Sampl
 		}
 		sample.Data = make([]byte, size)
 		if _, err := io.ReadFull(input, sample.Data); err != nil {
-			return fmt.Errorf("read H.264 access unit: %w", err)
+			return fmt.Errorf("read video access unit: %w", err)
 		}
 		if err := write(sample, applied, appliedRate, modes); err != nil {
 			return err
@@ -461,7 +540,7 @@ func readVideoFrames(input io.Reader, offered videoModes, write func(media.Sampl
 }
 
 func (frame videoFrameInfo) matches(width, height uint32) bool {
-	if frame.resolution > 2 || frame.width < 2 || frame.height < 2 {
+	if frame.resolution > 3 || frame.width < 2 || frame.height < 2 {
 		return false
 	}
 	switch frame.resolution {
@@ -469,6 +548,12 @@ func (frame videoFrameInfo) matches(width, height uint32) bool {
 		width, height = (width/2)&^1, (height/2)&^1
 	case 1:
 		width, height = (width*2/3)&^1, (height*2/3)&^1
+	case 3:
+		divisor := uint32(3)
+		if width >= 3200 || height >= 1800 {
+			divisor = 4
+		}
+		width, height = (width/divisor)&^1, (height/divisor)&^1
 	}
 	return frame.width == width && frame.height == height
 }

@@ -1,6 +1,8 @@
 import argparse
+import base64
 from contextlib import contextmanager, ExitStack
 import ctypes as c
+import hashlib
 import ipaddress
 import json
 import os
@@ -11,6 +13,7 @@ import socket
 import subprocess
 import tempfile
 import time
+import zipfile
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -57,6 +60,118 @@ def check_receiver(receiver, observe=0):
         raise RuntimeError("the Windows receive window did not pass its session checks")
 
 
+def verify_files(folder, send, event, large=False, profile=None):
+    def digest(path):
+        with path.open("rb") as reader:
+            result = hashlib.sha256()
+            for chunk in iter(lambda: reader.read(1024 * 1024), b""):
+                result.update(chunk)
+            return result.digest()
+
+    def finished(kind, source, start):
+        size = source.stat().st_size
+        event(kind, forbid=("file-error", "file-canceled", "online"), timeout=1200 if large else 420 if profile else 18)
+        duration = max(time.monotonic() - start, .001)
+        print(f"{source.name}: {size} bytes, {duration:.2f}s, {size / duration / 1048576:.2f} MiB/s", flush=True)
+
+    def path_command(action, token, path):
+        encoded = base64.b64encode(str(path.resolve()).encode("utf-8")).decode("ascii")
+        send(f"file {action} {token} {encoded}")
+
+    epoch = event("file-ready")["code"]
+    if event("file-expanded")["code"] != epoch:
+        raise RuntimeError("missing expanded file negotiation")
+    if not large and not profile:
+        for extension in (".zip", ".png"):
+            request = event("file-request")
+            if not request["text"].endswith(extension) or not 0 < request["size"] < 65536:
+                raise RuntimeError("unexpected generated file offer")
+            path_command("accept", request["code"], folder / ("accepted" + extension))
+            event("file-saved")
+        with zipfile.ZipFile(folder / "accepted.zip") as archive:
+            if sorted(archive.namelist()) != ["子目录/", "子目录/说明.txt"] or archive.read("子目录/说明.txt") != b"hello":
+                raise RuntimeError("ZIP tree or data changed")
+        if (folder / "accepted.png").read_bytes()[:8] != b"\x89PNG\r\n\x1a\n":
+            raise RuntimeError("missing clipboard PNG")
+    for name in ("upload.bin", "second.bin", "decline.bin"):
+        request = event("file-request")
+        if request["text"] != name or request["size"] != (folder / name).stat().st_size:
+            raise RuntimeError("invalid controller file offer")
+        if name == "decline.bin":
+            send("file cancel " + request["code"])
+            event("file-canceled")
+            time.sleep(1.6)
+            break
+        saved = folder / ("copy-" + name)
+        start = time.monotonic()
+        path_command("accept", request["code"], saved)
+        finished("file-saved", folder / name, start)
+        if digest(saved) != digest(folder / name):
+            raise RuntimeError("controller upload differs")
+    if not large and not profile:
+        # A generic file held open for deletion must not gain broader
+        # sharing just because its extension matches a generated snapshot.
+        with tempfile.NamedTemporaryFile(suffix=".png", dir=folder) as image:
+            image.write((folder / "accepted.png").read_bytes())
+            image.flush()
+            path_command("send", epoch, Path(image.name))
+            event("file-error", forbid="file-offered")
+        # Same private per-transfer layout as SessionPackage. Only handle
+        # our own new empty directory, never enumerate or remove siblings.
+        scratch = Path(os.environ["LOCALAPPDATA"]) / "Romate" / "Transfer" / secrets.token_hex(16)
+        scratch.mkdir(parents=True, exist_ok=False)
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".png", dir=scratch) as image:
+                image.write((folder / "accepted.png").read_bytes())
+                image.flush()
+                path_command("send", epoch, Path(image.name))
+                event("file-offered", forbid="file-error")
+                event("file-sent", forbid="file-error")
+        finally:
+            scratch.rmdir()
+        if digest(folder / "received.png") != digest(folder / "accepted.png"):
+            raise RuntimeError("delete-on-close PNG transfer differs")
+        print("ZIP preview, hidden-file exclusion and PNG round trip verified.", flush=True)
+        time.sleep(1.2)
+    for name in ("download.bin", "conflict.bin"):
+        start = time.monotonic()
+        path_command("send", epoch, folder / name)
+        event("file-offered")
+        if name == "download.bin":
+            finished("file-sent", folder / name, start)
+            time.sleep(1.2)
+        else:
+            event("file-canceled")
+    if digest(folder / "received.bin") != digest(folder / "download.bin"):
+        raise RuntimeError("controller download differs")
+    if (folder / "existing.bin").read_bytes() != b"preserved" or list(folder.glob("*.part")):
+        raise RuntimeError("controller overwrote an existing file or left a partial file")
+    if large or profile:
+        log = (folder / "file-input.log").read_text(encoding="utf-8").splitlines()
+        sent = [int(v) for v in (folder / "key-times").read_text(encoding="utf-8-sig").splitlines()]
+        count = len(sent)
+        received = [line.split(" key ")[1] for line in log if " key " in line]
+        if count < 2 or received != ["[65 true]", "[65 false]"] * count or any(" paused " in line for line in log):
+            raise RuntimeError(f"file pressure caused interruption or lost inputs ({count} sent, {len(received)} events)")
+        print(f"All {count} key pairs reached the inert host in order during transfer, no suspension.", flush=True)
+        from weak_link import percentiles
+        down = [int(line.split()[0]) for line in log if " key [65 true]" in line]
+        print("Local WPF dispatch to inert key-down (ms, p50/p95/p99):",
+              percentiles([b-a for a, b in zip(sent, down)]), flush=True)
+        if profile:
+            origin = int(next(line for line in log if " file-scene " in line).split()[0])
+            # ICE may have sent a few STUN packets on several other sockets.
+            # Keep the media-carrying socket rather than diluting its queue
+            # with the idle sockets' zero values.
+            queue = [int(line.split("[")[1].split()[0]) for line in log
+                     if " queue " in line and int(line.split()[3]) > 100
+                     and 16000 <= int(line.split()[0]) - origin < 42000]
+            if len(queue) < 400 or not any(16000 <= ts-origin < 42000 for ts in down):
+                raise RuntimeError("file test did not cover the constrained interval")
+            print(f"{profile} queue delay during constraint (ms, p50/p95/p99): {percentiles(queue)}", flush=True)
+    print("Windows batch, decline, bidirectional content and existing destination checks passed.", flush=True)
+
+
 def editor_geometry(events):
     class Point(c.Structure):
         _fields_ = [("x", c.c_long), ("y", c.c_long)]
@@ -92,6 +207,14 @@ def editor_geometry(events):
 def main():
     parser = argparse.ArgumentParser(description="Verify Windows-to-Windows control with isolated profiles and signaling")
     parser.add_argument("--native", required=True, type=Path)
+    parser.add_argument("--synthetic", action="store_true", help="use generated images and inert input to test the control center")
+    parser.add_argument("--files", action="store_true", help="test file offers and received data in a temporary folder")
+    parser.add_argument("--large-file", action="store_true", help="transfer more than 128 MiB in both directions with inert input")
+    parser.add_argument("--file-network", choices=("deep", "cliff", "random", "wifi"), help="shape only the synthetic host's network")
+    parser.add_argument("--wall", action="store_true", help="run two isolated hosts in the same WebView2 controller process")
+    parser.add_argument("--preview", action="store_true", help="verify a detached, generated secondary monitor")
+    parser.add_argument("--color", action="store_true", help="exercise negotiated NVENC and WebView2 High 4:4:4 color")
+    parser.add_argument("--av1", action="store_true", help="verify AV1 Main, baseline restoration and presentation timeout")
     parser.add_argument("--signaling", required=True, type=Path)
     parser.add_argument("--audio", action="store_true", help="verify routed playback and the automatic playback preference")
     parser.add_argument("--measure", action="store_true", help="measure input, decoded cursor return and five seconds of motion")
@@ -101,24 +224,56 @@ def main():
     parser.add_argument("--freeze-after-first", action="store_true", help="use the test-only stream fixture to stall the first capture process")
     parser.add_argument("--fail-encoders", action="store_true", help="simulate both hardware encoder failures in the controlled session")
     parser.add_argument("--restart", action="store_true", help="withhold receiver heartbeats and verify an in-session ICE restart")
+    parser.add_argument("--recover-incumbent", action="store_true", help="restore the original path before and after the standby answer")
+    parser.add_argument("--manual-route", action="store_true", help="switch to a test relay, then back to automatic")
+    parser.add_argument("--route-network", choices=("lan", "long", "wifi"),
+                        help="shape the synthetic host's UDP output during the route verification")
+    parser.add_argument("--sequential-sync", action="store_true",
+                        help="omit the optional parallel input acknowledgment in a route comparison")
     parser.add_argument("--turn", choices=("udp", "tcp"), help="require a direct to TURN switch on restart")
     parser.add_argument("--address", type=ipaddress.IPv4Address, help="private interface for the restricted TURN fixture")
     parser.add_argument("--relay", type=Path, default=ROOT / "out/windows/Release/romate-test-turn.exe")
     args = parser.parse_args()
+    if args.recover_incumbent and (not args.synthetic or args.wall or args.manual_route or args.restart):
+        parser.error("--recover-incumbent requires a standalone --synthetic session")
+    if args.preview and (not args.synthetic or args.wall):
+        parser.error("--preview requires a single --synthetic session")
+    if args.files and not args.synthetic:
+        parser.error("--files requires --synthetic")
+    if args.large_file and not args.files:
+        parser.error("--large-file requires --synthetic --files")
+    if args.file_network and (not args.files or args.large_file or args.restart or args.turn):
+        parser.error("--file-network requires --synthetic --files on the isolated direct path")
+    if args.color and (not args.synthetic or args.wall):
+        parser.error("--color requires a single --synthetic session")
+    if args.av1 and (not args.synthetic or args.wall or args.color):
+        parser.error("--av1 requires a single --synthetic session without --color")
+    if args.wall and (not args.synthetic or args.files or args.turn or args.restart or args.observe):
+        parser.error("--wall requires --synthetic without additional session tests")
     if not 0 <= args.observe <= 600:
         parser.error("--observe must be between 0 and 600 seconds")
-    if args.turn and (not args.restart or not args.address or not any(args.address in ipaddress.ip_network(net)
+    if args.manual_route and (not args.synthetic or not args.turn or args.restart):
+        parser.error("--manual-route requires --synthetic and --turn, without --restart")
+    if args.route_network and (not args.manual_route or args.turn != "udp" or args.files or args.wall or args.preview):
+        parser.error("--route-network requires a standalone --synthetic --manual-route --turn udp")
+    if args.sequential_sync and not args.route_network:
+        parser.error("--sequential-sync requires --route-network")
+    if args.turn and (not (args.restart or args.manual_route) or not args.address or not any(args.address in ipaddress.ip_network(net)
             for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))):
-        parser.error("--turn requires --restart and a local private IPv4 --address")
+        parser.error("--turn requires --restart or --manual-route and a local private IPv4 --address")
     if (args.fail_encoders or args.restart) and (args.uhd120 or args.freeze_after_first):
         parser.error("--fail-encoders and --restart require a controlled session")
     native = args.native.resolve()
+    if args.synthetic and (args.privacy or args.audio or args.fail_encoders or args.freeze_after_first or args.uhd120 or args.measure):
+        parser.error("synthetic mode cannot access the physical desktop, audio or fault-injection encoder")
     host = native / "romate-lan-host.exe"
     receiver = native / "Romate.DesktopSmoke.exe"
     out = ROOT / "out"
     out.mkdir(exist_ok=True)
     with workspace(out) as folder, ExitStack() as fixtures:
-        work = Path(folder)
+        # The build output may itself be a junction. Use the actual local
+        # scratch path so the folder fixture exercises an ordinary tree.
+        work = Path(folder).resolve()
         with socket.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))
             port = reservation.getsockname()[1]
@@ -156,13 +311,52 @@ def main():
                     if service.poll() is not None or time.monotonic() > until:
                         raise RuntimeError("the isolated signaling service did not start")
                     time.sleep(.1)
+            if args.synthetic:
+                probe = json.dumps({"Signal": signal, "Certificate": str(certificate), "Proxy": ""})
+                result = json.loads(subprocess.check_output([str(host), "-network-check"],
+                                    input=(probe + "\n").encode(), timeout=12))
+                if not 0 <= result["TLSMS"] <= result["TotalMS"] <= 8000:
+                    raise RuntimeError("invalid local signaling connection timing")
+                print("Isolated HTTPS check completed without a session or device token.", flush=True)
             settings = dict(signal=signal, certificate=certificate, deviceDir=str(work / "target-identity"), directory=True,
                             automatic=True, temporaryAccess=True, passwordAccess=True, newDevicePassword=test_pass,
-                            control=True, audio=args.audio)
-            with DESKTOP(str(host), env, settings) as (send, event):
+                            control=True, audio=args.audio, files=args.files)
+            target_host = host
+            if args.synthetic:
+                from weak_link import WeakLink
+                profile = args.file_network or args.route_network
+                lab = WeakLink(profile or "lan")
+                target_host = lab.build(native / "romate-nvenc-probe.exe", shape_desktop=bool(profile))
+                env.update({key: value for key, value in lab.environment.items() if key.startswith("ROMATE_TEST_")})
+                if args.file_network or args.large_file or args.manual_route:
+                    env["ROMATE_TEST_ROUTE_LOG"] = str(work / "file-input.log")
+                    env["ROMATE_TEST_FILE_SCENE"] = "1" if args.file_network else "0"
+                    if args.manual_route:
+                        env["ROMATE_TEST_DROP_DRAIN"] = "1"
+            with DESKTOP(str(target_host), env, settings) as (send, event):
                 first = event("online")
                 options = dict(signal=signal, certificate=certificate, profile=str(work / "viewer"),
-                               code=first["dashboard"]["code"], route="直连", audio=args.audio)
+                               code=first["dashboard"]["code"], route="直连", audio=args.audio, synthetic=args.synthetic,
+                               timingRoute=bool(args.route_network))
+                if args.wall:
+                    settings2 = dict(settings, deviceDir=str(work / "second-identity"), passwordAccess=False,
+                                     newDevicePassword="", control=False)
+                    with DESKTOP(str(target_host), env, settings2) as (send2, event2):
+                        other = event2("online")["dashboard"]["code"]
+                        if other == options["code"]:
+                            raise RuntimeError("fixture device identities overlap")
+                        with start_receiver(receiver, host, dict(options, password=test_pass, wallPeer=other)) as wall:
+                            if not event("connecting", forbid="request").get("password") or not event("sharing").get("control"):
+                                raise RuntimeError("primary target lacked control authorization")
+                            pending = event2("request", timeout=30)
+                            send2("allow " + pending["code"])
+                            if event2("sharing").get("control"):
+                                raise RuntimeError("secondary target granted control to a viewing request")
+                            check_receiver(wall)
+                        event2("online")
+                        event("online")
+                    print("Two independent Windows approvals, viewing wall and disconnection verified.", flush=True)
+                    return
                 with start_receiver(receiver, host, dict(options, approval=True, viewOnly=True, observe=args.observe,
                                                          uhd120=args.uhd120, freeze=args.freeze_after_first)) as viewing:
                     pending = event("request")
@@ -174,6 +368,60 @@ def main():
                 if args.freeze_after_first and not (work / "capture-stalled").exists():
                     raise RuntimeError("The required first-frame stall fixture did not run")
                 if args.uhd120 or args.freeze_after_first:
+                    return
+                if args.synthetic:
+                    if args.files:
+                        if not args.large_file and not args.file_network:
+                            tree = work / "文件夹" / "子目录"
+                            tree.mkdir(parents=True)
+                            (tree / "说明.txt").write_bytes(b"hello")
+                            (tree / ".excluded").write_bytes(b"excluded")
+                        for name in ("upload.bin", "second.bin", "decline.bin", "discarded.bin", "download.bin", "conflict.bin"):
+                            if args.large_file and name in ("upload.bin", "download.bin"):
+                                with (work / name).open("wb") as output:
+                                    for _ in range(128):
+                                        output.write(secrets.token_bytes(1 << 20))
+                                    output.write(secrets.token_bytes(17))
+                            elif args.file_network and name == "download.bin":
+                                (work / name).write_bytes(secrets.token_bytes(4 * 1024 * 1024 + 17))
+                            else:
+                                (work / name).write_bytes(secrets.token_bytes(187331))
+                        (work / "existing.bin").write_bytes(b"preserved")
+                    with start_receiver(receiver, host, dict(options, password=test_pass, restart=args.restart, manualRoute=args.manual_route,
+                                                              sequentialSync=args.sequential_sync,
+                                                              incumbent=args.recover_incumbent,
+                                                              preview=args.preview, color=args.color, av1=args.av1,
+                                                              largeFile=bool(args.large_file or args.file_network),
+                                                              fileFolder=str(work) if args.files else "", turn=args.turn or "")) as controlling:
+                        if not event("connecting", forbid="request").get("password") or not event("sharing").get("control"):
+                            raise RuntimeError("the synthetic session was not authorized")
+                        if args.files:
+                            verify_files(work, send, event, args.large_file, args.file_network)
+                        check_receiver(controlling, 65 if args.manual_route else 0)
+                        if args.manual_route:
+                            log = (work / "file-input.log").read_text(encoding="utf-8").splitlines()
+                            held = [(i, row.split(" key ")[1]) for i, row in enumerate(log) if " key [66 " in row]
+                            if [edge for _, edge in held] != ["[66 true]", "[66 false]"]:
+                                raise RuntimeError("a key held through a live address change was lost or duplicated")
+                            down, up = (i for i, _ in held)
+                            if (int(log[up].split()[0]) - int(log[down].split()[0]) < 200 or
+                                    any(" paused " in row for row in log[down:up]) or
+                                    not any(" paused [route-handoff]" in row for row in log[up:])):
+                                raise RuntimeError("the original route did not retain control until key-up")
+                            paused = next(i for i in range(up + 1, len(log)) if " paused [route-handoff]" in log[i])
+                            receipts = [row for row in log[up:paused] if " drain" in row]
+                            if (len(receipts) < 2 or " drain-lost " not in receipts[0] or " drain " not in receipts[1]
+                                    or int(receipts[1].split()[0]) - int(receipts[0].split()[0]) < 600):
+                                raise RuntimeError("did not confirm the last input after withholding its first receipt")
+                            print("Inert host received key-down, key-up and a retried ordered receipt before cutover.", flush=True)
+                    event("online")
+                    with start_receiver(receiver, host, dict(options, automatic=True)) as remembered:
+                        if not event("connecting", forbid="request").get("password"):
+                            raise RuntimeError("the synthetic controller did not reuse saved access")
+                        event("sharing")
+                        check_receiver(remembered)
+                    event("online")
+                    print("Synthetic Windows control center, remembered access and disconnect verified.", flush=True)
                     return
                 events = work / "editor.txt"
                 target = subprocess.Popen(["powershell.exe", "-NoProfile", "-STA", "-File",

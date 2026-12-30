@@ -19,31 +19,80 @@ namespace Romate.Desktop
 {
     internal sealed partial class DesktopHost
     {
-        private ControllerWindow controllerWindow;
+        private readonly List<ControllerWindow> controllerWindows = new List<ControllerWindow>();
 
-        private void OpenController(string code)
+        private void RefreshControllers()
         {
-            if (controllerWindow != null) { controllerWindow.Activate(); return; }
+            foreach (var view in controllerWindows)
+                view.SetCompanions(controllerWindows.Count, ArrangeControllers);
+            NotifyUpdateState();
+        }
+
+        private void ArrangeControllers(ControllerWindow anchor)
+        {
+            var source = PresentationSource.FromVisual(anchor);
+            if (source == null || source.CompositionTarget == null) return;
+            var screen = System.Windows.Forms.Screen.FromHandle(new System.Windows.Interop.WindowInteropHelper(anchor).Handle);
+            var work = screen.WorkingArea;
+            var scale = source.CompositionTarget.TransformFromDevice;
+            var area = new Rect(scale.Transform(new Point(work.Left, work.Top)), scale.Transform(new Point(work.Right, work.Bottom)));
+            int count = controllerWindows.Count;
+            if (count < 2) return;
+            int columns = Math.Max(1, Math.Min(count, (int)Math.Round(Math.Sqrt(count * area.Width / (area.Height * 1.5)))));
+            if (count == 2 && area.Width > area.Height) columns = 2;
+            int rows = (count + columns - 1) / columns;
+            double width = area.Width / columns, height = area.Height / rows;
+            for (int i = 0; i < count; ++i) {
+                controllerWindows[i].Place(new Rect(area.X + (i % columns) * width, area.Y + (i / columns) * height, width, height));
+            }
+        }
+
+        private void OpenController(string code, ViewingWall join = null, bool phone = false)
+        {
+            if (exitRequested || pendingInstall != null) return;
             string origin = Ui<TextBox>("SignalAddress").Text.Trim();
             if (origin.Length == 0) { Detail("信令服务尚未配置。"); return; }
-            controllerWindow = new ControllerWindow(window, ProgramPath("romate-lan-host.exe"), origin,
+            var target = PartnerCode(code ?? "");
+            foreach (var active in controllerWindows) {
+                if (!active.Matches(origin, target)) continue;
+                if (join == null || !join.Include(active)) active.ShowController();
+                if (phone) active.PromptPhone();
+                return;
+            }
+            var controllerWindow = new ControllerWindow(window, ProgramPath("romate-lan-host.exe"), origin,
                 Ui<TextBox>("CertificatePath").Text.Trim(), ProfileDirectory, code, deviceCode,
                 () => Ui<CheckBox>("AutoPlayRemoteAudio").IsChecked == true);
-            controllerWindow.ConnectedDevice += delegate(string connected) { RememberControllerDevice(origin, connected); };
-            controllerWindow.Closed += delegate { controllerWindow = null; TryAutomaticUpdate(); };
+            // Each controller is independent of the main window's tray state.
+            controllerWindow.Owner = null;
+            controllerWindow.WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            controllerWindow.AlreadyConnecting = device => controllerWindows.Exists(
+                other => other != controllerWindow && other.Connecting(origin, device));
+            controllerWindow.ConnectedDevice += delegate(string connected) {
+                RememberControllerDevice(origin, connected);
+                if (join != null && join == viewingWall) join.Include(controllerWindow);
+                join = null;
+            };
+            controllerWindow.Closed += delegate {
+                controllerWindows.Remove(controllerWindow);
+                RefreshControllers();
+                TryAutomaticUpdate();
+            };
+            controllerWindows.Add(controllerWindow);
+            RefreshControllers();
             controllerWindow.Show();
+            if (phone) controllerWindow.PromptPhone();
         }
     }
 
-    internal sealed class ControllerWindow : Window
+    internal sealed partial class ControllerWindow : Window
     {
         private const string PageOrigin = "https://receiver.romate.invalid";
         private const string Page = PageOrigin + "/receiver.html";
-        private static readonly Regex DeviceCode = new Regex(@"\A[1-9][0-9]{8}\z");
         private static readonly Regex ClipboardEpoch = new Regex(@"\A[0-9a-f]{16}\z");
         private static readonly Dictionary<string, string> Assets = new Dictionary<string, string> {
             { "/receiver.html", "text/html" }, { "/receiver.css", "text/css" },
             { "/receiver.js", "text/javascript" }, { "/receiver-stats.js", "text/javascript" },
+            { "/handoff.js", "text/javascript" },
             { "/desktop-input.js", "text/javascript" }, { "/file-transfer.js", "text/javascript" }
         };
         private readonly string program, signal, certificate, profile, localCode;
@@ -64,7 +113,7 @@ namespace Romate.Desktop
             ToolTip = "遮挡被控电脑的显示器，保留本机共享提示、退出和断开按钮。" };
         private string privacyState = "";
         private readonly ToggleButton settings = new ToggleButton {
-            Content = "会话设置", IsEnabled = false, Padding = new Thickness(12, 5, 12, 5) };
+            Content = "控制中心", IsEnabled = false, Padding = new Thickness(14, 6, 14, 6) };
         private readonly ComboBox rateChoice = new ComboBox(), fpsChoice = new ComboBox(), resolutionChoice = new ComboBox();
         private bool syncingVideoSettings;
         private readonly TaskCompletionSource<bool> pageReady = new TaskCompletionSource<bool>();
@@ -77,6 +126,7 @@ namespace Romate.Desktop
         private int generation;
         private TrafficHistory.Record traffic;
         private bool ended, starting, sharing, peerSync, closingBrowser, closeReady;
+        private bool watchingPhone;
         private string epoch = "", receivedText;
         private string targetCode;
         private uint clipboardSequence;
@@ -98,40 +148,21 @@ namespace Romate.Desktop
             System.Windows.Automation.AutomationProperties.SetName(codeInput, "设备 ID 或邀请链接");
             System.Windows.Automation.AutomationProperties.SetName(password, "设备连接密码");
             var root = new DockPanel();
-            var bar = new DockPanel { Margin = new Thickness(14, 8, 14, 8), LastChildFill = true };
-            DockPanel.SetDock(bar, Dock.Top);
-            var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-            DockPanel.SetDock(actions, Dock.Right);
-            var history = new Button { Content = "流量记录", Padding = disconnect.Padding };
-            history.Click += delegate { TrafficHistory.Show(this, profile); };
-            foreach (var item in new FrameworkElement[] { history, settings, disconnect }) {
-                item.Margin = new Thickness(12, 0, 0, 0); actions.Children.Add(item);
-            }
-            var indicators = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            indicators.Children.Add(status); indicators.Children.Add(trafficStatus);
-            bar.Children.Add(actions); bar.Children.Add(indicators); root.Children.Add(bar);
-            var sidebar = new StackPanel { Width = 164, Margin = new Thickness(16, 12, 12, 12) };
-            var scroller = new ScrollViewer { Content = sidebar, Visibility = Visibility.Collapsed,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
-            DockPanel.SetDock(scroller, Dock.Right);
-            root.Children.Add(scroller);
-            sidebar.Children.Add(new TextBlock { Text = "会话设置", FontSize = 18, FontWeight = FontWeights.SemiBold });
-            sound.Margin = sync.Margin = new Thickness(0, 16, 0, 0);
-            sidebar.Children.Add(sound);
-            sidebar.Children.Add(sync);
-            sidebar.Children.Add(privacy);
+            var sidebar = BuildControlCenter(root, owner);
             privacy.Click += delegate {
                 if (!sharing || !privacy.IsEnabled) return;
                 privacy.IsEnabled = false;
                 Post("privacy", privacyState == "off");
             };
-            AddVideoChoice(sidebar, rateChoice, "画质", "rate", "a01243", new[] { "自动", "流畅", "均衡", "清晰", "高清", "超清" });
-            AddVideoChoice(sidebar, fpsChoice, "帧率", "fps", "a01243", new[] { "自动", "15 FPS", "24 FPS", "30 FPS", "60 FPS", "120 FPS" });
-            AddVideoChoice(sidebar, resolutionChoice, "分辨率", "resolution", "a012", new[] { "自动", "50%（省流）", "67%（均衡）", "最高" });
-            settings.Checked += delegate { scroller.Visibility = Visibility.Visible; };
-            settings.Unchecked += delegate { scroller.Visibility = Visibility.Collapsed; };
+            AddVideoChoice(desktopOptions, rateChoice, "画质", "rate", "a01243", new[] { "自动", "流畅", "均衡", "清晰", "高清", "超清" });
+            AddVideoChoice(desktopOptions, fpsChoice, "帧率", "fps", "a012435", new[] { "自动", "15 FPS", "24 FPS", "30 FPS", "60 FPS", "120 FPS", "144 FPS" });
+            AddVideoChoice(desktopOptions, resolutionChoice, "分辨率", "resolution", "a012", new[] { "自动", "50%（省流）", "67%（均衡）", "最高" });
+            AddSessionTools(sidebar);
+            UpdateControllerKeys(profile, ControllerKeys.Read(profile));
             var content = new Grid();
             content.Children.Add(browser);
+            form.Children.Add(new TextBlock { Text = "远控伙伴设备", FontSize = 22,
+                FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 18) });
             form.Children.Add(new TextBlock { Text = "设备 ID 或邀请链接" });
             form.Children.Add(codeInput);
             form.Children.Add(new TextBlock { Text = "设备连接密码" });
@@ -139,8 +170,15 @@ namespace Romate.Desktop
             var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
             var request = new Button { Content = "申请连接", Padding = new Thickness(13, 6, 13, 6) };
             var connect = new Button { Content = "连接", IsDefault = true, Padding = request.Padding, Margin = new Thickness(8, 0, 0, 0) };
-            buttons.Children.Add(request); buttons.Children.Add(connect); form.Children.Add(buttons);
-            content.Children.Add(form); root.Children.Add(content); Content = root;
+            var phone = new Button { Content = "观看手机共享", Padding = request.Padding, Margin = new Thickness(0, 0, 8, 0) };
+            phone.Click += delegate { PromptPhone(); };
+            buttons.Children.Add(phone); buttons.Children.Add(request); buttons.Children.Add(connect); form.Children.Add(buttons);
+            connect.Style = owner.TryFindResource("Primary") as Style;
+            var card = new Border { Child = form, Padding = new Thickness(28, 22, 28, 22), Background = Brushes.White,
+                CornerRadius = new CornerRadius(9), HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center };
+            card.SetBinding(VisibilityProperty, new System.Windows.Data.Binding("Visibility") { Source = form });
+            content.Children.Add(card); root.Children.Add(content); Content = root;
             connect.Click += delegate { Start(false, false); };
             request.Click += delegate { Start(false, true); };
             disconnect.Click += delegate { Finish("已断开。", true); };
@@ -186,26 +224,69 @@ namespace Romate.Desktop
             Dispatcher.BeginInvoke(new Action(() => { if (sharing && !ended) Post("network-change", null); }));
         }
 
-        private async void Start(bool automatic, bool approval)
+        internal void PromptPhone()
+        {
+            if (worker != null || starting || ended || !IsEnabled) return;
+            var input = new PasswordBox { MaxLength = 512, MinHeight = 34, Margin = new Thickness(0, 14, 0, 16) };
+            System.Windows.Automation.AutomationProperties.SetName(input, "手机一次性观看邀请");
+            var panel = new StackPanel { Margin = new Thickness(22), Width = 354 };
+            panel.Children.Add(new TextBlock { Text = "请在 Android 的「共享本机屏幕」中生成邀请，粘贴到下方。双方核对相同的 8 位码后，由手机确认共享范围。本次只能观看，不会保存邀请。",
+                TextWrapping = TextWrapping.Wrap, LineHeight = 22 });
+            panel.Children.Add(input);
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+            var cancel = new Button { IsCancel = true, Content = "取消", Padding = new Thickness(14, 6, 14, 6) };
+            var accept = new Button { IsDefault = true, Content = "申请观看", Padding = cancel.Padding,
+                Margin = new Thickness(10, 0, 0, 0), IsEnabled = false };
+            buttons.Children.Add(cancel);
+            buttons.Children.Add(accept);
+            panel.Children.Add(buttons);
+            var dialog = new Window { Title = "观看手机共享", Owner = this, Content = panel,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false, FontSize = FontSize,
+                ResizeMode = ResizeMode.NoResize, SizeToContent = SizeToContent.WidthAndHeight };
+            input.PasswordChanged += delegate { accept.IsEnabled = input.Password.TrimStart().StartsWith("romate-view ", StringComparison.Ordinal); };
+            accept.Click += delegate { dialog.DialogResult = true; };
+            dialog.Loaded += delegate { input.Focus(); };
+            try {
+                if (dialog.ShowDialog() == true) StartConnection(false, false, input.Password.Trim());
+            } finally { input.Clear(); }
+        }
+
+        private void Start(bool automatic, bool approval)
+        {
+            StartConnection(automatic, approval, "");
+        }
+
+        private async void StartConnection(bool automatic, bool approval, string phoneInvitation)
         {
             if (worker != null || starting || ended) return;
-            string code = codeInput.Text.Trim();
-            const string invite = "romate://connect/";
-            if (code.StartsWith(invite, StringComparison.OrdinalIgnoreCase)) code = code.Substring(invite.Length);
-            if (!DeviceCode.IsMatch(code) || code == localCode) {
-                status.Text = code == localCode ? "请选择另一台 Windows 设备。" : "请输入九位设备 ID。";
+            bool phone = phoneInvitation.Length > 0;
+            string code = phone ? "" : DesktopHost.PartnerCode(codeInput.Text);
+            if (!phone && (code == null || code == localCode)) {
+                status.Text = code != null && code == localCode ? "请选择另一台 Windows 设备。" : "请输入九位设备 ID。";
                 return;
             }
-            if (!automatic && !approval && password.Password.Length == 0) automatic = true;
-            string secret = approval || automatic ? "" : password.Password;
+            if (!phone && AlreadyConnecting != null && AlreadyConnecting(code)) {
+                status.Text = "这个设备已在另一扇窗口连接。";
+                return;
+            }
+            if (!phone && !automatic && !approval && password.Password.Length == 0) automatic = true;
+            string secret = phone || approval || automatic ? "" : password.Password;
+            watchingPhone = phone;
+            desktopOptions.Visibility = phone ? Visibility.Collapsed : Visibility.Visible;
+            sound.Content = phone ? "播放手机应用声音" : "播放远端声音";
+            sound.Visibility = phone ? Visibility.Collapsed : Visibility.Visible;
             int attempt = ++generation;
             traffic = TrafficHistory.Start(false);
-            targetCode = code;
+            targetCode = phone ? "手机共享" : code;
+            Title = "Romate · " + targetCode;
             starting = true;
             form.Visibility = Visibility.Collapsed;
             disconnect.IsEnabled = true;
             status.Text = "正在连接…";
             try {
+                string proxy;
+                try { proxy = NetworkPreferences.Load(profile,signal); }
+                catch (InvalidOperationException e) { Finish(e.Message,false); return; }
                 var loading = browserSetup ?? (browserSetup = SetupBrowser());
                 if (loading.IsCompleted) await loading;
                 // After explicit connection, overlap the directory round trips
@@ -224,8 +305,9 @@ namespace Romate.Desktop
                 if (!process.Start()) throw new InvalidOperationException();
                 commands = new StreamWriter(process.StandardInput.BaseStream, new UTF8Encoding(false)) { AutoFlush = true };
                 process.BeginOutputReadLine();
-                Write(new { Signal = signal, Certificate = certificate, Profile = profile, Code = code,
-                    Password = secret, Automatic = automatic });
+                Write(new { Signal = signal, Certificate = certificate, Profile = profile, Code = code, Proxy = proxy,
+                    Password = secret, Automatic = automatic, PhoneInvitation = phoneInvitation });
+                phoneInvitation = "";
                 password.Clear();
                 secret = "";
                 if (await Task.WhenAny(loading, Task.Delay(20000)) != loading) {
@@ -300,6 +382,7 @@ namespace Romate.Desktop
             if (pendingCandidates == null || pageReady.Task.Status != TaskStatus.RanToCompletion) return;
             browser.Visibility = Visibility.Visible;
             Post("candidates", pendingCandidates);
+            Post("controller-keys", keyBindings);
             pendingCandidates = null;
         }
 
@@ -317,7 +400,8 @@ namespace Romate.Desktop
                     break;
                 case "status": status.Text = value as string; break;
                 case "candidates":
-                    pendingCandidates = new { servers = value, playAudio = autoPlayAudio(), attempt = generation };
+                    pendingCandidates = new { servers = value, phone = watchingPhone, playAudio = !watchingPhone && autoPlayAudio(), attempt = generation,
+                        refresh144 = Supports144Hz() };
                     StartReceiverIfReady();
                     break;
                 case "answer":
@@ -333,6 +417,8 @@ namespace Romate.Desktop
         {
             panel.Children.Add(new TextBlock { Text = label, Margin = new Thickness(0, 8, 0, 2) });
             System.Windows.Automation.AutomationProperties.SetName(choice, label);
+            choice.MinHeight = 32;
+            choice.VerticalContentAlignment = VerticalAlignment.Center;
             choice.SelectedValuePath = "Tag";
             for (int i = 0; i < keys.Length; i++)
                 choice.Items.Add(new ComboBoxItem { Content = names[i], Tag = keys[i].ToString() });
@@ -366,14 +452,87 @@ namespace Romate.Desktop
             if (!message.TryGetValue("attempt", out attempt) || !(attempt is int) || (int)attempt != generation) return;
             string kind = Text(message, "type");
             string value = Text(message, "value");
+            if (watchingPhone && kind != "offer" && kind != "video" && kind != "traffic" &&
+                kind != "audio-ready" && kind != "audio-failed" && kind != "audio-revoked" &&
+                kind != "status" && kind != "recovering" && kind != "ended" && kind != "controller-key") return;
             switch (kind) {
+                case "file-state":
+                    object fileMaximum;
+                    ChangeFileEpoch(value, message.TryGetValue("limit", out fileMaximum) && fileMaximum is int ?
+                        (int)fileMaximum : ControllerFile.Limit);
+                    break;
+                case "file-event": HandleTransferEvent(value, message); break;
+                case "file-block": HandleFileBlock(value, message); break;
+                case "control":
+                    hostControl = value == "1";
+                    UpdateControlTools();
+                    break;
+                case "shortcuts":
+                    shortcutsSupported = true;
+                    UpdateControlTools();
+                    break;
+                case "controller-key": RunLocalKey(value); break;
+                case "display-unavailable": CancelScreenRequest(); break;
+                case "preview-ready":
+                    canPreview = value == "1";
+                    if (!canPreview) CloseSecondary();
+                    UpdateScreens();
+                    break;
+                case "preview-image": AcceptSecondary(value, message); break;
+                case "displays":
+                    SyncDisplays(value, Text(message, "rows"));
+                    break;
+                case "display-pending":
+                    ScreenPending();
+                    status.Text = "正在切换显示器…";
+                    break;
                 case "video-settings":
                     var tiers = Text(message, "tiers");
-                    if (!Regex.IsMatch(tiers, @"\A3?4?\z")) break;
-                    SyncVideoChoice(rateChoice, value, "a012" + tiers);
+                    if (!Regex.IsMatch(tiers, @"\A(?:3?4?|345)\z")) break;
+                    SyncVideoChoice(rateChoice, value, "a012" + tiers.Replace("5", ""));
                     SyncVideoChoice(fpsChoice, Text(message, "fps"), "a012" + tiers);
                     break;
                 case "resolution": SyncVideoChoice(resolutionChoice, value, "a012"); break;
+                case "av1":
+                case "hevc":
+                    if (value != "ready" && value != "active" && value != "fallback" && value != "off") break;
+                    var option = kind == "av1" ? av1 : hevc;
+                    var format = kind == "av1" ? "AV1" : "H.265";
+                    if (kind == "av1") usingAV1 = value == "active";
+                    else usingHEVC = value == "active";
+                    option.IsChecked = value == "active";
+                    option.Visibility = value == "off" ? Visibility.Collapsed : Visibility.Visible;
+                    option.IsEnabled = value == "ready" || value == "active";
+                    option.Content = format + (value == "fallback" ? " 不可用，已恢复 H.264" : " 高效编码");
+                    break;
+                case "av1-unavailable":
+                case "hevc-unavailable":
+                    (kind == "av1-unavailable" ? av1 : hevc).IsEnabled = true;
+                    status.Text = "会话暂时无法切换编码，请稍后重试。";
+                    break;
+                case "color":
+                    if (value != "444" && value != "420" && value != "fallback" && value != "off") break;
+                    usingColor = value == "444";
+                    color.IsChecked = usingColor;
+                    color.Visibility = value == "off" ? Visibility.Collapsed : Visibility.Visible;
+                    color.IsEnabled = value == "420" || value == "444";
+                    color.Content = value == "fallback" ? "已回退到兼容色彩" : "真彩 4:4:4";
+                    break;
+                case "color-unavailable":
+                    color.IsEnabled = true;
+                    status.Text = "会话暂时无法切换色彩，请稍后重试。";
+                    break;
+                case "video-limit":
+                    int limit;
+                    object maximum;
+                    if (Int32.TryParse(value, out limit) && message.TryGetValue("maximum", out maximum) && maximum is int)
+                        SyncVideoLimit(limit, (int)maximum);
+                    break;
+                case "limit-error": limitHint.Text = "画面切换中，请稍后重试。"; break;
+                case "routes": SyncRoutes(value); break;
+                case "route-unavailable":
+                    status.Text = "该线路暂不可用，请稍后重试。";
+                    break;
                 case "offer": case "restart-key": case "restart-candidates": case "restart":
                     object round;
                     message.TryGetValue("round", out round);
@@ -383,11 +542,18 @@ namespace Romate.Desktop
                     if (!sharing) {
                         sharing = true; browser.Visibility = Visibility.Visible; browser.Focus();
                         settings.IsEnabled = true;
+                        fullScreen.IsEnabled = true;
+                        mini.IsEnabled = true;
+                        UpdateScreens();
+                        elapsed.Restart();
+                        UpdateControlTools();
                         trafficStatus.Text = traffic.Summary();
                         trafficStatus.Visibility = Visibility.Visible;
-                        if (ConnectedDevice != null) ConnectedDevice(targetCode);
+                        if (!watchingPhone && ConnectedDevice != null) ConnectedDevice(targetCode);
                     }
-                    status.Text = value;
+                    status.Text = watchingPhone ? "手机共享 · " + value : value;
+                    sessionTime.Text = elapsed.Elapsed.ToString(@"hh\:mm\:ss");
+                    details.Text = Text(message, "details");
                     break;
                 case "traffic":
                     if (traffic != null && traffic.Update(message)) trafficStatus.Text = traffic.Summary();
@@ -395,13 +561,30 @@ namespace Romate.Desktop
                 case "status": status.Text = value; break;
                 case "privacy": SetPrivacyState(value); break;
                 case "recovering":
+                    ClearSecondary();
+                    ChangeFileEpoch("");
+                    hostControl = false;
+                    UpdateControlTools();
                     SetPrivacyState("");
-                    status.Text = "网络暂时中断，正在恢复…";
+                    status.Text = value == "handoff" ? "正在切换线路，键鼠暂时停用…" : "网络暂时中断，正在恢复…";
                     SetClipboardEpoch("");
                     break;
                 case "ended": Finish(value.Length == 0 ? "连接已结束。" : value, true); break;
-                case "audio-ready": sound.IsEnabled = true; break;
-                case "audio-enabled": sound.IsChecked = true; break;
+                case "audio-ready":
+                    sound.Visibility = Visibility.Visible;
+                    sound.IsEnabled = true;
+                    break;
+                case "audio-revoked":
+                    if (!watchingPhone) break;
+                    sound.IsChecked = false;
+                    sound.IsEnabled = false;
+                    sound.Visibility = Visibility.Collapsed;
+                    status.Text = "对方已停止共享应用声音。";
+                    break;
+                case "audio-enabled":
+                    if (wall != null) Post("audio", false);
+                    else sound.IsChecked = true;
+                    break;
                 case "audio-failed": sound.IsChecked = false; status.Text = "系统声音中断，可重新勾选声音。"; break;
                 case "clipboard": SetClipboardEpoch(ClipboardEpoch.IsMatch(value) ? value : ""); break;
                 case "clipboard-peer":
@@ -437,25 +620,26 @@ namespace Romate.Desktop
                 default: return;
             }
             privacyState = state;
-            privacy.Visibility = state.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            privacy.Visibility = state.Length == 0 || viewOnly.IsChecked == true ? Visibility.Collapsed : Visibility.Visible;
             privacy.IsEnabled = state == "on" || state == "off" || state == "unknown";
         }
 
         private void ClipboardPreference()
         {
-            if (epoch.Length != 0) Post("clipboard-preference", sync.IsChecked == true);
+            if (epoch.Length != 0) Post("clipboard-preference", CanSyncClipboard);
             UpdateClipboard();
         }
 
         private void UpdateClipboard()
         {
-            bool enabled = epoch.Length != 0 && peerSync && sync.IsChecked == true;
+            bool enabled = epoch.Length != 0 && peerSync && CanSyncClipboard;
             if (enabled && !clipboard.IsEnabled) { clipboardSequence = GetClipboardSequenceNumber(); clipboard.Start(); }
             else if (!enabled) { clipboard.Stop(); receivedText = null; }
         }
 
         private void PollClipboard()
         {
+            if (!CanSyncClipboard || !clipboard.IsEnabled) return;
             try {
                 if (receivedText != null) {
                     var data = new DataObject(DataFormats.UnicodeText, receivedText);
@@ -481,6 +665,22 @@ namespace Romate.Desktop
             return !String.IsNullOrEmpty(text) && text.Length <= 1000 && text.IndexOf('\0') < 0 && Encoding.UTF8.GetByteCount(text) <= 1000;
         }
 
+        [DllImport("gdi32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr CreateDC(string driver, string device, string output, IntPtr mode);
+        [DllImport("gdi32.dll")] private static extern int GetDeviceCaps(IntPtr dc, int index);
+        [DllImport("gdi32.dll")] private static extern bool DeleteDC(IntPtr dc);
+
+        private bool Supports144Hz()
+        {
+            var window = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+            if (window == IntPtr.Zero) return false;
+            var screen = System.Windows.Forms.Screen.FromHandle(window);
+            var dc = CreateDC("DISPLAY", screen.DeviceName, null, IntPtr.Zero);
+            if (dc == IntPtr.Zero) return false;
+            try { return GetDeviceCaps(dc, 116 /* VREFRESH */) >= 143; }
+            finally { DeleteDC(dc); }
+        }
+
         [DllImport("user32.dll")] private static extern uint GetClipboardSequenceNumber();
 
         private void Write(object value)
@@ -498,6 +698,7 @@ namespace Romate.Desktop
 
         private void Finish(string reason, bool release)
         {
+            if (wall != null) { sharing = false; wall.Ended(this); }
             TrafficHistory.Save(profile, traffic);
             traffic = null;
             trafficStatus.Visibility = Visibility.Collapsed;
@@ -516,6 +717,10 @@ namespace Romate.Desktop
                     catch (SystemException) { } finally { current.Dispose(); } });
             }
             sharing = false;
+            watchingPhone = false;
+            desktopOptions.Visibility = Visibility.Visible;
+            if (!ended) Title = "Romate · 远程控制";
+            ResetControlCenter();
             SetPrivacyState("");
             settings.IsChecked = false; settings.IsEnabled = false;
             foreach (var choice in new[] { rateChoice, fpsChoice, resolutionChoice })

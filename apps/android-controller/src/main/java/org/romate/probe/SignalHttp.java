@@ -1,7 +1,11 @@
 package org.romate.probe;
 
 import java.io.ByteArrayOutputStream;
+import java.io.EOFException;
 import java.io.IOException;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
 import java.net.Proxy;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -10,6 +14,7 @@ import java.security.MessageDigest;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import javax.net.ssl.HttpsURLConnection;
@@ -72,6 +77,36 @@ final class SignalHttp {
         } catch (GeneralSecurityException unsupported) {
             throw new IllegalStateException("此设备无法初始化 TLS 连接", unsupported);
         }
+    }
+
+    static boolean temporaryStatus(int status) {
+        return switch (status) {
+            case 408, 500, 502, 503, 504 -> true;
+            default -> false;
+        };
+    }
+
+    // 初次协商按同一份密文重发。重新签名或加密会被会合服务视为覆盖已有消息。
+    Reply exchange(URI url, String token, byte[] box, int limit, long budgetNanos)
+            throws IOException, InterruptedException {
+        long deadline = System.nanoTime() + Math.min(TimeUnit.SECONDS.toNanos(16), budgetNanos);
+        for (int attempt = 1; !cancelled(); attempt++) {
+            int remaining = (int) TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+            if (remaining <= 0) break;
+            try {
+                var reply = send(url, box == null ? "GET" : "PUT", token,
+                        box == null ? null : "application/octet-stream", box, remaining, limit);
+                if (cancelled() || System.nanoTime() >= deadline) break;
+                if (!temporaryStatus(reply.status) || attempt == 3) return reply;
+            } catch (EOFException | SocketException | SocketTimeoutException | UnknownHostException transientFailure) {
+                if (attempt == 3 || cancelled()) throw transientFailure;
+            }
+            long pause = 250L * attempt;
+            if (deadline - System.nanoTime() <= TimeUnit.MILLISECONDS.toNanos(pause)) break;
+            Thread.sleep(pause);
+        }
+        if (cancelled()) throw new IOException("连接已取消");
+        throw new SocketTimeoutException("跨网协商请求超时");
     }
 
     Reply send(URI url, String method, String bearer, String contentType, byte[] body,

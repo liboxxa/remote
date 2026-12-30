@@ -1,6 +1,7 @@
 /out/
 /build/
 **/build/
+__pycache__/
 **/.gradle/
 **/.idea/
 /local.properties

@@ -76,11 +76,17 @@ out/romate-release.exe sign -key 'C:/private/romate-release.pem' -packages out/r
 #### 已有渠道发布下一版
 
 1. 在原发布机上确定新的三段版本号和更高的 `AndroidVersionCode`。例如从 0.1.24、26 升到 0.1.25、27。沿用现有 MSI 产品族、Android 应用签名和发布清单签名私钥。
-2. 运行 `Build-TrialPackages.ps1`，传入新的 `-Version`、`-AndroidVersionCode` 和当前渠道配置。0.1.50 起使用下文的新机资料。旧的 `out/update-renewal/public-config.json` 只用于核对旧渠道。支持从 0.1.49 及以前的安装直接升级时，继续传入上一个信令地址和公开证书。
-3. 准备 UTF-8 更新说明，用 `romate-release sign` 生成同目录的 `latest.rmu`。两端安装包和签名清单这三个文件一起上传到服务器暂存目录。发布清单私钥与 Android 应用签名私钥保留在发布机。
+2. 0.1.54 的正式渠道需使用 `-IncludeScreenSharing`，核对四种 ABI 的动态库及许可文件。运行 `Build-TrialPackages.ps1`，传入新的 `-Version`、`-AndroidVersionCode` 和当前渠道配置。0.1.50 起使用下文的新机资料。旧的 `out/update-renewal/public-config.json` 只用于核对旧渠道。支持从 0.1.49 及以前的安装直接升级时，继续传入上一个信令地址和公开证书。
+3. `Build-TrialPackages.ps1` 在生成发版目录前运行 `Test-AndroidPayload.ps1`。0.1.54 起，Windows 构建时还会核对程序文件属性中的产品版本与应用内三段版本号一致，文件版本增加末尾 `.0`，托管程序集标识不变。需通过正式 APK 的七个共享资源、单一 DEX、无测试钩子、非调试清单、共享组件与四 ABI 许可检查。用独立的反馈测试 APK 执行同一检查时应拒绝。准备 UTF-8 更新说明，用 `romate-release sign` 生成同目录的 `latest.rmu`。两端安装包和签名清单这三个文件一起上传到服务器暂存目录。发布清单私钥与 Android 应用签名私钥保留在发布机。
 4. 在服务器运行 `romate-release publish`。发布工具验证签名、摘要和版本递增，先写入两个安装包，再切换公开清单。常规发版无需重启信令、中继或更新服务。
    每次提升产品版本后，从客户端配置的公网 HTTPS 地址重新下载 `latest.rmu` 和其中对应的两个版本化安装包。使用现有渠道公钥校验清单，核对版本、Android versionCode、双端包长度及 SHA-256，并确认公网文件与本次签发的制品一致。
 5. 用有安装旧版的 Windows 与隔离 Android 模拟器在公网检查版本，至少走一次覆盖安装和重启后版本核对。 [发布命令](DEPLOYMENT.md#更新分发服务) · [验收](TEST_PLAN.md#签名更新验收)
+
+#### 免安装运行包
+
+另需 Windows 免安装分发时，从已验证的同版正式 MSI 在隔离目录提取九个文件，恢复安装时文件名并逐项核对摘要。将该目录作为 `$verifiedPayload` 传入 `./scripts/Build-WindowsPortable.ps1 -BinaryDirectory $verifiedPayload -Version $version`。保留现有 `latest.rmu`、MSI 和 APK 的发布流程。ZIP 仅供本机分发，签名清单不含此 ZIP。压缩包中的校验表可检查解压错误，来源验证仍须核对可信的外部摘要或签名清单覆盖的 MSI。
+
+核对压缩包内只有九个运行文件和两份说明与校验文件，重新解压比较全部 SHA-256，并检查版本、两份许可和 WebView2 依赖。不可从运行中的用户目录整体打包。安装版和免安装版共用当前用户的配置、设备身份及单实例锁。免安装版没有闲时自动安装入口，点击应用内下载并安装会使用 MSI。需要彻底结束运行，请从托盘选择退出。
 
 #### 迁移后构建参数
 
@@ -89,6 +95,7 @@ out/romate-release.exe sign -key 'C:/private/romate-release.pem' -packages out/r
 ```powershell
 $channel = Join-Path $env:LOCALAPPDATA 'Romate.ReleasePublisher/trial-20261223'
 $settings = @{
+    IncludeScreenSharing = $true
     SignalOrigin = (Get-Content -LiteralPath "$channel/signal-origin.txt" -Raw).Trim()
     SignalCertificate = "$channel/signal-cert.pem"
     PreviousSignalOrigin = (Get-Content -LiteralPath "$channel/previous-signal-origin.txt" -Raw).Trim()
@@ -107,6 +114,10 @@ $settings = @{
 连接后在 Windows 控制窗口点「会话设置」，取消勾选「播放远端声音」即可关闭本次播放。平板点远程画面上的齿轮，选择「关闭声音」，再次选择「开启声音」可恢复。使用自动声音转播时，关闭会让被控 Windows 恢复到转播前的静音状态。
 
 控制窗口使用系统 WebView2 Runtime，安装包包含所需的 SDK 加载器。对端仍启用可见共享状态，并可随时结束。使用同一信令配置的两台电脑会自动协商直连或 TURN。 [Windows 控制验收](TEST_PLAN.md#windows-控制-windows) · [运行时说明](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution)
+
+## Android 手机共享构建
+
+使用现有 Android SDK 安装 `ndk;28.2.13676358`。准备 Go、Android SDK、JDK 和下节的 Build Tools。在根目录执行 `./scripts/Build-AndroidProbe.ps1 -IncludeScreenSharing -SignalProperties <测试配置>`。测试配置包含 HTTPS origin 和固定的证书指纹，签发时由渠道构建脚本生成。系统最低 API 30，目标 API 36。构建脚本只在输出目录生成临时 modfile，按 arm64-v8a、armeabi-v7a、x86、x86_64 编译，检查每个 ELF 的 16 KiB 段对齐、11 个 JNI 入口和依赖声明。普通开发包省略开关时移除共享服务、发送入口和相关权限，仍可观看。
 
 ## Android 验证 APK
 

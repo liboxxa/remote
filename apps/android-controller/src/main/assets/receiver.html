@@ -4,7 +4,11 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Romate</title>
 <link rel="stylesheet" href="/receiver.css">
-<video autoplay playsinline muted tabindex="0" aria-label="Windows 桌面"></video>
+<div id="desktop" tabindex="0" aria-label="Windows 桌面">
+    <video autoplay playsinline muted></video>
+</div>
+<div id="input-notice" role="status" hidden>Windows 未接受这次操作，画面仍在共享。请在被控端确认当前窗口权限。</div>
+<button id="phone-pointer" hidden type="button" aria-pressed="false">标注位置</button>
 <div id="remote-cursor" aria-hidden="true" hidden>
     <canvas id="cursor-color" hidden></canvas><canvas id="cursor-invert" hidden></canvas>
 </div>
@@ -25,6 +29,7 @@
 <textarea id="remote-text" rows="1" aria-label="远程文字输入" tabindex="-1" autocomplete="off" spellcheck="false" hidden></textarea>
 <script src="/desktop-input.js" defer></script>
 <script src="/file-transfer.js" defer></script>
+<script src="/handoff.js" defer></script>
 <script src="/receiver-stats.js" defer></script>
 <script src="/receiver.js" defer></script>
 </html>

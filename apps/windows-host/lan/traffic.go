@@ -71,7 +71,23 @@ func startTrafficReport(peer *webrtc.PeerConnection, recovery *sessionRecovery) 
 		traffic := sessionTraffic{pairs: make(map[trafficPair]trafficCounters)}
 		var publishedRelay uint64
 		emit := func() {
-			changed := traffic.sample(peer.GetStats())
+			active := peer
+			var route *sessionPeer
+			if recovery.routes != nil {
+				route = recovery.routes.live.Load()
+				active = route.PeerConnection
+			}
+			stats := active.GetStats()
+			if route != nil && recovery.quality != nil {
+				if s := active.SCTP(); s != nil && s.Transport() != nil && s.Transport().ICETransport() != nil {
+					if selected, ok := s.Transport().ICETransport().GetSelectedCandidatePairStats(); ok {
+						if local, ok := stats[selected.LocalCandidateID].(webrtc.ICECandidateStats); ok {
+							route.delivery.observeRelay(local, time.Now())
+						}
+					}
+				}
+			}
+			changed := traffic.sample(stats)
 			// NAT 后 Pion 可能只看到对端的 peer-reflexive 地址。取较大的中继估算，避免双端重复记账。
 			relay := traffic.relayed
 			if remote := recovery.peerRelay.Load(); remote <= 4*traffic.total {

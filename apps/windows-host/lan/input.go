@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -13,15 +15,20 @@ import (
 )
 
 const (
-	inputKey     = 1
-	inputButton  = 2
-	inputWheel   = 3
-	inputText    = 4
-	inputRelease = 5
-	inputMoveEnd = 6
+	inputKey      = 1
+	inputButton   = 2
+	inputWheel    = 3
+	inputText     = 4
+	inputRelease  = 5
+	inputMoveEnd  = 6
+	inputShortcut = 7
+	inputTap      = 8
+	inputKeyTap   = 9
 )
 
 var errInputPacket = errors.New("invalid remote input packet")
+var errInputBurst = errors.New("remote input rate exceeded")
+var errInputRefused = errors.New("Windows declined the input batch on the normal desktop")
 
 type inputPoint struct{ x, y uint16 }
 
@@ -36,9 +43,17 @@ type inputDevice interface {
 
 type inputFactory func(context.Context, context.CancelFunc) (inputDevice, error)
 
+type desktopShortcuts interface {
+	shortcut(code byte) (int, error)
+}
+
 // 生命周期与输入回调共享一个锁，释放后不能再注入事件。
 type remoteInput struct {
 	ctx                   context.Context
+	activity              *atomic.Int64
+	captureClock          func() uint64
+	nextClickSample       time.Time
+	pendingClick          atomic.Pointer[clickSample]
 	mu                    sync.Mutex
 	device                inputDevice
 	enabled               bool
@@ -47,6 +62,36 @@ type remoteInput struct {
 	buttons               [3]bool
 	reliableRate          *rate.Limiter
 	motionRate            *rate.Limiter
+	shortcutRate          *rate.Limiter
+}
+
+// Only the input epoch crosses the capture boundary. Neither the key,
+// pointer position nor the native system clock is sent back as telemetry.
+type clickSample struct {
+	epoch uint32
+	tick  uint64
+}
+
+func (r *remoteInput) completedClick() {
+	if r.captureClock == nil {
+		return
+	}
+	now := time.Now()
+	if now.Before(r.nextClickSample) {
+		return
+	}
+	if tick := r.captureClock(); tick != 0 {
+		r.nextClickSample = now.Add(250 * time.Millisecond)
+		r.pendingClick.Store(&clickSample{r.epoch, tick})
+	}
+}
+
+func (r *remoteInput) pictureReceipt(captureTick uint64, stamp uint32) string {
+	click := r.pendingClick.Load()
+	if click == nil || captureTick <= click.tick || !r.pendingClick.CompareAndSwap(click, nil) {
+		return ""
+	}
+	return fmt.Sprintf("picture/%08x/%08x", click.epoch, stamp)
 }
 
 func newRemoteInput(ctx context.Context) *remoteInput {
@@ -54,6 +99,7 @@ func newRemoteInput(ctx context.Context) *remoteInput {
 		ctx:          ctx,
 		reliableRate: rate.NewLimiter(160, 48),
 		motionRate:   rate.NewLimiter(120, 8),
+		shortcutRate: rate.NewLimiter(3, 2),
 	}
 }
 
@@ -78,6 +124,13 @@ func (r *remoteInput) enable() bool {
 	return r.enabled
 }
 
+func (r *remoteInput) shortcuts() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, ok := r.device.(desktopShortcuts)
+	return ok && r.enabled && r.ctx.Err() == nil
+}
+
 func (r *remoteInput) focusProbe() (func(context.Context) bool, uint32) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -95,6 +148,7 @@ func (r *remoteInput) suspend() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.enabled = false
+	r.pendingClick.Store(nil)
 	if d, ok := r.device.(privacyProvider); ok && d.privacyScreen() != nil {
 		// A resize or ICE restart pauses input without ending the approved
 		// session. Keep an existing screen covered and discard stale opens.
@@ -120,10 +174,63 @@ func (r *remoteInput) reliable(data []byte) error {
 	if !r.enabled || r.ctx.Err() != nil {
 		return nil
 	}
-	if len(data) == 0 || !r.reliableRate.Allow() {
+	if len(data) == 0 || len(data) > 257 {
 		return errInputPacket
 	}
+	edges := 1
+	if data[0] == inputTap || data[0] == inputKeyTap {
+		edges = 2
+	}
+	if !r.reliableRate.AllowN(time.Now(), edges) {
+		return errInputBurst
+	}
+	// Only whether the controller is actively interacting matters to the
+	// encoder. Never pass input contents or coordinates to media adaptation.
+	if r.activity != nil && (data[0] >= inputKey && data[0] <= inputText || edges == 2) {
+		r.activity.Store(time.Now().UnixMilli())
+	}
 	switch data[0] {
+	case inputTap:
+		if len(data) != 10 || data[9] >= byte(len(r.buttons)) || !r.nextEpoch(binary.LittleEndian.Uint32(data[1:5])) {
+			return errInputPacket
+		}
+		at := &inputPoint{binary.LittleEndian.Uint16(data[5:7]), binary.LittleEndian.Uint16(data[7:9])}
+		released := false
+		err := applyTap(&r.buttons[data[9]], func(down bool) (bool, error) {
+			sent, err := r.device.button(data[9], down, at)
+			released = sent && !down
+			return sent, err
+		})
+		if err == nil && released {
+			r.completedClick()
+		}
+		return err
+	case inputKeyTap:
+		if len(data) != 2 || !allowedKey(data[1]) {
+			return errInputPacket
+		}
+		return applyTap(&r.keys[data[1]], func(down bool) (bool, error) {
+			return r.device.key(data[1], down)
+		})
+	case inputShortcut:
+		device, ok := r.device.(desktopShortcuts)
+		if !ok || len(data) != 2 || (data[1] != 1 && data[1] != 2) {
+			return errInputPacket
+		}
+		if r.keys != [256]bool{} || r.buttons != [3]bool{} || !r.shortcutRate.Allow() {
+			return nil
+		}
+		// Only these two complete actions are defined. A raw Windows key
+		// remains invalid in inputKey, including on older connections.
+		code := byte('D')
+		if data[1] == 2 {
+			code = 0x09
+		}
+		n, err := device.shortcut(code)
+		// Record only the unmatched prefix for the normal release retries.
+		r.keys[0x5b] = n > 0 && n < 4
+		r.keys[code] = n == 2
+		return err
 	case inputKey:
 		if len(data) != 3 || !allowedKey(data[1]) || data[2] > 1 {
 			return errInputPacket
@@ -178,7 +285,11 @@ func (r *remoteInput) pointerAction(data []byte) error {
 	}
 	index, down := data[9], data[10] == 1
 	return updateHeld(&r.buttons[index], down, func() (bool, error) {
-		return r.device.button(index, down, &at)
+		sent, err := r.device.button(index, down, &at)
+		if !down && sent && err == nil {
+			r.completedClick()
+		}
+		return sent, err
 	})
 }
 
@@ -205,6 +316,26 @@ func (r *remoteInput) motion(data []byte) error {
 	}
 	r.motionSequence = sequence
 	return r.device.move(binary.LittleEndian.Uint16(data[8:10]), binary.LittleEndian.Uint16(data[10:12]))
+}
+
+// Both edges of an already completed gesture arrive together. A lost
+// uplink packet can delay the pair but can no longer stretch the hold.
+// Preserve ownership of an actual drag or physical key across the tap.
+func applyTap(held *bool, apply func(bool) (bool, error)) error {
+	if *held {
+		return nil
+	}
+	sent, err := apply(true)
+	if !sent {
+		return err
+	}
+	*held = true
+	released, upErr := apply(false)
+	*held = !released
+	if !released && upErr == nil {
+		upErr = errors.New("input release was not delivered")
+	}
+	return errors.Join(err, upErr)
 }
 
 func updateHeld(held *bool, down bool, apply func() (bool, error)) error {

@@ -32,7 +32,7 @@ type desktopClipboard struct {
 type sessionClipboard struct {
 	desktop     *desktopClipboard
 	ctx         context.Context
-	channel     *webrtc.DataChannel
+	channel     *routeStream
 	epoch       string
 	sharing     bool
 	suspended   bool
@@ -42,7 +42,7 @@ type sessionClipboard struct {
 	lastSend    time.Time
 }
 
-func (c *sessionClipboard) bind(channel *webrtc.DataChannel) {
+func (c *sessionClipboard) bind(channel *routeStream) {
 	channel.OnOpen(func() {
 		c.desktop.mu.Lock()
 		defer c.desktop.mu.Unlock()

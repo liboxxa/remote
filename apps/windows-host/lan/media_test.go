@@ -374,6 +374,76 @@ func TestResolutionFrameRequiresNegotiatedGeometry(t *testing.T) {
 	}
 }
 
+func TestCaptureClockIsLocalAndOptIn(t *testing.T) {
+	const clock = videoCaptureClock
+	if clock != 1<<26 {
+		t.Fatal("clock bit must match native capture")
+	}
+	for _, v := range []struct {
+		version string
+		optIn   bool
+		ok      bool
+	}{{"RMA7", true, true}, {"RMA7", false, false}, {"RMA6", true, false}} {
+		offer := videoResize | videoIndependent
+		if v.optIn {
+			offer |= clock
+		}
+		var stream bytes.Buffer
+		stream.WriteString(v.version)
+		words := []uint32{1280, 720, uint32(clock)}
+		for _, ts := range []uint64{0, 0x0123456789abcdef} {
+			words = append(words, 4, qualityHigh, 0, qualityHigh, 2, 1280, 720, uint32(ts), uint32(ts>>32), 0x65010000)
+		}
+		if err := binary.Write(&stream, binary.LittleEndian, words); err != nil {
+			t.Fatal(err)
+		}
+		count := 0
+		err := readVideoFrames(&stream, offer, func(sample media.Sample, _, _ int, modes videoModes) error {
+			if modes != offer || !bytes.Equal(sample.Data, []byte{0, 0, 1, 0x65}) {
+				t.Fatal("capture metadata leaked into video")
+			}
+			if sample.Metadata.(videoFrameInfo).captureTick != uint64(count)*0x0123456789abcdef {
+				t.Fatal("truncated or stale capture tick")
+			}
+			count++
+			return nil
+		})
+		if v.ok != (count == 2 && errors.Is(err, io.EOF)) || !v.ok && count > 0 {
+			t.Fatalf("unexpected capture clock layout for %+v, %d frames: %v", v, count, err)
+		}
+	}
+}
+
+func TestCompactGeometryRequiresLocalOptIn(t *testing.T) {
+	const allowed = videoIndependent | videoResize | videoUltraHD | videoCompact
+	for _, test := range []struct {
+		offered, flags videoModes
+		width, height  uint32
+		ok             bool
+	}{
+		{allowed, videoUltraHD | videoCompact, 960, 540, true},
+		{allowed &^ videoCompact, videoUltraHD | videoCompact, 960, 540, false},
+		{allowed, videoUltraHD, 960, 540, false},
+		{allowed, videoUltraHD | videoCompact, 962, 540, false},
+	} {
+		var stream bytes.Buffer
+		stream.WriteString("RMA7")
+		words := []uint32{3840, 2160, uint32(test.flags), 4, qualityLow, 0, qualityLow, 3, test.width, test.height}
+		if err := binary.Write(&stream, binary.LittleEndian, words); err != nil {
+			t.Fatal(err)
+		}
+		stream.Write([]byte{0, 0, 1, 0x65})
+		var received bool
+		err := readVideoFrames(&stream, test.offered, func(sample media.Sample, _, _ int, negotiated videoModes) error {
+			received = negotiated == allowed && sample.Metadata.(videoFrameInfo).resolution == 3
+			return nil
+		})
+		if test.ok != received || test.ok != errors.Is(err, io.EOF) {
+			t.Fatalf("compact display %+v: received %v, %v", test, received, err)
+		}
+	}
+}
+
 func TestLargeFormat60FrameRequiresMatchingCapabilities(t *testing.T) {
 	const uhd60 = videoUltraHD | videoUltraHD60
 	const qhd120 = videoQuadHD | videoQuadHD120

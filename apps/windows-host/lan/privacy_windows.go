@@ -168,8 +168,9 @@ func (s *privacyLayer) openPanes() bool {
 		return false
 	}
 	s.layout = layout
+	picture := localPrivacyPicture()
 	for _, rect := range layout.rects[:layout.count] {
-		hwnd := createPrivacyPane(rect)
+		hwnd := createPrivacyPane(rect, picture)
 		if hwnd == 0 {
 			return false
 		}
@@ -217,6 +218,7 @@ func (s *privacyLayer) intact() bool {
 func (s *privacyLayer) close() {
 	for _, handle := range s.panes {
 		destroyWindow.Call(handle)
+		privacyBackgrounds.Delete(handle)
 	}
 	s.panes = nil
 	for _, handle := range s.buttons {
@@ -234,7 +236,7 @@ func (s *privacyLayer) close() {
 	}
 }
 
-func createPrivacyPane(r winRect) uintptr {
+func createPrivacyPane(r winRect, picture *privacyPicture) uintptr {
 	name, _ := windows.UTF16PtrFromString("RomatePrivacyScreen")
 	title, _ := windows.UTF16PtrFromString("Romate · 本机正在接受远程控制")
 	instance, _, _ := moduleHandle.Call(0)
@@ -259,7 +261,11 @@ func createPrivacyPane(r winRect) uintptr {
 		destroyWindow.Call(hwnd)
 		return 0
 	}
+	if picture != nil {
+		privacyBackgrounds.Store(hwnd, picture)
+	}
 	if ok, _, _ := privacyPosition.Call(hwnd, ^uintptr(0), 0, 0, 0, 0, 0x0053); ok == 0 {
+		privacyBackgrounds.Delete(hwnd)
 		destroyWindow.Call(hwnd)
 		return 0
 	}
@@ -285,6 +291,9 @@ var privacyPaneProc = windows.NewCallback(func(window, message, wparam, lparam u
 	defer privacyPaintEnd.Call(window, uintptr(unsafe.Pointer(&paint)))
 	var bounds winRect
 	privacyClientRect.Call(window, uintptr(unsafe.Pointer(&bounds)))
+	if picture, ok := privacyBackgrounds.Load(window); ok {
+		picture.(*privacyPicture).draw(dc, bounds)
+	}
 	privacyTextMode.Call(dc, 1)
 	unit := max(11, min(30, bounds.right/35, bounds.bottom/18))
 	line := func(text string, y, size int32, weight, color uintptr) {

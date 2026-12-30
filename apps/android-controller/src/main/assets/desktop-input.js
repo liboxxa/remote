@@ -1,4 +1,4 @@
-const desktop = document.querySelector('video');
+const desktop = document.querySelector('#desktop') ?? document.querySelector('video');
 const tools = document.querySelector('#control-tools');
 const keyboardButton = document.querySelector('#keyboard');
 const rightButton = document.querySelector('#right-click');
@@ -27,8 +27,87 @@ for (const letter of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') virtualKeys.set('Key' + lette
 for (let i = 0; i < 10; i++) virtualKeys.set('Digit' + i, 48 + i);
 for (let i = 1; i <= 12; i++) virtualKeys.set('F' + i, 111 + i);
 
+// Correlate the first changed capture after an accepted mouse release with
+// the first observed frame at or past that boundary. A renderer can skip
+// frames. Neither case proves that the target application handled the click.
+// Only one short observation at a time, no pixel reads or persistent data.
+function pictureTimings() {
+    let current;
+    const attempts = [];
+    function stop() {
+        const sample = current;
+        current = undefined;
+        if (!sample) return;
+        clearTimeout(sample.expiry);
+        if (sample.id != null) {
+            try { sample.video.cancelVideoFrameCallback(sample.id); } catch { /* retired surface */ }
+        }
+    }
+    function match(sample, stamp, at) {
+        if (sample.stamp === undefined || ((stamp - sample.stamp) >>> 0) > 3 * 90000) return false;
+        const ms = at - sample.row.at;
+        if (!(ms >= 0 && ms <= 3000)) return false;
+        sample.row.exact = sample.stamp === stamp;
+        sample.row.ms = Math.round(ms);
+        stop();
+        return true;
+    }
+    function start(epoch, at) {
+        const video = desktop.firstElementChild ?? desktop;
+        if (typeof video.requestVideoFrameCallback !== 'function' ||
+            (attempts.length && at - attempts[attempts.length - 1].at < 250)) return;
+        stop();
+        const row = { at };
+        if (attempts.length === 128) attempts.shift();
+        attempts.push(row);
+        const sample = current = { video, row, epoch, frames: new Map() };
+        function watch() {
+            try {
+                sample.id = video.requestVideoFrameCallback((now, metadata) => {
+                    if (current !== sample) return;
+                    sample.id = null;
+                    const stamp = metadata?.rtpTimestamp;
+                    if (!Number.isInteger(stamp) || now - at > 3000) return stop();
+                    if (match(sample, stamp, now)) return;
+                    // A late data channel message can follow the frame.
+                    // Store only timestamps, and bound even a missing reply.
+                    if (sample.stamp === undefined) {
+                        if (sample.frames.size === 64) sample.frames.delete(sample.frames.keys().next().value);
+                        sample.frames.set(stamp, now);
+                    }
+                    watch();
+                });
+            } catch { stop(); }
+        }
+        sample.expiry = setTimeout(() => { if (current === sample) stop(); }, 3000);
+        watch();
+    }
+    function receipt(message) {
+        const sample = current;
+        if (!sample || sample.stamp !== undefined || typeof message !== 'string' || message.length !== 25 ||
+            !/^picture\/[0-9a-f]{8}\/[0-9a-f]{8}$/.test(message) ||
+            Number.parseInt(message.slice(8, 16), 16) !== sample.epoch) return;
+        sample.stamp = Number.parseInt(message.slice(17), 16);
+        for (const [stamp, at] of sample.frames) {
+            if (match(sample, stamp, at)) break;
+        }
+    }
+    function stats(cutoff) {
+        while (attempts.length && attempts[0].at < cutoff) attempts.shift();
+        if (!attempts.length) return;
+        const values = attempts.filter(row => Number.isFinite(row.ms)).map(row => row.ms).sort((a, b) => a - b);
+        const result = { pictureAttempts: attempts.length, pictureAcks: values.length,
+            pictureExact: attempts.filter(row => row.exact).length };
+        if (values.length) {
+            for (const p of [50, 95, 99]) result['pictureP' + p] = values[Math.ceil(values.length * p / 100) - 1];
+        }
+        return result;
+    }
+    return { start, receipt, stats, reset() { stop(); attempts.length = 0; } };
+}
+
 function openDesktopInput(peer, granted, paused, failed, keyboardRequested, localEnabled = true, directTouch = false,
-                          privacyChanged = () => {}) {
+                          privacyChanged = () => {}, congested = failed, shortcutsAvailable = () => {}) {
     const reliable = peer.createDataChannel('romate-input/1');
     const motion = peer.createDataChannel('romate-motion/1', { ordered: false, maxRetransmits: 0 });
     const hostCursor = peer.createDataChannel('romate-cursor/1', { ordered: false, maxRetransmits: 0 });
@@ -37,10 +116,15 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     hostShape.binaryType = 'arraybuffer';
     const events = new AbortController();
     const pressed = new Set();
+    const mapped = new Set();
     let active = false;
+    let lastOperation = -Infinity;
+    let lastEdge = -Infinity;
+    let drainSupport = false, drained = false, drainId = 0, drainMarker = '', drainSent = -Infinity;
     let transportReady = true;
     let displayReady = true;
     let serverReady = false;
+    let syncRetry;
     let epoch = 0;
     let sequence = 0;
     let motionTimer;
@@ -57,6 +141,11 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     let focusSupport = false;
     let privacy = '', privacyTimer;
     let motionEndSupport = false;
+    let ackProbes = false;
+    let pairedTaps = false;
+    const inputNotice = document.querySelector('#input-notice');
+    let noticeTimer;
+    let shortcuts = false;
     let lastTap;
     let focusRequest;
     let focusSerial = 0;
@@ -69,21 +158,161 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     let cursorMotion = 0;
     let zoom = { scale: 1, x: 0, y: 0 };
 
+    function failInput() {
+        if (events.signal.aborted) return;
+        // Do not attempt another release on a broken channel. Terminating
+        // the session will release the host device.
+        serverReady = active = false;
+        close();
+        failed();
+    }
+
+    function queueBlocked() {
+        // Either this channel or SCTP's shared send queue may be full.
+        // An input release may be behind a press, so discard all local
+        // state and wait for a new host epoch before accepting input.
+        serverReady = false;
+        suspend();
+        congested();
+        return false;
+    }
+
+    // A versioned cursor packet proves the host has processed this input
+    // epoch. It cannot indicate when an application reacted or was drawn.
+    // Keep only local timings for completed clicks, never keys or positions.
+    let clickSent;
+    const clickReplies = [];
+    const pictures = pictureTimings();
+    let pictureSupported = false;
+    function clickStats() {
+        const cutoff = performance.now() - 30000;
+        const frames = pictures.stats(cutoff);
+        while (clickReplies.length && clickReplies[0].at < cutoff) clickReplies.shift();
+        const count = clickReplies.length;
+        if (!count) return frames;
+        const values = clickReplies.map(row => row.ms).sort((a, b) => a - b);
+        return { ...frames, clickAcks: count, clickP50: values[Math.ceil(count * 0.50) - 1],
+            clickP95: values[Math.ceil(count * 0.95) - 1] };
+    }
+    function noteClickReply(version) {
+        if (!clickSent || clickSent.epoch !== version || !active) return;
+        const at = performance.now(), ms = at - clickSent.at;
+        clickSent = undefined;
+        if (!(ms >= 0 && ms <= 10000)) return;
+        if (clickReplies.length === 128) clickReplies.shift();
+        clickReplies.push({ at, ms: Math.round(ms) });
+    }
+
+    // A gap after an isolated reliable edge can otherwise wait for SCTP's
+    // retransmission timer. Disposable records on the same association
+    // elicit SACKs without repeating the action or carrying input data.
+    let probeTimer, probeEpoch, lastTrain = -Infinity, edgesInTrain = 0;
+    function stopInputProbe() {
+        clearTimeout(probeTimer);
+        probeTimer = probeEpoch = undefined;
+    }
+    function afterInput(packet, now) {
+        if (typeof packet === 'string') return;
+        lastEdge = now;
+        drained = false;
+        drainMarker = '';
+        const bytes = packet instanceof ArrayBuffer ? new Uint8Array(packet) : packet;
+        const kind = bytes[0];
+        // Only a position/release packet advances the epoch. A cursor
+        // acknowledgment cannot prove a later keystroke was received.
+        const tagged = kind === 2 || kind === 3 || kind === 5 || kind === 6 || kind === 8;
+        if (tagged) clickSent = kind === 8 || (kind === 2 && bytes[10] === 0) ? { at: now, epoch } : undefined;
+        if (pictureSupported && tagged && clickSent) pictures.start(epoch, now);
+        if (!ackProbes) return;
+        if (probeTimer !== undefined) {
+            probeEpoch = tagged ? epoch : undefined;
+            if (++edgesInTrain >= 4) stopInputProbe();
+            return;
+        }
+        if ((kind !== 1 && kind !== 2 && kind !== 5 && kind !== 8 && kind !== 9) || now - lastTrain < 500) return;
+        probeEpoch = tagged ? epoch : undefined;
+        lastTrain = now;
+        edgesInTrain = 1;
+        let sent = 0;
+        function tick() {
+            probeTimer = undefined;
+            if (!active || events.signal.aborted || reliable.readyState !== 'open' ||
+                motion.readyState !== 'open' || performance.now() - now > 130 ||
+                motion.bufferedAmount || reliable.bufferedAmount > 512) return;
+            try { motion.send('.'); } catch { return; }
+            // Space the final two records out to cover one coalesced or
+            // lost report. A matching cursor cancels them on short paths.
+            if (++sent < 5) probeTimer = setTimeout(tick, sent < 3 ? 17 : 29);
+        }
+        probeTimer = setTimeout(tick, 14);
+    }
+
     function send(packet) {
         if (!active || reliable.readyState !== 'open') {
             return false;
         }
-        if (reliable.bufferedAmount > 16 * 1024) {
-            failed();
-            return false;
-        }
+        if (reliable.bufferedAmount > 16 * 1024) return queueBlocked();
         try {
             reliable.send(packet);
+            lastOperation = performance.now();
+            afterInput(packet, lastOperation);
             return true;
-        } catch {
-            failed();
+        } catch (error) {
+            if (error?.name === 'OperationError' && reliable.readyState === 'open') return queueBlocked();
+            failInput();
             return false;
         }
+    }
+
+    // Only request receipts when a healthy route is about to be replaced.
+    // The host echoes on the same ordered channel after processing preceding
+    // input. A later edge invalidates any pending echo, even in the same tick.
+    function pendingDelivery(now) {
+        if (!drainSupport) return null;
+        if (!active || drained || !drainMarker && now - lastEdge >= 2500 && !reliable.bufferedAmount) return false;
+        if (now - drainSent < (drainMarker ? 900 : 180) || reliable.readyState !== 'open' ||
+            reliable.bufferedAmount > 8192) return true;
+        drainSent = now;
+        if (!drainMarker) {
+            drainId = (drainId + 1) >>> 0;
+            drainMarker = 'drain/' + drainId.toString(16).padStart(8, '0');
+        }
+        try { reliable.send(drainMarker); } catch { /* The incumbent stays active until timeout or recovery. */ }
+        return true;
+    }
+
+    // A sync marker remains behind old queued events and carries no user action.
+    function acknowledgeSync(value, until = performance.now() + 3000, delay = 25) {
+        syncRetry = undefined;
+        if (events.signal.aborted || reliable.readyState !== 'open') return;
+        try {
+            reliable.send(value);
+        } catch (error) {
+            if (error?.name !== 'OperationError') {
+                failInput();
+            } else if (performance.now() >= until) {
+                // The input-only barrier is itself stuck. Ask for a fresh
+                // connection heartbeat and a new barrier instead.
+                congested(true);
+            } else {
+                syncRetry = setTimeout(() => acknowledgeSync(value, until, Math.min(delay * 2, 200)), delay);
+            }
+        }
+    }
+
+    function acceptSync(value) {
+        serverReady = false;
+        suspend();
+        epoch = Number.parseInt(value.slice(5), 16);
+        sequence = 0;
+        cursorMotion = 0;
+        cursorAwaiting = false;
+        acknowledgeSync(value);
+    }
+
+    function cancelSync() {
+        clearTimeout(syncRetry);
+        syncRetry = undefined;
     }
 
     function clearMotion() {
@@ -94,9 +323,10 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     }
 
     function pictureBounds(bounds = desktop.getBoundingClientRect()) {
-        const scale = Math.min(bounds.width / desktop.videoWidth, bounds.height / desktop.videoHeight);
-        const width = desktop.videoWidth * scale;
-        const height = desktop.videoHeight * scale;
+        const video = desktop.firstElementChild ?? desktop;
+        const scale = Math.min(bounds.width / video.videoWidth, bounds.height / video.videoHeight);
+        const width = video.videoWidth * scale;
+        const height = video.videoHeight * scale;
         if (!width || !height) return null;
         return { left: bounds.left + (bounds.width - width) / 2,
             top: bounds.top + (bounds.height - height) / 2, width, height };
@@ -208,7 +438,8 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         clearMotion();
         const packet = new DataView(new ArrayBuffer(length));
         packet.setUint8(0, kind);
-        packet.setUint32(1, ++epoch, true);
+        epoch = (epoch + 1) >>> 0;
+        packet.setUint32(1, epoch, true);
         cursorMotion = 0;
         packet.setUint16(5, position[0], true);
         packet.setUint16(7, position[1], true);
@@ -230,6 +461,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         clearTimeout(drag?.pinchTimer);
         drag = undefined;
         pressed.clear();
+        mapped.clear();
         lastTap = focusRequest = undefined;
     }
 
@@ -238,15 +470,21 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         if (active) {
             const packet = new DataView(new ArrayBuffer(5));
             packet.setUint8(0, 5);
-            packet.setUint32(1, ++epoch, true);
+            epoch = (epoch + 1) >>> 0;
+            packet.setUint32(1, epoch, true);
             cursorMotion = 0;
             send(packet.buffer);
         }
     }
 
     function close() {
+        pictures.reset();
+        cancelSync();
+        clearTimeout(noticeTimer);
+        if (inputNotice) inputNotice.hidden = true;
         clearTimeout(privacyTimer);
         release();
+        stopInputProbe();
         cursor = undefined;
         hostPosition = undefined;
         clearCursorShape();
@@ -261,6 +499,14 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     }
 
     function suspend() {
+        cancelSync();
+        drainMarker = '';
+        drained = false;
+        lastEdge = drainSent = -Infinity;
+        stopInputProbe();
+        clickSent = undefined;
+        clickReplies.length = 0;
+        pictures.reset();
         const wasActive = active;
         active = false;
         clearTimeout(privacyTimer);
@@ -319,34 +565,41 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
             focusSupport = true;
         } else if (event.data === 'motion-end/1') {
             motionEndSupport = true;
+        } else if (event.data === 'ack-probe/1') {
+            ackProbes = true;
+        } else if (event.data === 'tap/1') {
+            pairedTaps = true;
+        } else if (event.data === 'picture/1') {
+            pictureSupported = true;
+        } else if (event.data === 'drain/1') {
+            drainSupport = true;
+        } else if (active && drainMarker && event.data === drainMarker) {
+            drainMarker = '';
+            drained = true;
+        } else if (event.data === 'input/refused' && inputNotice) {
+            inputNotice.hidden = false;
+            clearTimeout(noticeTimer);
+            noticeTimer = setTimeout(() => { inputNotice.hidden = true; }, 4200);
+        } else if (event.data === 'shortcuts/1') {
+            shortcuts = true;
+            shortcutsAvailable();
         } else if (focusRequest && active && event.data === 'focus/' + focusRequest.id) {
             if (performance.now() - focusRequest.at < 1500) keyboardRequested();
             focusRequest = undefined;
         } else if (event.data === 'enabled') {
+            cancelSync();
             serverReady = true;
             activate();
         } else if (event.data === 'paused') {
             serverReady = false;
             suspend();
         } else if (/^sync\/[a-f0-9]{8}$/.test(event.data)) {
-            serverReady = false;
-            suspend();
-            epoch = Number.parseInt(event.data.slice(5), 16);
-            sequence = 0;
-            cursorMotion = 0;
-            cursorAwaiting = false;
-            try {
-                // 同一有序通道上的旧输入先于该确认到达主机。
-                reliable.send(event.data);
-            } catch {
-                failed();
-            }
+            acceptSync(event.data);
         }
     }, { signal: events.signal });
     reliable.addEventListener('close', () => {
         if (active) {
-            failed();
-            close();
+            failInput();
         } else {
             // A viewing session may close the input channel while the video remains active.
             serverReady = false;
@@ -401,6 +654,8 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         if (cursorSequence !== undefined && (!delta || delta > 32767)) return;
         cursorSequence = sequence;
         cursorVersioned = packet.byteLength === 15;
+        if (cursorVersioned) noteClickReply(packet.getUint32(7, true));
+        if (cursorVersioned && probeTimer !== undefined && packet.getUint32(7, true) === probeEpoch) stopInputProbe();
         hostPosition = packet.getUint8(2) === 1 ? [packet.getUint16(3, true), packet.getUint16(5, true)] : undefined;
         paintRemoteCursor();
 
@@ -421,7 +676,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         hostPosition = undefined;
         paintRemoteCursor();
     });
-    on(desktop, 'resize', paintRemoteCursor);
+    desktop.addEventListener('resize', paintRemoteCursor, { capture: true, signal: events.signal });
     const mappedButton = button => swapButtons && button !== 1 ? 2 - button : button;
     function takeButton(button) {
         const selected = right ? 2 : mappedButton(button);
@@ -435,8 +690,18 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     }
 
     function clickAt(position, button) {
+        if (pairedTaps) {
+            pointerAction(8, position, button);
+            return;
+        }
         pointerAction(2, position, button, true);
         pointerAction(2, position, button, false);
+    }
+
+    function tapKey(code) {
+        if (pressed.has(code) || mapped.has(code)) return false;
+        if (pairedTaps) return send(new Uint8Array([9, code]));
+        return send(new Uint8Array([1, code, 1])) && send(new Uint8Array([1, code, 0]));
     }
 
     function touchRightClick(gesture) {
@@ -475,9 +740,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         } else if (button.dataset.wheel !== undefined) {
             queueScroll(cursor, 100 * Number(button.dataset.wheel));
         } else if (button.dataset.key !== undefined) {
-            const code = Number(button.dataset.key);
-            send(new Uint8Array([1, code, 1]));
-            send(new Uint8Array([1, code, 0]));
+            tapKey(Number(button.dataset.key));
         } else {
             keyboardRequested();
             return;
@@ -571,6 +834,8 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         pending = undefined;
         try {
             motion.send(packet.buffer);
+            stopInputProbe();
+            lastOperation = now;
             cursorMotion = sequence;
             lastMotionAt = now;
         } catch {
@@ -771,13 +1036,13 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         if (code === undefined || event.isComposing) return;
         if (event.target === textEntry && event.key.length === 1 && !event.ctrlKey && !event.altKey) return;
         event.preventDefault();
-        if (!pressed.has(code) && send(new Uint8Array([1, code, 1]))) pressed.add(code);
+        if (!pressed.has(code) && (mapped.has(code) || send(new Uint8Array([1, code, 1])))) pressed.add(code);
     });
     on(document, 'keyup', event => {
         const code = virtualKeys.get(event.code);
         if (!active || !pressed.delete(code)) return;
         event.preventDefault();
-        send(new Uint8Array([1, code, 0]));
+        if (!mapped.has(code)) send(new Uint8Array([1, code, 0]));
     });
     on(window, 'blur', release);
 
@@ -788,16 +1053,15 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         let packet = [4];
         for (const char of value) {
             if (char === '\n') {
-                if (packet.length > 1) send(new Uint8Array(packet));
+                if (packet.length > 1 && !send(new Uint8Array(packet))) return;
                 packet = [4];
-                send(new Uint8Array([1, 13, 1]));
-                send(new Uint8Array([1, 13, 0]));
+                if (!tapKey(13)) return;
                 continue;
             }
             if (/\p{Cc}/u.test(char)) continue;
             const encoded = characters.encode(char);
             if (packet.length + encoded.length > 257) {
-                send(new Uint8Array(packet));
+                if (!send(new Uint8Array(packet))) return;
                 packet = [4];
             }
             packet.push(...encoded);
@@ -813,15 +1077,51 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     on(textEntry, 'beforeinput', event => {
         if (!active || composing || event.inputType !== 'deleteContentBackward' || textEntry.value) return;
         event.preventDefault();
-        send(new Uint8Array([1, 8, 1]));
-        send(new Uint8Array([1, 8, 0]));
+        tapKey(8);
     });
 
     return {
         close,
+        release,
+        pendingDelivery,
+        handoffSync(id) {
+            // The channel bindings have switched, but the visible frame
+            // and fresh probe have not yet opened the transport gate.
+            if (!transportReady && !active && !events.signal.aborted && typeof id === 'string' &&
+                /^[0-9a-f]{8}$/.test(id)) acceptSync('sync/' + id);
+        },
         setPrivacy,
+        clickStats,
+        picture: pictures.receipt,
+        get recentOperation() { return performance.now() - lastOperation < 1500; },
+        get lastEdge() { return lastEdge; },
+        get holding() { return !!drag || composing || pressed.size > 0 || mapped.size > 0; },
+        // The native touch layer publishes complete key sets, never scripts
+        // or timed macros. A physical key and several fingers may own the
+        // same VK. Only the last release can send the corresponding key-up.
+        setMappedKeys(keys) {
+            if (!active || !Array.isArray(keys) || keys.length > 24) return false;
+            const valid = new Set(virtualKeys.values());
+            const next = new Set(keys);
+            if (next.size !== keys.length || keys.some(key => !valid.has(key))) return false;
+            for (const code of [...mapped].reverse()) {
+                if (next.has(code)) continue;
+                mapped.delete(code);
+                if (!pressed.has(code) && !send(new Uint8Array([1, code, 0]))) return false;
+            }
+            for (const code of next) {
+                if (mapped.has(code)) continue;
+                if (!pressed.has(code) && !send(new Uint8Array([1, code, 1]))) return false;
+                mapped.add(code);
+            }
+            return true;
+        },
         useTool(tool) {
             if (!active) return false;
+            if (tool === 'desktop' || tool === 'windows') {
+                if (!shortcuts || pressed.size || mapped.size || drag) return false;
+                return send(new Uint8Array([7, tool === 'desktop' ? 1 : 2]));
+            }
             if (tool === 'keyboard') {
                 keyboardButton.click();
                 return !textEntry.hidden;
@@ -850,7 +1150,8 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         mouseHover(x, y) {
             if (!active || !Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x > 1 || y > 1) return;
             const point = { clientX: x * window.innerWidth, clientY: y * window.innerHeight };
-            if (document.elementFromPoint(point.clientX, point.clientY) !== desktop) return;
+            const surface = document.elementFromPoint(point.clientX, point.clientY);
+            if (surface !== desktop && surface !== desktop.firstElementChild) return;
             setPhysicalMouse(true);
             if (drag) return;
             const position = coordinates(point, false);

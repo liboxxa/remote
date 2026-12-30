@@ -19,7 +19,7 @@ type cursorSample struct {
 	shape         uintptr
 }
 
-func (s *sessionRecovery) publishCursor(channel *webrtc.DataChannel) {
+func (s *sessionRecovery) publishCursor(channel *routeStream) {
 	ticker := time.NewTicker(time.Second / 30)
 	defer ticker.Stop()
 	var previous cursorSample

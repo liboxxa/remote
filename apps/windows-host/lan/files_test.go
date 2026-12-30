@@ -29,7 +29,14 @@ func TestFileTransferThroughReliableChannel(t *testing.T) {
 	desktop := &desktopFiles{report: func(event hostEvent) { events <- event }}
 	files := &sessionFiles{ctx: ctx, desktop: desktop}
 	defer files.close()
-	host.OnDataChannel(files.bind)
+	routes := newSessionRoutes(&sessionPeer{PeerConnection: host}, &sessionRecovery{ctx: ctx}, nil, "")
+	routes.bind(host, func(stream *routeStream, reliable, _ bool) bool {
+		if !reliable || stream.label != fileChannel {
+			return false
+		}
+		files.bind(stream)
+		return true
+	})
 	files.start()
 	guest, err := newLANPeer(ip, nil)
 	if err != nil {
@@ -142,6 +149,54 @@ func TestFileTransferThroughReliableChannel(t *testing.T) {
 	send(fileSignal{Op: "done", ID: outbound.ID})
 	event("file-sent")
 
+	// Default peers retain a single block. After an explicit echo of the
+	// current grant, four blocks can leave before any reply, never five.
+	send(fileSignal{Op: "options", Epoch: epoch, Version: 2})
+	event("file-expanded")
+	extended := bytes.Repeat([]byte{77}, fileWindow*fileInFlight+1)
+	if err := os.WriteFile(path, extended, 0600); err != nil {
+		t.Fatal(err)
+	}
+	desktop.command("send " + epoch + " " + encode(path))
+	v2 := nextSignal("offer")
+	event("file-offered")
+	send(fileSignal{Op: "accept", ID: v2.ID, Version: 2})
+	for i := 0; i < fileInFlight*fileWindow/fileChunk; i++ {
+		frame := nextFrame()
+		if len(frame.Data) != fileIDSize+fileChunk || string(frame.Data[:fileIDSize]) != v2.ID {
+			t.Fatal("file credit changed")
+		}
+	}
+	send(fileSignal{Op: "ack", ID: v2.ID, Offset: fileWindow * 2})
+	select {
+	case <-frames:
+		t.Fatal("skipped a receipt")
+	case <-time.After(100 * time.Millisecond):
+	}
+	send(fileSignal{Op: "ack", ID: v2.ID, Offset: fileWindow})
+	if len(nextFrame().Data) != fileIDSize+1 {
+		t.Fatal("did not release final byte")
+	}
+	for i := 2; i <= fileInFlight; i++ {
+		send(fileSignal{Op: "ack", ID: v2.ID, Offset: int64(i * fileWindow)})
+	}
+	send(fileSignal{Op: "ack", ID: v2.ID, Offset: int64(len(extended))})
+	if nextSignal("finish").Digest != fmt.Sprintf("%x", sha256.Sum256(extended)) {
+		t.Fatal("pipelined content digest mismatch")
+	}
+	send(fileSignal{Op: "done", ID: v2.ID})
+	event("file-sent")
+	// Exercise the negotiated bound without allocating or transferring
+	// gigabytes. A local decline must not create a destination.
+	id := newFileID()
+	send(fileSignal{Op: "offer", Epoch: epoch, ID: id, Name: "large.bin", Size: fileLargeMax})
+	if event("file-request").Size != fileLargeMax {
+		t.Fatal("truncated size")
+	}
+	desktop.command("cancel " + id)
+	nextSignal("cancel")
+	event("file-canceled")
+
 	// More than one receive round on the same channel covers abort, cleanup and a
 	// destination created by another process after the initial approval.
 	for _, scenario := range []string{"invalid-digest", "concurrent-target", "network-loss", "complete"} {
@@ -186,11 +241,32 @@ func TestFileTransferThroughReliableChannel(t *testing.T) {
 			if updated == epoch || event("file-ready").Code != updated {
 				t.Fatal("file transfers kept their old epoch after recovery")
 			}
+			send(fileSignal{Op: "options", Epoch: epoch, Version: 2})
+			desktop.mu.Lock()
+			files.lastOffer = time.Time{}
+			desktop.mu.Unlock()
+			send(fileSignal{Op: "offer", Epoch: updated, ID: id, Name: "large.bin", Size: fileLimit + 1})
+			nextSignal("cancel")
 			epoch = updated
 		case "complete":
 			send(fileSignal{Op: "finish", ID: id, Digest: digest})
 			nextSignal("done")
 			event("file-saved")
+			// A second local selection can follow a small, approved file
+			// inside one second. It needs its own visible approval.
+			second := newFileID()
+			send(fileSignal{Op: "offer", Epoch: epoch, ID: second, Name: "another.png", Size: 40})
+			if prompt := event("file-request"); prompt.Code != second {
+				t.Fatal("second file did not get a separate prompt")
+			}
+			desktop.command("cancel " + second)
+			nextSignal("cancel")
+			event("file-canceled")
+			third := newFileID()
+			send(fileSignal{Op: "offer", Epoch: epoch, ID: third, Name: "retry.png", Size: 40})
+			if nextSignal("cancel").ID != third {
+				t.Fatal("rate-limited offer left the sender waiting")
+			}
 		}
 		got, err := os.ReadFile(target)
 		switch scenario {
@@ -210,6 +286,85 @@ func TestFileTransferThroughReliableChannel(t *testing.T) {
 		if partials, _ := filepath.Glob(filepath.Join(folder, ".romate-*.part")); len(partials) != 0 {
 			t.Fatal("the receiver retained partial files")
 		}
+	}
+}
+
+func TestFilePacingYieldsToControl(t *testing.T) {
+	now := time.Now()
+	q := &videoQuality{lastFeedback: now, stableWindows: 3, budget: videoBudget{kbps: 55000, measured: now}}
+	if _, n, g := q.fileBudget(now); n != 12 || g != 0 {
+		t.Fatal(n, g)
+	}
+	q.lastInteraction.Store(now.UnixMilli())
+	if _, n, g := q.fileBudget(now); n != 1 || g < 20*time.Millisecond {
+		t.Fatal(n, g)
+	}
+	q.budget.kbps = 550
+	q.budget.measured = now.Add(-10 * time.Second)
+	if _, n, g := q.fileBudget(now); n != 1 || g < 100*time.Millisecond {
+		t.Fatal(n, g)
+	}
+	q.budget.kbps = 55000
+	if _, n, g := q.fileBudget(now); n != 1 || g < 60*time.Millisecond {
+		t.Fatal("missing reports were treated as a clear link", n, g)
+	}
+}
+
+func TestFilePacingUsesFreshStorageReceipts(t *testing.T) {
+	now := time.Now()
+	transfer := &fileTransfer{expanded: true}
+	const packet = fileChunk + fileIDSize
+	if transfer.bufferLimit(3, 0) != 3*packet {
+		t.Fatal("large initial window")
+	}
+	transfer.acked = 2 * fileWindow
+	if transfer.bufferLimit(3, 0) != 12*packet || transfer.bufferLimit(1, 20*time.Millisecond) != packet {
+		t.Fatal("SCTP flight limit not independent of burst")
+	}
+	m := &deliveryMeter{kbps: 15000, seenAt: now, sentBytes: 44 * 1024}
+	if m.fileHeadroom(now, 12*packet) || !m.fileHeadroom(now, packet) || m.waitForReport(now) != nil {
+		t.Fatal("file traffic did not give priority to video")
+	}
+	m.noteFileTraffic(now, 2000, 12*packet)
+	if m.protection.debt == 0 || m.sentBytes != 44*1024 || m.seenBytes != 0 {
+		t.Fatal("file data modified TWCC receipts or escaped the repair budget")
+	}
+	if m.waitForReport(now) == nil || m.waitForReport(now.Add(400*time.Millisecond)) != nil {
+		t.Fatal("stale or absent SCTP pressure on a long path")
+	}
+	m.seenBytes = 10 * 1024
+	if !m.fileHeadroom(now, 12*packet) {
+		t.Fatal("charged the same SCTP bytes twice")
+	}
+	m.seenBytes = 0
+	m.fastReport = now
+	if m.waitForReport(now) != nil {
+		t.Fatal("reduced a local media window")
+	}
+	m.reset()
+	if !m.fileUntil.IsZero() || m.fileBytes != 0 {
+		t.Fatal("an old file budget crossed a route change")
+	}
+	for i := 0; i < 8; i++ {
+		if _, _, pace := transfer.pace(now, 12, 0); pace != filePace {
+			t.Fatal("early fast path")
+		}
+		transfer.sentAt[i%fileInFlight] = now.Add(-10 * time.Millisecond)
+		transfer.received(int64(i+1)*fileWindow, now)
+	}
+	if _, _, pace := transfer.pace(now, 12, 0); pace != filePace/2 {
+		t.Fatal("no fast path")
+	}
+	if n, g, pace := transfer.pace(now, 1, 20*time.Millisecond); n != 1 || g < 20*time.Millisecond || pace != filePace {
+		t.Fatal("interaction did not slow the transfer")
+	}
+	transfer.sentAt[0] = now.Add(-500 * time.Millisecond)
+	transfer.received(9*fileWindow, now)
+	if n, g, pace := transfer.pace(now, 12, 0); n != 1 || g < 60*time.Millisecond || pace != filePace {
+		t.Fatal("ignored blocked storage or transport")
+	}
+	if _, g, pace := transfer.pace(now.Add(3*time.Second), 12, 0); g != 0 || pace != filePace {
+		t.Fatal("stale ACKs granted acceleration")
 	}
 }
 

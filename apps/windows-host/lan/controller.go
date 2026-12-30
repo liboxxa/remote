@@ -22,7 +22,9 @@ var controllerCode = regexp.MustCompile(`^[1-9][0-9]{8}$`)
 var controllerGrant = regexp.MustCompile(`(?m)^a=x-romate-saved-access:(rg1-[A-Za-z0-9_-]{43})\r?\n`)
 
 type controllerOptions struct {
+	Proxy                                        string
 	Signal, Certificate, Profile, Code, Password string
+	PhoneInvitation                              string
 	Automatic                                    bool
 }
 
@@ -40,6 +42,7 @@ type windowsController struct {
 	restart                       *rendezvous.Invitation
 	host, mode, token, recordPath string
 	nextRound                     uint32
+	phone                         bool
 }
 
 func runController(input io.Reader, output io.Writer) {
@@ -73,6 +76,7 @@ func runController(input io.Reader, output io.Writer) {
 	}()
 	controller, err := prepareWindowsController(ctx, options)
 	options.Password = ""
+	options.PhoneInvitation = ""
 	if err != nil {
 		if ctx.Err() == nil {
 			send("error", err.Error())
@@ -94,12 +98,19 @@ func runController(input io.Reader, output io.Writer) {
 		case <-ctx.Done():
 			return
 		case command := <-commands:
+			if controller.phone && command.Type != "offer" {
+				continue
+			}
 			switch command.Type {
 			case "offer":
 				if negotiated {
 					continue
 				}
-				send("status", "正在等待 Windows 确认连接…")
+				if controller.phone {
+					send("status", "等待手机确认 · 仅观看 · 核对码 "+rendezvous.SHA256Hex([]byte(command.Value))[:8])
+				} else {
+					send("status", "正在等待 Windows 确认连接…")
+				}
 				answer, err := controller.answer(ctx, command.Value, 0)
 				if err != nil {
 					if ctx.Err() == nil {
@@ -124,7 +135,7 @@ func runController(input io.Reader, output io.Writer) {
 					return
 				}
 			case "restart-candidates":
-				if controller.restart == nil || command.Round != controller.nextRound {
+				if controller.restart == nil || command.Round == 0 || command.Round != controller.nextRound {
 					continue
 				}
 				candidateCtx, stop := context.WithTimeout(ctx, 4*time.Second)
@@ -142,11 +153,20 @@ func runController(input io.Reader, output io.Writer) {
 					return
 				}
 			case "restart":
-				if controller.restart == nil || command.Round != controller.nextRound {
+				if controller.restart == nil || command.Round == 0 || command.Round != controller.nextRound {
 					continue
 				}
 				answer, err := controller.answer(ctx, command.Value, command.Round)
 				if err != nil {
+					if handoffAttribute(command.Value, "standby") != "" && ctx.Err() == nil {
+						// This round may already have been consumed. Do not
+						// reuse it or tear down the working authenticated path.
+						controller.nextRound = 0
+						if !send("restart-disabled", command.Round) {
+							return
+						}
+						continue
+					}
 					// The same round can never be replaced by a new encrypted
 					// offer. Publish/Await have retried within the original deadline.
 					if ctx.Err() == nil {
@@ -164,6 +184,9 @@ func runController(input io.Reader, output io.Writer) {
 }
 
 func prepareWindowsController(ctx context.Context, options controllerOptions) (*windowsController, error) {
+	if options.PhoneInvitation != "" {
+		return preparePhoneViewer(options)
+	}
 	if !controllerCode.MatchString(options.Code) || !filepath.IsAbs(options.Profile) {
 		return nil, errors.New("请输入九位设备 ID。")
 	}
@@ -175,7 +198,7 @@ func prepareWindowsController(ctx context.Context, options controllerOptions) (*
 	if err != nil {
 		return nil, errors.New("信令地址无效。")
 	}
-	httpClient, _, err := signalingClient(options.Certificate)
+	httpClient, _, err := signalingClient(options.Certificate, options.Proxy)
 	if err != nil {
 		return nil, errors.New("无法读取信令证书。")
 	}
@@ -249,6 +272,41 @@ func prepareWindowsController(ctx context.Context, options controllerOptions) (*
 		token: token, recordPath: path, nextRound: 1}, nil
 }
 
+// A phone invite is never a saved desktop identity. It may only target
+// the already configured HTTPS origin and certificate. Neither the room
+// seed nor a remembered desktop grant is exposed to the embedded page.
+func preparePhoneViewer(options controllerOptions) (*windowsController, error) {
+	invalid := errors.New("请粘贴完整的手机观看邀请，并确认两端使用同一信令服务。")
+	if options.Code != "" || options.Password != "" || options.Automatic || len(options.PhoneInvitation) > 512 {
+		return nil, invalid
+	}
+	fields := strings.Fields(options.PhoneInvitation)
+	origin, err := rendezvous.Origin(options.Signal)
+	if err != nil || len(fields) != 5 || fields[0] != "romate-view" || fields[1] != origin ||
+		!rendezvous.ValidToken(fields[2], 16) || !rendezvous.ValidToken(fields[3], 32) {
+		return nil, invalid
+	}
+	client, pin, err := signalingClient(options.Certificate, options.Proxy)
+	if err != nil || pin == "-" || fields[4] != pin {
+		return nil, invalid
+	}
+	viewer := &windowsController{
+		client: rendezvous.Client{Origin: origin, HTTP: client}, phone: true,
+		invite: rendezvous.Invitation{ID: fields[2]},
+	}
+	seed, err := base64.RawURLEncoding.Strict().DecodeString(fields[3])
+	if err != nil {
+		return nil, invalid
+	}
+	copy(viewer.invite.Seed[:], seed)
+	clear(seed)
+	viewer.token, err = viewer.invite.GuestToken()
+	if err != nil {
+		return nil, invalid
+	}
+	return viewer, nil
+}
+
 func (c *windowsController) candidates(ctx context.Context) (rendezvous.Configuration, error) {
 	return c.client.Candidates(ctx, c.invite.ID, c.token)
 }
@@ -260,7 +318,11 @@ func (c *windowsController) answer(ctx context.Context, sdp string, round uint32
 	invitation, offer, answer := &c.invite, rendezvous.Offer, rendezvous.Answer
 	limit := rendezvous.TTL
 	description := sdp
-	if round == 0 {
+	if c.phone {
+		if round != 0 {
+			return "", errors.New("手机观看需要新邀请。")
+		}
+	} else if round == 0 {
 		var err error
 		description, err = rendezvous.SignDevice(c.identity.key, offer, c.mode, invitation.ID, c.host, sdp)
 		if err != nil {
@@ -287,7 +349,7 @@ func (c *windowsController) answer(ctx context.Context, sdp string, round uint32
 	if err != nil || response == declinedAnswer {
 		return "", errors.New("被控设备拒绝或结束了本次连接。")
 	}
-	if round != 0 {
+	if round != 0 || c.phone {
 		return response, nil
 	}
 	host, response, err := rendezvous.VerifyDevice(response, "answer/"+rendezvous.SHA256Hex([]byte(sdp)), c.mode, invitation.ID, c.identity.id)

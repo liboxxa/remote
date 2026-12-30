@@ -13,7 +13,8 @@ param(
     [string]$SignalCertificate,
     [uri]$PreviousSignalOrigin,
     [string]$PreviousSignalCertificate,
-    [string]$UpdateConfig
+    [string]$UpdateConfig,
+    [switch]$IncludeScreenSharing
 )
 
 $ErrorActionPreference = 'Stop'
@@ -30,6 +31,7 @@ try {
     }
     $androidArgs = @{
         AndroidSdk = $AndroidSdk; JavaHome = $JavaHome; VersionName = $Version; VersionCode = $AndroidVersionCode
+        IncludeScreenSharing = $IncludeScreenSharing
     }
     $desktopArgs = @{ OutputDirectory = $buildPayload.FullName; Version = $Version }
     if ($UpdateConfig) {
@@ -84,6 +86,7 @@ try {
     & (Join-Path $PSScriptRoot 'Build-WindowsDesktop.ps1') @desktopArgs | Out-Host
     $msi = & (Join-Path $PSScriptRoot 'Build-WindowsInstaller.ps1') @windowsArgs
     $apk = & (Join-Path $PSScriptRoot 'Build-AndroidProbe.ps1') @androidArgs
+    & (Join-Path $PSScriptRoot 'Test-AndroidPayload.ps1') -Apk $apk -AndroidSdk $AndroidSdk -IncludeScreenSharing:$IncludeScreenSharing
     $windowsName = Split-Path -Leaf $msi
     $androidName = "Romate-$Version-Android.apk"
     $stagedAndroid = Join-Path $staging $androidName

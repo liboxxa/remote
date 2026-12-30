@@ -35,7 +35,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node --check apps/android-controller/src/main/assets/desktop-input.js
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --check apps/android-controller/src/main/assets/handoff.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/Test-DesktopInput.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/Test-ReceiverHandoff.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/Test-ReceiverFiles.js
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/Test-ReceiverRecovery.js
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -115,7 +121,9 @@ jobs:
           distribution: temurin
           java-version: '17'
       - name: Build Android SDK probe
-        run: ./scripts/Build-AndroidProbe.ps1
+        run: |
+          $apk = ./scripts/Build-AndroidProbe.ps1
+          ./scripts/Test-AndroidPayload.ps1 -Apk $apk
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: romate-android-debug

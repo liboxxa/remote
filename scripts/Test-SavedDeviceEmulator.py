@@ -48,22 +48,22 @@ class Emulator:
             self.run("shell", "am", "start", "-W", "-n", launcher)
 
     def device_home(self):
-        home = self.find(lambda node: node.get("text") in ("设备列表", "已保存设备", "账号"),
+        home = self.find(lambda node: node.get("text") in ("可控设备", "设备列表", "已保存设备", "账号"),
                          "device list or account login")
         if home["text"] == "已保存设备":
             self.tap(home)
 
     def sign_in(self, username, password, origin, pin, defaults=False):
         self.device_home()
-        page = self.find(lambda node: node.get("text") in ("设备列表", "账号", "退出登录"),
+        page = self.find(lambda node: node.get("text") in ("可控设备", "设备列表", "账号", "退出登录"),
                          "account sign-in or a saved account")
-        if page["text"] == "设备列表":
+        if page["text"] in ("可控设备", "设备列表"):
             self.button("设置")
             entry = self.find(lambda node: node.get("text") in ("退出登录", "登录已有账号"), "account menu")
             self.tap(entry)
             if entry["text"] == "退出登录":
-                page = self.find(lambda node: node.get("text") in ("设备列表", "账号"), "sign-out result")
-                if page["text"] == "设备列表":
+                page = self.find(lambda node: node.get("text") in ("可控设备", "设备列表", "账号"), "sign-out result")
+                if page["text"] in ("可控设备", "设备列表"):
                     self.button("设置")
                     self.button("登录已有账号")
         elif page["text"] == "退出登录":
@@ -88,7 +88,7 @@ class Emulator:
                         continue
                 for node in nodes:
                     accessible_label = node.get("content-desc", "")
-                    if "已解码" in accessible_label:
+                    if "已解码" in accessible_label or accessible_label.endswith((" · 在线", " · 离线")):
                         node.set("text", accessible_label)
                     if predicate(node.attrib):
                         return node.attrib
@@ -172,8 +172,8 @@ def desktop(host_path, environment, options):
                     raise RuntimeError(f"Windows host exited before {wanted}")
                 if message["type"] == "error":
                     raise RuntimeError("Windows host: " + message["text"])
-                if message["type"] == forbid:
-                    raise RuntimeError(f"Windows unexpectedly reported {forbid}")
+                if message["type"] in (forbid if isinstance(forbid, tuple) else (forbid,)):
+                    raise RuntimeError(f"Windows unexpectedly reported {message['type']}")
                 if message["type"] == wanted:
                     return message
             raise RuntimeError(f"Windows did not report {wanted}")

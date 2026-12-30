@@ -28,6 +28,180 @@ def open_session_drawer(find_node, tap):
         tap(entry)
 
 
+def verify_mini(adb, find_node, tap, lab, host):
+    def enter():
+        open_session_drawer(find_node, tap)
+        tap(find_node(lambda node: node.get("text") == "小窗模式", 8))
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            state = adb("shell", "dumpsys", "activity", "activities")
+            if re.search(r"Task\{[^\n]*mode=pinned", state):
+                time.sleep(1.2)
+                return
+            time.sleep(.25)
+        raise RuntimeError("Controller did not enter system picture-in-picture mode")
+
+    def menu():
+        state = adb("shell", "dumpsys", "activity", "activities")
+        entry = re.search(r"mBounds=Rect\((\d+), (\d+) - (\d+), (\d+)\)[^\n]*mWindowingMode=pinned", state)
+        if not entry:
+            lines = [line.strip() for line in state.splitlines() if "mode=pinned" in line or "mBounds=" in line]
+            raise RuntimeError("No pinned bounds " + repr(lines[:6]))
+        x, y, right, bottom = map(int, entry.groups())
+        print("Pinned desktop bounds:", x, y, right, bottom, flush=True)
+        cx, cy = str((x + right) // 2), str((y + bottom) // 2)
+        adb("shell", "input", "tap", cx, cy)
+        time.sleep(.52)
+        # SystemUI's PiP buttons are on a separate input surface, outside
+        # the app's accessibility tree on the API 35 test device.
+        return cx, cy, bottom
+
+    previous = int(VIDEO_STATS.search(find_node(lambda n: VIDEO_STATS.search(n.get("text", "")))["text"])[3])
+    start = len(lab.trace)
+    enter()
+    print("Android entered system PiP.", flush=True)
+    time.sleep(2)
+    cx, cy, _ = menu()
+    adb("shell", "input", "tap", cx, cy)
+    active = find_node(lambda n: n.get("text", "").startswith("键鼠已授权") and VIDEO_STATS.search(n.get("text", "")), 16)
+    if int(VIDEO_STATS.search(active["text"])[3]) <= previous or any(r[0] == "lab-button" for r in lab.trace[start:]):
+        raise RuntimeError("Video did not advance, or PiP forwarded a system tap")
+    tap(find_node(lambda n: n.get("class") == "android.webkit.WebView", 6))
+    time.sleep(1)
+    if [r[2:] for r in lab.trace[start:] if r[0] == "lab-button"] != [["0", "true"], ["0", "false"]]:
+        raise RuntimeError("Expanded session did not deliver exactly one click")
+    enter()
+    cx, _, bottom = menu()
+    adb("shell", "input", "tap", cx, str(bottom - 35))
+    if host.wait(timeout=12) != 0:
+        raise RuntimeError("Closing PiP did not disconnect the host")
+    print("Expanded PiP with advancing video and one click, then ended the session from PiP.", flush=True)
+
+
+def verify_route_click(find_node, tap, lab, expected):
+    view = find_node(lambda n: n.get("class") == "android.webkit.WebView", 6)
+    before = len(lab.trace)
+    tap(view)
+    deadline = time.monotonic() + 3
+    while True:
+        clicks = [row[2:] for row in lab.trace[before:] if row[0] == "lab-button"]
+        if len(clicks) >= 2 or time.monotonic() >= deadline:
+            break
+        time.sleep(.05)
+    if clicks != [["0", "true"], ["0", "false"]]:
+        raise RuntimeError(f"did not receive exactly one click after switching to {expected}")
+
+
+def verify_wifi_roam(adb, find_node, tap, lab):
+    """API 35 test AVD only. Verify the actual default network, not just the Wi-Fi toggle."""
+    def route():
+        state = adb("shell", "dumpsys", "connectivity")
+        active = re.search(r"Active default network:\s*(\d+)", state)
+        if active:
+            record = re.search(r"NetworkAgentInfo\{network\{" + active[1] + r"\}[^\n]*?ni\{(MOBILE|WIFI)\b", state)
+            if record:
+                return record[1], active[1]
+        return None, None
+
+    def wait_route(kind, previous):
+        started = time.monotonic()
+        rejoin = kind == "WIFI" and previous is not None
+        deadline = started + 24
+        while time.monotonic() < deadline:
+            current, network = route()
+            if current == kind and previous != network:
+                return network
+            # In an offline lab Android may disable auto-join for its own
+            # virtual AP. Only reselect the network checked before this test.
+            if rejoin and time.monotonic() - started >= 4:
+                rejoin = False
+                if 'Wifi is not connected' in adb("shell", "cmd", "wifi", "status"):
+                    adb("shell", "cmd", "wifi", "connect-network", "AndroidWifi", "open")
+            time.sleep(.4)
+        raise RuntimeError(f"The AVD did not change its default network to {kind}")
+
+    def decoded(previous):
+        def ready(n):
+            text = n.get("text", "")
+            report = VIDEO_STATS.search(text)
+            return text.startswith("键鼠已授权") and report and int(report[3]) > previous
+        report = find_node(ready, 24)["text"]
+        path = next((key for key in ("直连", "中继 UDP", "中继 TCP", "中继") if key in report), None)
+        if not path:
+            raise RuntimeError("No selected candidate pair after switching interfaces")
+        return int(VIDEO_STATS.search(report)[3]), path
+
+    if (adb("shell", "getprop", "ro.kernel.qemu").strip() != "1"
+            or adb("shell", "getprop", "ro.build.version.sdk").strip() != "35"
+            or adb("shell", "settings", "get", "global", "wifi_on").strip() != "1"
+            or adb("shell", "settings", "get", "global", "mobile_data").strip() != "1"
+            or 'Wifi is connected to "AndroidWifi"' not in adb("shell", "cmd", "wifi", "status")):
+        raise RuntimeError("Start the disposable API 35 AVD with AndroidWifi and mobile data enabled")
+    prior = wait_route("WIFI", None)
+    decoded(0)
+    verify_route_click(find_node, tap, lab, "initial Wi-Fi")
+    disabled = False
+    try:
+        for expected, action in (("MOBILE", "disable"), ("WIFI", "enable")):
+            first = len(lab.trace)
+            start = time.monotonic()
+            disabled = True
+            adb("shell", "svc", "wifi", action)
+            prior = wait_route(expected, prior)
+            disabled = action != "enable"
+            observed = time.monotonic() - start
+            # Give the address callback, its debounce and candidate collection
+            # time to run. Verify progression after possible decoder replacement.
+            time.sleep(4)
+            frames, _ = decoded(0)
+            last, path = decoded(frames)
+            verify_route_click(find_node, tap, lab, expected)
+            events = lab.trace[first:]
+            pauses = [x[1] for x in events if x[0] == "interrupted"]
+            resumes = [x[1] for x in events if x[0] == "resumed"]
+            if len(pauses) != len(resumes) or any(end < begin for begin, end in zip(pauses, resumes)):
+                raise RuntimeError("Unmatched host interruption or recovery during Wi-Fi roam")
+            print(f"Default network changed to {expected} in {observed:.2f}s including polling, {path}, "
+                  f"decoded {frames} -> {last}, paired click, host pause intervals (ms) "
+                  f"{[end - begin for begin, end in zip(pauses, resumes)]}.", flush=True)
+    finally:
+        if disabled:
+            adb("shell", "svc", "wifi", "enable")
+
+
+def verify_routes(adb, find_node, tap, lab, relay):
+    choices = ("中继 " + relay.upper(), "自动（直连优先）")
+    for choice, expected in zip(choices, (choices[0], "直连")):
+        open_session_drawer(find_node, tap)
+        def route_button(node):
+            return node.get("text") == "切换线路" and node.get("enabled") == "true"
+
+        try:
+            button = find_node(route_button, 4)
+        except RuntimeError:
+            pane = find_node(lambda node: node.get("class") == "android.widget.ScrollView", 6)
+            x1, y1, x2, y2 = map(int, re.findall(r"\d+", pane["bounds"]))
+            x, margin = str((x1 + x2) // 2), (y2 - y1) // 5
+            adb("shell", "input", "swipe", x, str(y2 - margin), x, str(y1 + margin), "350")
+            button = find_node(route_button, 10)
+        tap(button)
+        option = find_node(lambda node: node.get("text") == choice, 8)
+        started = time.monotonic()
+        tap(option)
+        previous = 0
+        for _ in range(2):
+            def resumed(node):
+                text = node.get("text", "")
+                match = VIDEO_STATS.search(text)
+                return (match and text.startswith("键鼠已授权") and expected in text
+                        and int(match[3]) > previous)
+
+            previous = int(VIDEO_STATS.search(find_node(resumed, 24)["text"])[3])
+        verify_route_click(find_node, tap, lab, expected)
+        print(f"Android selected {choice}, decoded on {expected} and delivered a full click in "
+              f"{time.monotonic() - started:.2f}s including UI polling.", flush=True)
+
+
 def disconnect_session(adb, find_node, tap):
     open_session_drawer(find_node, tap)
 
@@ -68,6 +242,11 @@ def verify_diagnostics(find_node, tap, path, current, recovered=False):
                 and re.search(r"视频接收码率\s+[1-9][0-9]* kbps", report))
 
     report = find_node(valid_report)["text"]
+    timing = re.search(r"应答至首帧回调\s+(\d+) ms", report)
+    clicks = re.search(r"点击至光标回报（近 30 秒，(\d+) 次）\s+P50 / P95\s+(\d+) / (\d+) ms，不含画面", report)
+    if timing or clicks:
+        print("Controller diagnostics first-frame ms, click count/P50/P95 ms:",
+              timing[1] if timing else None, clicks.groups() if clicks else None, flush=True)
     if path and ("连接路径  " + path) not in report:
         raise RuntimeError("Connection diagnostics did not match the selected route")
     if re.search(r"\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b|://|\bsdp\b", report, re.IGNORECASE):
@@ -1168,6 +1347,7 @@ def main():
                         help="verify 1 to 30 successive windows of decoded video after the first picture (default one)")
     parser.add_argument("--resolution-loss", action="store_true", help="verify adaptive resolution under emulator UDP loss")
     parser.add_argument("--session-ui", action="store_true", help="verify input modes and rotation while full-screen")
+    parser.add_argument("--mini-ui", action="store_true", help="verify PiP input isolation, restore and disconnect")
     parser.add_argument("--virtual-ui", action="store_true", help="verify the virtual controls and mouse mapping menu")
     parser.add_argument("--displays", action="store_true", help="verify selecting and rendering two displays within one session")
     parser.add_argument("--quality-loss", action="store_true", help="also verify automatic quality under emulator UDP loss")
@@ -1177,8 +1357,61 @@ def main():
     recovery.add_argument("--restart-ports", action="store_true", help="replace the approved WAN session's direct UDP path")
     recovery.add_argument("--restart-relay", choices=("udp", "tcp"),
                           help="replace the approved direct path with the specified TURN transport")
+    recovery.add_argument("--select-relay", choices=("udp", "tcp"), help="use the controls to select TURN, then automatic")
+    recovery.add_argument("--wifi-roam", action="store_true", help="toggle Wi-Fi on the isolated AndroidWifi test AVD")
+    parser.add_argument("--synthetic-wan", action="store_true", help="use synthetic video and inert input for WAN tests")
+    parser.add_argument("--route-rounds", type=int, choices=range(1, 11), default=1)
+    parser.add_argument("--synthetic-files", action="store_true", help="isolate the file picker test from the physical desktop and input")
     parser.add_argument("--turn-udp-port", type=int, help="preserve this local TURN UDP listener during relay fallback")
+    parser.add_argument("--weak-link", choices=("lan", "cliff", "deep", "scale", "edge", "wideedge", "slow", "wifi", "long", "burst",
+                                                    "random", "sparse", "parity", "jitter", "outage", "blackout", "duplex", "return", "roam", "ackgap"),
+                        help="build a synthetic LAN host and verify sustained input during emulated congestion")
+    parser.add_argument("--weak-seconds", type=int, default=70, help="duration of synthetic input and video testing (70-3600)")
+    parser.add_argument("--feedback", action="store_true", help="test touch to decoded pixels with the isolated feedback builds")
+    parser.add_argument("--weak-trace", action="store_true", help="log per-second synthetic encoder and queue aggregates")
+    parser.add_argument("--without-repair", action="store_true", help="measure NACK only in the synthetic link fixture")
     args = parser.parse_args()
+    if args.without_repair and not args.weak_link:
+        parser.error("--without-repair requires --weak-link")
+    if args.weak_link == "parity" and not args.feedback:
+        parser.error("parity requires the timestamp fixture and --feedback")
+    if args.weak_link == "scale" and not args.feedback:
+        parser.error("scale requires the timestamp fixture and --feedback")
+    if args.mini_ui and (not args.weak_link or args.feedback or args.session_ui):
+        parser.error("--mini-ui requires a standalone synthetic link test")
+    if args.feedback and (not args.weak_link or args.session_ui or args.weak_seconds > 1200):
+        parser.error("--feedback requires an isolated synthetic link test of 70 to 1200 seconds")
+    lab = None
+    if (args.select_relay or args.wifi_roam) and not args.synthetic_wan:
+        parser.error("network tests involving clicks require --synthetic-wan")
+    if args.route_rounds > 1 and not args.select_relay:
+        parser.error("--route-rounds requires --select-relay")
+    if args.synthetic_files:
+        if (not args.listen or not (args.files or args.withhold_files) or args.desktop or args.signal or args.control
+                or args.audio_capture or args.weak_link or args.session_ui or args.clipboard or args.privacy):
+            parser.error("--synthetic-files needs --listen and an isolated --files or --withhold-files run")
+        from weak_link import WeakLink
+        lab = WeakLink("lan")
+        args.host = lab.build(Path(args.encoder))
+        args.desktop = args.desktop_events = True
+    if args.synthetic_wan:
+        if (not args.signal or not args.desktop
+                or not (args.select_relay or args.restart_ports or args.restart_relay or args.wifi_roam)
+                or args.control or args.desktop_events or args.audio_capture or args.weak_link or args.session_ui):
+            parser.error("--synthetic-wan requires an isolated WAN restart test")
+        from weak_link import WeakLink
+        lab = WeakLink("lan")
+        args.host = lab.build(Path(args.encoder))
+    if args.weak_link:
+        if not 70 <= args.weak_seconds <= 3600:
+            parser.error("--weak-seconds must be in the range 70-3600")
+        if (not args.listen or args.control or args.audio_capture or args.privacy or args.desktop_events
+                or args.desktop or args.mouse_latency or args.displays or args.clipboard or args.files):
+            parser.error("--weak-link requires --listen and an isolated synthetic source and input sink")
+        from weak_link import WeakLink
+        lab = WeakLink(args.weak_link, args.feedback, args.without_repair)
+        args.desktop = True
+        args.host = lab.build()
     if args.control and not args.desktop:
         parser.error("--control requires --desktop")
     if args.privacy and (not args.desktop or args.control):
@@ -1236,7 +1469,8 @@ def main():
             parser.error("UDP loss testing requires a private IPv4 LAN host")
         if not udp_host.is_private or udp_host.is_loopback:
             parser.error("UDP loss testing requires a private IPv4 LAN host")
-    if (args.restart_ports or args.restart_relay) and (not args.signal or args.expect_path != "direct" or args.control):
+    if (args.restart_ports or args.restart_relay or args.select_relay or args.wifi_roam) and (
+            not args.signal or args.expect_path != "direct" or args.control):
         parser.error("ICE restart requires a direct WAN viewing session")
     if args.restart_relay == "udp":
         if not 1 <= (args.turn_udp_port or 0) <= 65535:
@@ -1307,7 +1541,8 @@ def main():
         wait_for_ime(adb, False)
         tap(find_node(lambda n: n.get("text") == "连接" and n.get("enabled") == "true", 12))
 
-    allow_control = args.control or args.session_ui or args.routed_audio or args.mouse_latency or args.privacy
+    allow_control = (args.control or args.session_ui or args.routed_audio or args.mouse_latency or args.privacy
+                     or bool(args.weak_link) or bool(args.select_relay) or args.wifi_roam)
     original_mute = None
     if args.manual_route and not args.routed_audio:
         parser.error("--manual-route requires --routed-audio")
@@ -1341,11 +1576,16 @@ def main():
         if args.desktop:
             command.append("-enable-control")
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT, text=True, encoding="utf-8") as host:
+                          stderr=subprocess.STDOUT, text=True, encoding="utf-8", env=lab.environment if lab else None) as host:
         messages = queue.Queue()
 
         def collect():
             for line in host.stdout:
+                if lab and lab.collect(line):
+                    continue
+                if args.wifi_roam and ("Route handoff" in line or "Network interrupted" in line
+                                       or "Network recovered" in line or "ICE restart" in line):
+                    print(line.strip(), flush=True)
                 messages.put(line.strip())
             messages.put(None)
 
@@ -1360,8 +1600,8 @@ def main():
                     break
                 if line is None:
                     raise RuntimeError("Windows host exited early")
-                if args.restart_ports and any(marker in line for marker in (
-                    "ICE restart", "Network interrupted", "Network recovered", "Network recovery window expired",
+                if (args.restart_ports or args.restart_relay or args.select_relay or args.wifi_roam) and any(marker in line for marker in (
+                    "ICE restart", "Route handoff", "Network interrupted", "Network recovered", "Network recovery window expired",
                 )):
                     print(line, flush=True)
                 if match(line):
@@ -1383,6 +1623,8 @@ def main():
             return json.loads(host_line(matches))
 
         try:
+            if args.weak_link:
+                host_line(lambda line: line == "Romate synthetic link fixture")
             if args.desktop_events:
                 host_command(json.dumps(settings, ensure_ascii=False))
                 invitation = host_event("invitation")["text"]
@@ -1408,7 +1650,7 @@ def main():
                 return
             awaiting = find_node(lambda n: n.get("text", "").startswith("等待主机确认"), 15)
             find_node(lambda n: n.get("text") == "正在连接", 8)
-            if any(node.get("text") == "连接 Windows" for node in nodes()):
+            if any(node.get("text") in ("连接 Windows", "通过邀请连接") for node in nodes()):
                 raise RuntimeError("The home screen remained visible over a pending connection")
             if args.desktop_events:
                 event = host_event("request")
@@ -1466,6 +1708,17 @@ def main():
                                               n.get("visible-text", ""))
                           and any(path in n.get("visible-text", "") for path in ("直连", "中继"))
                           and expected_path in n.get("visible-text", ""), 15)
+            if args.mini_ui:
+                verify_mini(adb, find_node, tap, lab, host)
+                return
+            if args.weak_link and not args.session_ui:
+                lab.exercise(adb, host, nodes, VIDEO_STATS, args.weak_seconds, args.weak_trace,
+                             [args.adb, "-s", args.serial])
+            if args.select_relay:
+                for _ in range(args.route_rounds):
+                    verify_routes(adb, find_node, tap, lab, args.select_relay)
+            if args.wifi_roam:
+                verify_wifi_roam(adb, find_node, tap, lab)
             if args.watch_frames:
                 first = int(stats[3])
 
@@ -1519,6 +1772,13 @@ def main():
                                   udp_host if args.resolution_loss else None)
             if args.session_ui:
                 verify_session_ui(adb, find_node, tap, args.virtual_ui)
+                if lab:
+                    for label, code in (("显示桌面", "68"), ("展开所有窗口", "9")):
+                        open_session_drawer(find_node, tap)
+                        tap(find_node(lambda node: node.get("text") == label))
+                        find_node(lambda node: node.get("content-desc") == "会话设置")
+                        if [row[-1] for row in lab.trace if row[0] == "lab-shortcut"].count(code) != 1:
+                            raise RuntimeError(f"missing or repeated {label} action at the mock input sink")
             if args.privacy:
                 verify_privacy(find_node, tap, host)
             if args.displays:
@@ -1537,7 +1797,7 @@ def main():
                     raise RuntimeError("Android exposed file transfer without a separate Windows grant")
                 print("Android displayed video with file approval withheld.", flush=True)
             if args.withhold_audio:
-                find_node(lambda n: n.get("text") == "远端声音不可用" and n.get("enabled") == "false")
+                find_node(lambda n: n.get("text") in ("声音未开", "远端声音不可用") and n.get("enabled") == "false")
                 if any(n.attrib.get("text") == "开启声音" for n in nodes()) or audio_processes(host, args.audio_capture):
                     raise RuntimeError("Android exposed audio for a viewing-only approval")
                 print("Android displayed video with system audio withheld by Windows.", flush=True)
@@ -1598,7 +1858,8 @@ def main():
                             blocked.update(previous)
                             print(f"Blocked {len(previous)} host UDP endpoints for restart {round_number}.", flush=True)
                             host_line(lambda line: "Network interrupted" in line)
-                            host_line(lambda line: f"ICE restart {round_number} negotiated" in line)
+                            host_line(lambda line: f"ICE restart {round_number} negotiated" in line or
+                                      f"Route handoff {round_number} committed" in line)
                             host_line(lambda line: "Network recovered" in line)
                             result = find_node(lambda n: fresh(n) and expected_path in n["text"], 20)
                             if not endpoints().difference(blocked) or result["text"].startswith("键鼠已授权"):

@@ -1,0 +1,512 @@
+"""Synthetic, approved H.264 session fixture for Test-LanEmulator.py."""
+
+import json
+import math
+import mmap
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+
+
+# Unconstrained rate, constrained rate (Kbit/s), added outbound delay, queue cap (ms).
+PROFILES = {
+    "lan": (55000, 55000, 7, 110),
+    "cliff": (15000, 650, 120, 360),
+    "deep": (15000, 550, 110, 3900),
+    "scale": (15000, 650, 120, 1200),
+    "edge": (15000, 550, 110, 3900),
+    "wideedge": (55000, 550, 65, 3900),
+    "slow": (650, 650, 115, 230),
+    "wifi": (1800, 1800, 68, 560),
+    "long": (8000, 8000, 180, 600),
+    "random": (8000, 8000, 55, 420),
+    "sparse": (14000, 14000, 105, 420),
+    "parity": (14000, 14000, 75, 420),
+    "burst": (8000, 8000, 55, 420),
+    "jitter": (8000, 8000, 55, 420),
+    "outage": (8000, 8000, 55, 420),
+    "blackout": (8000, 8000, 55, 420),
+    "return": (8000, 8000, 35, 280),
+    "ackgap": (8000, 8000, 55, 420),
+    "duplex": (10000, 1250, 57, 380),
+    "roam": (10000, 850, 48, 450),
+}
+
+
+def percentiles(samples):
+    if not samples:
+        return None
+    ordered = sorted(samples)
+    return [ordered[math.ceil(len(ordered) * p / 100) - 1] for p in (50, 95, 99)]
+
+
+def match_host_taps(tapped, downs, ups, markers):
+    # The test pattern cycles through 14 positions, separated by at least
+    # 650 ms. Do not attribute a later press to a missing earlier tap.
+    indices = {}
+    for i, when in enumerate(tapped):
+        indices.setdefault(1 + (5 * i % 14), []).append(i)
+    matched = {}
+    for code, down, up in zip(markers, downs, ups):
+        hits = [i for i in indices.get(code, ()) if 0 <= down - tapped[i] < 8000]
+        if len(hits) == 1 and hits[0] not in matched:
+            matched[hits[0]] = down, up
+    return matched
+
+
+class WeakLink:
+    def __init__(self, profile, feedback=False, without_repair=False):
+        self.profile = profile
+        self.without_repair = without_repair
+        self.trace = []
+        self.folder = tempfile.TemporaryDirectory(prefix="romate-weak-link-")
+        self.environment = os.environ.copy()
+        self.environment.pop("ROMATE_TEST_MARKER", None)
+        self.marker = None
+        if feedback:
+            tag = "Local\\RomateTest-" + secrets.token_hex(16)
+            self.marker = mmap.mmap(-1, 1, tagname=tag)
+            self.environment["ROMATE_TEST_MARKER"] = tag
+        self.environment["ROMATE_TEST_CONDITION"] = profile
+        for name, value in zip(("NORMAL", "LIMIT", "DELAY", "QUEUE"), PROFILES[profile]):
+            self.environment["ROMATE_TEST_" + name] = str(value)
+
+    def build(self, desktop_encoder=None, shape_desktop=False):
+        scripts = Path(__file__).resolve().parent
+        source = scripts.parent / "apps/windows-host/lan"
+        folder = Path(self.folder.name)
+        transport = scripts / "fixtures/weak-link/testdata/transport.go"
+        if "func (m *deliveryMeter) pacingRate(" not in (source / "delivery.go").read_text(encoding="utf-8"):
+            # 0.1.53 uses only the smoothed delivery estimate.
+            baseline = folder / "transport.go"
+            baseline.write_text(transport.read_text(encoding="utf-8").replace(
+                "q.delivery.pacingRate(now)", "q.delivery.estimate(now)").replace(
+                "m.pacingSample(now)", "m.estimate(now), now, now").replace(
+                "m.sentBytes - m.seenBytes", "uint64(0)"), encoding="utf-8")
+            transport = baseline
+        overlay = {str(source / "lab_link.go"): str(transport)}
+
+        def replace(name, *changes):
+            src = source / name
+            # Some test cases add extra checks to the same Go source. Keep
+            # the earlier instrumentation in the overlay when extending it.
+            content = Path(overlay.get(str(src), src)).read_text(encoding="utf-8")
+            for old, new in changes:
+                if content.count(old) != 1:
+                    raise RuntimeError(f"review the synthetic test overlay in {name}")
+                content = content.replace(old, new)
+            target = folder / name
+            target.write_text(content, encoding="utf-8")
+            overlay[str(src)] = str(target)
+
+        # Require the normal TLS invitation, code comparison and local approval.
+        # Substitute only the capture source, event sink and outgoing test transport.
+        changes = [('option := "--stream"', 'option := "--stream-test-motion-text"'),
+                   ('approval.input = openDesktopInput', 'approval.input = labInput'),
+                   ('return enumerateDisplays(ctx, executable)', 'return labDisplays()'),
+                   ('processEncoder(executable, os.Stderr, option, name)', 'processEncoder(executable, os.Stderr, option)')]
+        if "sources.preview = previewScreen" in (source / "main.go").read_text(encoding="utf-8"):
+            changes.append(("sources.preview = previewScreen", "sources.preview = labPreview"))
+        replace("directory.go", ("preapproved.input = openDesktopInput", "preapproved.input = labInput"))
+        if desktop_encoder:
+            shutil.copyfile(desktop_encoder, folder / "romate-nvenc-probe.exe")
+            if shape_desktop:
+                replace("peer.go", ("settings.SetRemoteIPFilter(peer.allowRemote)",
+                        "labTransport(&settings)\n settings.SetRemoteIPFilter(peer.allowRemote)"))
+                replace("files.go", ('t.progress = time.Now()', '''t.progress = time.Now()
+                if q := f.quality; q != nil && t.state == "sending" {
+                    q.mu.Lock()
+                    labRoute("pacing", t.acked, q.budget.kbps, time.Since(q.budget.measured).Milliseconds(),
+                        q.stableWindows, q.delay.rtt, q.delay.buffer, time.Since(t.backOff).Milliseconds())
+                    q.mu.Unlock()
+                }'''))
+            replace("handoff.go", ("s.challengeHandoff(time.Now())", 'labRoute("commit-probe")\n s.challengeHandoff(time.Now())'),
+                    ("r.awaiting = \"\"", 'labRoute("commit-ack")\n r.awaiting = ""'))
+            replace("recovery.go", ("s.resume(probe.value)", 'labRoute("reply", s.connected, s.videoBlocked.Load(), s.restarting)\n s.resume(probe.value)'),
+                    ('s.pause(time.Now(), "ice-restart")', 'labRoute("restart")\n s.pause(time.Now(), "ice-restart")'),
+                    ('s.restarting = false', 's.restarting = false\n labRoute("answer")'),
+                    ('s.send(s.controls, s.pendingSync)', 'labRoute("sync")\n s.send(s.controls, s.pendingSync)'),
+                    ('s.send(s.controls, "enabled")', 'labRoute("enabled")\n s.send(s.controls, "enabled")'),
+                    ('log.Print("Network recovered; sharing continues.")', 'labRoute("resumed")\n log.Print("Network recovered; sharing continues.")'),
+                    ('s.suspended = now', 'labRoute("paused",reason)\n s.suspended = now'))
+            if "s.lastDrain = time.Now()" in (source / "recovery.go").read_text(encoding="utf-8"):
+                replace("recovery.go", ("s.lastDrain = time.Now()", '''s.lastDrain = time.Now()
+                    if omitDrain.Swap(false) { labRoute("drain-lost"); return }
+                    labRoute("drain")'''))
+            replace("displays.go", ("d.clearScale()\n\tif s.input.suspend()", 'labRoute("gate",message)\n d.clearScale()\n\tif s.input.suspend()'),
+                    ('d.presented = true', 'labRoute("presented")\n d.presented = true'))
+        else:
+            changes.append(('func main() {', 'func main() {\n fmt.Println("Romate synthetic link fixture")'))
+            replace("peer.go", ('settings.SetIncludeLoopbackCandidate', 'labTransport(&settings)\n settings.SetIncludeLoopbackCandidate'))
+            replace("media.go", ('\t\t\t\tif err := write(sample); err != nil {',
+                                 '\t\t\t\tlabFrame(len(sample.Data),sample.Metadata)\n\t\t\t\tif err := write(sample); err != nil {'),
+                    ('if len(command) > 0 {', 'labQuality(quality,command)\n if len(command) > 0 {'),
+                    ('size := binary.LittleEndian.Uint32(fields[:4])',
+                     'size := binary.LittleEndian.Uint32(fields[:4]); frameCode.Store(size>>28); size &= 0x0fffffff'))
+            steps = [('stamp, err := track.write(sample)',
+                      'stamp, err := track.write(sample); if err == nil { labStamp(stamp) }')]
+            content = (source / "session.go").read_text(encoding="utf-8")
+            for line, label in [('negotiated = true', 'answer'), ('case session = <-ready:', 'session-open'),
+                                ('case channel = <-controls:', 'input-open'), ('input.start(device)', 'input-start')]:
+                if content.count(line) == 1:
+                    steps.append((line, line + f'\n labStart("{label}")'))
+            replace("session.go", *steps)
+            timing = [("n := len(fb.RecvDeltas)",
+                       "n := len(fb.RecvDeltas)\n defer labTrain(m,now,n,int(fb.PacketStatusCount))")]
+            if "repair := negotiatedRepair(info)" in (source / "delivery.go").read_text(encoding="utf-8"):
+                timing.append(("repair := negotiatedRepair(info)",
+                               "repair := negotiatedRepair(info)\n labProtection(info.ClockRate, uint32(info.PayloadType), repair != nil)"
+                               + ("\n repair = nil" if self.without_repair and self.profile != "parity" else "")))
+                timing.append(("_, _ = writer.Write(&p.Header, p.Payload, attrs)",
+                               "if _, err := writer.Write(&p.Header, p.Payload, attrs); err == nil {labParity(p.MarshalSize())}"))
+            retire = "v.omitted += uint16(remaining)"
+            video_steps = []
+            if retire in (source / "video_track.go").read_text(encoding="utf-8"):
+                video_steps.append((retire, retire + '\n println("lab-retired", now.UnixMilli(), frame.width, remaining)'))
+            if self.profile == "scale":
+                # Suppress only the first reduced picture, including its
+                # retries. Leave the scale notice and return flow intact.
+                video_steps.append(("for index, packet := range packets {",
+                                    "labScale(frame.width, packets[0].Timestamp)\n for index, packet := range packets {"))
+                timing.append(("n, err := writer.Write(h, payload, attrs)",
+                               "if labOmitScale(info.ClockRate, h.Timestamp) {return len(payload), nil}\n"
+                               "n, err := writer.Write(h, payload, attrs)"))
+            if self.profile == "parity":
+                # Only the fixture forces repair, including for the control so
+                # packet selection is identical. Omit parity in the control.
+                timing.append(("n, err := writer.Write(h, payload, attrs)", """
+                    if repair != nil {
+                        p := repair.packet(h, payload, now, epoch)
+                        blocked := labWithhold(h.Timestamp, h.SequenceNumber, p != nil && !h.Marker)
+                        n, err := len(payload), error(nil)
+                        if !blocked { n, err = writer.Write(h, payload, attrs) }
+                        if p != nil && blocked && """ + ("false" if self.without_repair else "true") + """ {
+                            if _, e := writer.Write(&p.Header, p.Payload, attrs); e == nil { labParity(p.MarshalSize()) }
+                        }
+                        return n,err
+                    }
+                    n, err := writer.Write(h, payload, attrs)"""))
+            if video_steps:
+                replace("video_track.go", *video_steps)
+            replace("delivery.go", *timing)
+            feedback = "func (q *videoQuality) adjustIndependent(loss, rtt, buffer, nacks, dropped, load int, automaticResolution bool) {"
+            if feedback in (source / "quality.go").read_text(encoding="utf-8"):
+                replace("quality.go", (feedback, feedback + "\n defer labReceiver(q,loss,rtt,buffer,nacks,dropped,load)"),
+                        ("q.lastKeyframe = now", 'q.lastKeyframe = now\n labRefresh(now)'))
+            replace("recovery.go", ('s.probes[index] = heartbeatProbe{}',
+                                    'fmt.Println("lab-heartbeat", now.UnixMilli(), now.Sub(probe.sent).Milliseconds())\n s.probes[index] = heartbeatProbe{}'))
+            pause = 'func (s *sessionRecovery) pauseDisplay(message string, now time.Time) bool {'
+            display = [(pause, pause + '\n fmt.Println("lab-gate", time.Now().UnixMilli(), message)')]
+            if 'func (d *displayState) trackScale(' in (source / "displays.go").read_text(encoding="utf-8"):
+                display.extend([('d.scaleMarker = fmt.Sprintf("%08x", stamp)',
+                                 'd.scaleMarker = fmt.Sprintf("%08x", stamp)\n fmt.Println("lab-scale", now.UnixMilli(), "sent", d.scaleMarker)'),
+                                ('d.confirmScale(marker)',
+                                 'fmt.Println("lab-scale", time.Now().UnixMilli(), "seen", marker)\n d.confirmScale(marker)')])
+            replace("displays.go", *display)
+        replace("main.go", *changes)
+        config = folder / "overlay.json"
+        config.write_text(json.dumps({"Replace": overlay}), encoding="utf-8")
+        host = folder / "synthetic-host.exe"
+        subprocess.run(["go", "build", "-overlay", str(config), "-o", str(host), "./apps/windows-host/lan"],
+                       cwd=scripts.parent, timeout=180, check=True)
+        return str(host)
+
+    def collect(self, line):
+        if line.startswith("lab-"):
+            if self.marker is not None and line.startswith("lab-marker "):
+                self.marker[0] = int(line.split()[1])
+            self.trace.append(line.strip().split())
+            return True
+        if "Network interrupted" in line or "recovery window expired" in line:
+            self.trace.append(["interrupted", time.time_ns() // 1000000])
+        if "Network recovered" in line:
+            self.trace.append(["resumed", time.time_ns() // 1000000])
+        return False
+
+    def feedback(self, adb, pid, tapped, start, trace, captured=None):
+        if captured is None:
+            output = adb("logcat", "-d", "-b", "main", "--pid=" + pid, "-v", "raw", "RomateMarker:I", "*:S")
+            captured = output.splitlines()
+        events = [tuple(map(int, row.split())) for row in captured if re.fullmatch(r"[01234567] \d+ \d+", row)]
+        startup = [ms for kind, _, ms in events if kind == 5]
+        if len(startup) == 1:
+            print(f"Answer to first video callback: {startup[0]} ms.", flush=True)
+        cursor = [ms for kind, _, ms in events if kind == 6]
+        if cursor:
+            print(f"Click send to cursor acknowledgment: {len(cursor)}/{len(tapped)} matched, "
+                  f"P50/P95/P99 {percentiles(cursor)} ms, excluding video.", flush=True)
+        pictures = [ms for kind, _, ms in events if kind == 7]
+        if pictures:
+            exact = sum(code == 1 for kind, code, _ in events if kind == 7)
+            print(f"Click send to post-input capture callback: {len(pictures)}/{len(tapped)} matched, "
+                  f"{exact} exact, P50/P95/P99 {percentiles(pictures)} ms.", flush=True)
+        protection = adb("logcat", "-d", "-b", "main", "--pid=" + pid, "-v", "raw", "RomateRepair:I", "*:S")
+        repairs = [row for row in protection.splitlines() if re.fullmatch(r"\d+ -?\d+ -?\d+ -?\d+", row)]
+        if repairs:
+            print("Repair (mask: 1 FEC-FR, 2 SDP, 4 capable; received, discarded, NACK):", repairs[-1], flush=True)
+        stamps = {int(row[1]): int(row[2]) for row in self.trace if row[0] == "lab-stamp"}
+        mapped = [stamp in stamps for kind, stamp, _ in events if kind == 4]
+        if mapped:
+            print(f"WebView presentation timestamps matched {sum(mapped)}/{len(mapped)}.", flush=True)
+        if self.profile == "scale":
+            stamps_lost = {int(row[1]) for row in self.trace if row[0] == "lab-scale-lost"}
+            marked = {int(row[3], 16) for row in self.trace if row[0] == "lab-scale" and row[2] == "sent"}
+            seen_stamps = {stamp for kind, stamp, _ in events if kind == 4}
+            if len(stamps_lost) != 1 or not stamps_lost.issubset(marked) or stamps_lost.intersection(seen_stamps):
+                raise RuntimeError("expected one missing, marked automatic scale picture")
+            print("Omitted first scale picture packets including retries:",
+                  sum(row[0] == "lab-scale-lost" for row in self.trace), flush=True)
+        if self.profile == "parity":
+            missed = {int(row[1]) for row in self.trace if row[0] == "lab-withheld"}
+            retry = sum(row[0] == "lab-withheld-again" for row in self.trace)
+            present = {stamp for kind, stamp, _ in events if kind == 4}
+            print(f"Protected frames presented: {len(missed & present)}/{len(missed)}, "
+                  f"retransmissions suppressed: {retry}", flush=True)
+            if len(missed) != 5 or not missed.issubset(stamps):
+                raise RuntimeError("the controlled loss points were not reached")
+        overhead = [round(us / 1000, 2) for kind, _, us in events if kind == 3]
+        if overhead:
+            print("Cumulative sampling cost per response P50/P95/P99", percentiles(overhead), "ms.", flush=True)
+        down, seen, replies, constrained, pending = [], False, [], [], {}
+        details = []
+        last = None
+        for kind, code, sample in events:
+            if kind == 4:
+                if code not in stamps:
+                    continue
+                seen = True
+                code = stamps[code]
+                if code == last:
+                    continue
+                last = code
+                if code not in pending:
+                    continue
+                kind, sample = 1, sample - pending[code][1]
+                if sample < 0 or sample >= 8000:
+                    continue
+            if kind == 0:
+                pending[code] = len(down), sample
+                down.append(code)
+            elif kind == 1 and code in pending:
+                i, _ = pending.pop(code)
+                replies.append(sample)
+                if (trace or self.profile == "roam") and i < len(tapped):
+                    details.append((tapped[i] - start, sample))
+                if i < len(tapped) and start + 16000 <= tapped[i] < start + 42000:
+                    constrained.append(sample)
+            elif kind == 2:
+                seen = True
+        print(f"Touch to decoded marker: {len(replies)}/{len(down)} responses, "
+              f"P50/P95/P99 {percentiles(replies)} ms, seconds 16-42 n={len(constrained)} "
+              f"{percentiles(constrained)} ms.", flush=True)
+        if trace:
+            print("Matched taps (elapsed ms, feedback ms):", details, flush=True)
+        if self.profile == "roam":
+            # Separate the repeated constrained periods from the uncongested
+            # intervals. The last cycle can be incomplete in a soak run.
+            for lower, upper, name in ((16000, 42000, "slow"), (58000, 68000, "burst")):
+                sent = sum(lower <= (at - start) % 90000 < upper for at in tapped)
+                received = [delay for at, delay in details if lower <= at % 90000 < upper]
+                print(f"All roam {name} windows: {len(received)}/{sent} replies, "
+                      f"feedback P50/P95/P99 {percentiles(received)} ms.", flush=True)
+        expected = [1 + (5 * i % 14) for i in range(len(tapped))]
+        if not seen or down != expected or not replies:
+            raise RuntimeError(f"invalid feedback marker sequence: {len(down)} pointers for {len(tapped)} taps, "
+                               f"first codes={down[:8]}, marker detected={seen}")
+        if len(replies) < .90 * len(tapped):
+            raise RuntimeError("fewer than 90 percent of taps had a distinct decoded marker")
+
+    def exercise(self, adb, host, nodes, pattern, seconds=70, trace=False, adb_device=None):
+        pid = adb("shell", "pidof", "org.romate.probe").strip() if self.marker is not None else ""
+        sizes = re.findall(r"(\d+)x(\d+)", adb("shell", "wm", "size"))
+        width, height = map(int, sizes[-1])
+        start = int(next(row[1] for row in self.trace if row[0] == "lab-frame"))
+        tapped, decoded = [], []
+        done = threading.Event()
+
+        def watch():
+            # The marker verifies decoder progress. Avoid accessibility sweeps
+            # while collecting touch-to-frame latency.
+            if self.marker is not None:
+                return
+            while not done.is_set():
+                try:
+                    for node in nodes():
+                        match = pattern.search(node.get("text", ""))
+                        if match:
+                            decoded.append((time.time_ns() // 1000000, *map(int, match.groups())))
+                            break
+                except Exception:
+                    # The emulator can return an incomplete accessibility tree during resize.
+                    pass
+                done.wait(1)
+
+        # A long session can overwrite the first markers in logcat. Drain
+        # only this disposable process's numeric marker tag while it runs.
+        capture, captured = None, None
+        if self.marker is not None and seconds > 150:
+            if not adb_device or not pid.isdecimal():
+                raise RuntimeError("Expected a single isolated feedback process")
+            captured = []
+            capture = subprocess.Popen([*adb_device, "logcat", "-b", "main", "--pid=" + pid,
+                                        "-v", "raw", "RomateMarker:I", "*:S"], stdout=subprocess.PIPE,
+                                       encoding="utf8", errors="replace")
+
+            def collect_markers():
+                for row in capture.stdout:
+                    if len(captured) < 200000 and re.fullmatch(r"[01234567] \d{1,10} \d{1,15}\s*", row):
+                        captured.append(row.strip())
+
+            reader = threading.Thread(target=collect_markers, daemon=True)
+            reader.start()
+        watcher = threading.Thread(target=watch, daemon=True)
+        watcher.start()
+        try:
+            while time.time_ns() // 1000000 - start < seconds * 1000 and host.poll() is None:
+                # Never ask for stale actions to be replayed during a deliberate outage.
+                if self.profile in ("outage", "blackout") and time.time_ns() // 1000000 - start >= 20200 and (
+                        not any(x[0] == "resumed" for x in self.trace)
+                        or time.time_ns() // 1000000 - next(x[1] for x in self.trace if x[0] == "resumed") < 2000):
+                    time.sleep(.1)
+                    continue
+                x = width // 2
+                if self.marker is not None:
+                    x = width * (3 + 2 * (5 * len(tapped) % 14)) // 32
+                tapped.append(time.time_ns() // 1000000)
+                adb("shell", "input", "tap", str(x), str(height // 2))
+                time.sleep(0.65)
+            if self.marker is not None:
+                time.sleep(1.5)
+        finally:
+            done.set()
+            watcher.join(32)
+            if capture is not None:
+                stopped = capture.poll() is not None
+                if not stopped:
+                    capture.terminate()
+                capture.wait(timeout=6)
+                reader.join(6)
+                capture.stdout.close()
+                if stopped or reader.is_alive() or not captured or len(captured) >= 200000:
+                    raise RuntimeError("Incomplete long-session marker capture")
+        if watcher.is_alive():
+            raise RuntimeError("accessibility polling did not finish")
+        events = self.trace.copy()
+        rows = lambda key: [row for row in events if row[0] == key]
+        downs = [int(row[1]) for row in rows("lab-button") if row[2:] == ["0", "true"]]
+        ups = [int(row[1]) for row in rows("lab-button") if row[2:] == ["0", "false"]]
+        queue = [int(row[2]) for row in rows("lab-queue") if start + 16000 <= int(row[1]) < start + 42000]
+        drops = max(int(row[4]) for row in rows("lab-queue"))
+        rtt = [int(row[2]) for row in rows("lab-heartbeat")]
+        during = [row for row in decoded if start + 16000 <= row[0] < start + 42000]
+        after = [row for row in decoded if row[0] >= start + 42000]
+        interruptions = len(rows("interrupted"))
+        if self.profile == "ackgap":
+            gaps = [int(row[1]) for row in rows("lab-gap")]
+            print("Isolated return drops (elapsed ms):", gaps, flush=True)
+            if len(gaps) != 12:
+                raise RuntimeError("missing isolated return-path drops")
+        if self.profile in ("blackout", "duplex", "return", "roam", "ackgap"):
+            upstream = rows("lab-return")
+            if not upstream or max(int(row[3]) for row in upstream) < 100:
+                raise RuntimeError("Missing return-path evidence")
+            waits = [int(row[2]) for row in upstream if start + 16000 <= int(row[1]) < start + 42000]
+            print(f"Return path: {max(int(r[3]) for r in upstream)} delivered, "
+                  f"{max(int(r[4]) for r in upstream)} dropped, "
+                  f"seconds 16-42 queue P50/P95/P99 {percentiles(waits)} ms.", flush=True)
+        parity = rows("lab-parity")
+        print("FlexFEC: negotiated", any(row[1] == "true" for row in rows("lab-protection")),
+              "disabled" if self.without_repair else "automatic", "packets", len(parity),
+              "RTP bytes", sum(int(p[2]) for p in parity), flush=True)
+        if self.profile in ("edge", "wideedge"):
+            trigger = rows("lab-collapse")
+            if len(trigger) != 1:
+                raise RuntimeError("No large picture available to trigger the configured mid-frame cliff")
+            print(f"Mid-frame cliff at {(int(trigger[0][1]) - start) / 1000:.3f}s, "
+                  f"source bytes {trigger[0][2]}, prefix {trigger[0][3]} bytes.", flush=True)
+        if trace:
+            print("Host startup relative to first encoded frame (ms):",
+                  [(row[1], int(row[2]) - start) for row in rows("lab-start")])
+            print("Scale events (elapsed ms, event, RTP):", [(int(row[1]) - start, *row[2:]) for row in rows("lab-scale")])
+            print("Refresh requested (elapsed ms):", [int(row[1]) - start for row in rows("lab-refresh")])
+            print("Retired pictures (elapsed ms, width, remaining packets):",
+                  [(int(row[1]) - start, int(row[2]), int(row[3])) for row in rows("lab-retired")])
+            print("Decoder: second loss rttMs bufferMs nacks dropped load encoderLimited rate fps resolution")
+            for row in rows("lab-receiver"):
+                print("Decoder:", (int(row[1]) - start) // 1000, *row[2:])
+            print("Feedback (elapsed ms, received, reported, estimate, pace, age, train age, in-flight bytes):",
+                  [tuple(map(int, row[1:])) for row in rows("lab-train")])
+            print("Trace: second frames totalBytes maxFrame width peakQueueMs cumulativeDrops "
+                  "estKbps paceKbps capKbps commandHex")
+            bins = {}
+            for row in events:
+                if row[0] in ("lab-frame", "lab-queue", "lab-quality"):
+                    bins.setdefault((int(row[1])-start)//1000, []).append(row)
+            for second, samples in sorted(bins.items()):
+                frames = [row for row in samples if row[0] == "lab-frame"]
+                sizes = [int(row[4]) for row in frames]
+                queues = [row for row in samples if row[0] == "lab-queue"]
+                quality = [row for row in samples if row[0] == "lab-quality"]
+                print("Trace:", second, len(frames), sum(sizes), max(sizes, default=0), frames[-1][2] if frames else "-",
+                      max((int(row[2]) for row in queues), default=0), queues[-1][4] if queues else "-",
+                      " ".join(quality[-1][2:5]) if quality else "- - -",
+                      ",".join(row[5] for row in quality if len(row) > 5))
+        full = max(int(row[2]) for row in rows("lab-frame"))
+        resumed = next(((int(row[1]) - start - 42000) / 1000 for row in rows("lab-frame")
+                        if int(row[1]) >= start + 42000 and int(row[2]) == full), None)
+        if resumed is not None:
+            print(f"First source frame at max observed width {full} after second 42: {resumed:.2f} s.", flush=True)
+        print(f"Profile {self.profile}: {len(tapped)} taps, {len(downs)} downs, {len(ups)} ups, "
+              f"{interruptions} interruptions, {drops} emulated UDP drops, "
+              f"P50/P95/P99 outbound queue {percentiles(queue)} ms, heartbeat RTT {percentiles(rtt)} ms.", flush=True)
+        print("Display gates (seconds):", [(round((int(x[1])-start)/1000, 3), x[2]) for x in rows("lab-gate")])
+        print("Source size changes (seconds, width):", [(round((int(b[1])-start)/1000, 3), int(b[2]))
+              for a, b in zip(rows("lab-frame"), rows("lab-frame")[1:]) if a[2] != b[2]])
+        print("Decoded [seconds, width, height, frames]:", [(round((t-start)/1000, 1), w, h, n)
+                                                            for t, w, h, n in decoded], flush=True)
+        if trace:
+            if self.marker is not None:
+                codes = [int(row[1]) for row in rows("lab-marker")]
+                matched = match_host_taps(tapped, downs, ups, codes)
+                print("Unmatched host taps (elapsed ms):", [t - start for i, t in enumerate(tapped) if i not in matched])
+            else:
+                matched = dict(enumerate(zip(downs, ups)))
+            print("Input at host (tap elapsed ms, ADB to down ms, ADB to up ms):",
+                  [(tapped[i] - start, down - tapped[i], up - tapped[i]) for i, (down, up) in matched.items() if i < len(tapped)],
+                  flush=True)
+        if self.marker is not None:
+            self.feedback(adb, pid, tapped, start, trace, captured)
+        if not queue or not rtt or (self.marker is None and (
+                len(during) < 2 or during[-1][3] <= during[0][3] or not after or after[-1][3] <= during[-1][3])):
+            raise RuntimeError("no continuous decoder, transport or heartbeat evidence")
+        if self.profile in ("outage", "blackout"):
+            if interruptions != 1 or len(rows("resumed")) != 1:
+                raise RuntimeError("did not recover once from the deliberate interruption")
+            recovery = rows("resumed")[0][1] - start - 25500
+            print(f"Host recovery after the simulated outage: {recovery} ms.", flush=True)
+            if recovery < 0 or recovery > 10000 or not downs or downs[-1] < start + 42000:
+                raise RuntimeError("input failed to resume on the recovered path")
+        elif interruptions:
+            raise RuntimeError("input or weak transport interrupted sharing")
+        if host.poll() is not None:
+            raise RuntimeError("host stopped sharing")
+        if len(downs) != len(tapped) or len(downs) != len(ups) or len(tapped) < 32:
+            raise RuntimeError("missing or repeated click in the simulated input sink")
+        if self.marker is not None and [int(row[1]) for row in rows("lab-marker")] != [
+                1 + (5 * i % 14) for i in range(len(tapped))]:
+            raise RuntimeError("the input sink received the wrong tap coordinates")
+        latencies = [down - tap for tap, down, up in zip(tapped, downs, ups) if tap <= down <= up]
+        ordered = [row[2:] for row in rows("lab-button")]
+        if len(latencies) != len(tapped) or ordered != [["0", "true"], ["0", "false"]] * len(tapped):
+            raise RuntimeError("out-of-order press/release")
+        held = [up - down for down, up in zip(downs, ups)]
+        print(f"Mock button held P50/P95/P99 {percentiles(held)} ms, max {max(held)} ms.", flush=True)
+        print(f"ADB dispatch to mock press including ADB overhead P50/P95/P99 {percentiles(latencies)} ms.", flush=True)
+        print("ADB dispatch to mock release including ADB overhead P50/P95/P99",
+              percentiles([up - tap for up, tap in zip(ups, tapped)]), "ms.", flush=True)

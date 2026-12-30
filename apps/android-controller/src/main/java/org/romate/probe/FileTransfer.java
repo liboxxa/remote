@@ -27,6 +27,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -37,7 +38,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class FileTransfer {
     private static final int OPEN = 471;
     private static final int SAVE = 472;
-    private static final int LIMIT = 128 * 1024 * 1024;
+    private static final int COMPATIBLE_LIMIT = 128 * 1024 * 1024;
+    private static final int MAX_FILES = 32;
+    private static final long RESERVE = 32L * 1024 * 1024;
     private static final int BLOCK = 16000;
     private static final AtomicBoolean CLEANED = new AtomicBoolean();
 
@@ -66,6 +69,9 @@ final class FileTransfer {
     private ProgressBar progress;
     private int size;
     private int offset;
+    private int limit = COMPATIBLE_LIMIT;
+    private ArrayDeque<Uri> batch;
+    private int batchSize;
 
     FileTransfer(Activity owner, WebView receiver, SessionAppearance appearance, Runnable pickerExpired) {
         this.owner = owner;
@@ -84,6 +90,7 @@ final class FileTransfer {
 
     Button button() { return button; }
     boolean isPicking() { return picker != 0; }
+    boolean busy() { return isPicking() || pending != null || batch != null || !transferId.isEmpty(); }
 
     void start(int generation) {
         stop();
@@ -102,6 +109,8 @@ final class FileTransfer {
 
     private void clear() {
         epoch = "";
+        batch = null;
+        limit = COMPATIBLE_LIMIT;
         phase = transferId = name = status = "";
         size = offset = 0;
         synchronized (this) {
@@ -131,7 +140,17 @@ final class FileTransfer {
         primary.setOnClickListener(view -> action());
         addButton(panel, primary);
         cancel = appearance.button("取消传输", false, true);
-        cancel.setOnClickListener(view -> invoke("cancel", transferId, null, null));
+        cancel.setOnClickListener(view -> {
+            batch = null;
+            if (!transferId.isEmpty()) {
+                invoke("cancel", transferId, null, null);
+            } else {
+                if (pending != null) pending.set(true);
+                pending = null;
+                status = "已取消传输。";
+                render();
+            }
+        });
         addButton(panel, cancel);
         dialog = new AlertDialog.Builder(owner).setTitle("文件传输").setView(panel)
                 .setNegativeButton("关闭", null).create();
@@ -155,17 +174,17 @@ final class FileTransfer {
     private void render() {
         boolean request = phase.equals("request");
         boolean received = phase.equals("received");
-        boolean active = !transferId.isEmpty();
+        boolean active = !transferId.isEmpty() || batch != null;
         button.setText(request ? "接收文件" : received ? "保存文件" : "文件");
         if (dialog == null) return;
-        statusView.setText(status);
-        statusView.setVisibility(status.isEmpty() ? android.view.View.GONE : android.view.View.VISIBLE);
+        String prefix = batch != null && batchSize > 1 ? (batchSize - batch.size()) + "/" + batchSize + "  " : "";
+        statusView.setText(status.isEmpty() ? "最多选择 32 个文件，单个" + limitText() + "，接收方逐个确认。" : prefix + status);
         primary.setText(request ? "接收文件" : received ? "保存到本机" : "发送文件");
         primary.setVisibility(!active || request || received ? android.view.View.VISIBLE : android.view.View.GONE);
         primary.setEnabled(pending == null && !isPicking());
         cancel.setVisibility(active ? android.view.View.VISIBLE : android.view.View.GONE);
-        cancel.setEnabled(pending == null && !isPicking());
-        cancel.setText(request ? "拒绝" : received ? "丢弃" : "取消传输");
+        cancel.setEnabled((pending == null || batch != null) && !isPicking());
+        cancel.setText(request ? "拒绝" : received ? "丢弃" : batch != null && !batch.isEmpty() ? "取消整批" : "取消传输");
         progress.setVisibility(phase.equals("progress") ? android.view.View.VISIBLE : android.view.View.GONE);
         progress.setProgress(size == 0 ? 100 : Math.round(100f * offset / size));
     }
@@ -173,10 +192,14 @@ final class FileTransfer {
     private void action() {
         if (epoch.isEmpty() || pending != null || isPicking()) return;
         if (phase.equals("request")) {
+            if (owner.getCacheDir().getUsableSpace() < size + RESERVE) {
+                notice("手机可用空间不足，无法接收此文件。");
+                return;
+            }
             invoke("accept", transferId, null, null);
         } else if (phase.equals("received")) {
             choose(SAVE);
-        } else if (transferId.isEmpty()) {
+        } else if (transferId.isEmpty() && batch == null) {
             choose(OPEN);
         }
     }
@@ -185,6 +208,7 @@ final class FileTransfer {
         var intent = new Intent(request == OPEN ? Intent.ACTION_OPEN_DOCUMENT : Intent.ACTION_CREATE_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE).setType(request == OPEN ? "*/*" : "application/octet-stream");
         if (request == SAVE) intent.putExtra(Intent.EXTRA_TITLE, name);
+        else intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
         var activity = owner.getPackageManager().resolveActivity(intent,
                 PackageManager.MATCH_SYSTEM_ONLY | PackageManager.MATCH_DEFAULT_ONLY);
         if (activity == null) {
@@ -221,12 +245,32 @@ final class FileTransfer {
         picker = 0;
         exitPicker();
         Uri uri = data != null ? data.getData() : null;
-        if (result == Activity.RESULT_OK && uri != null && "content".equals(uri.getScheme()) && !epoch.isEmpty()) {
-            if (request == OPEN && transferId.isEmpty()) prepare(uri);
-            else if (request == SAVE && phase.equals("received")) save(uri);
+        if (result == Activity.RESULT_OK && data != null && !epoch.isEmpty()) {
+            if (request == OPEN && transferId.isEmpty()) beginBatch(data);
+            else if (request == SAVE && phase.equals("received") && uri != null && "content".equals(uri.getScheme())) save(uri);
         }
         render();
         return true;
+    }
+
+    private String limitText() { return limit == Integer.MAX_VALUE ? "小于 2 GiB" : "最多 128 MiB"; }
+
+    private void beginBatch(Intent data) {
+        var selection = data.getClipData();
+        int count = selection == null ? 1 : selection.getItemCount();
+        if (count < 1 || count > MAX_FILES) { notice("一次最多选择 32 个文件。"); return; }
+        var selected = new ArrayDeque<Uri>();
+        for (int i = 0; i < count; ++i) {
+            Uri uri = selection == null ? data.getData() : selection.getItemAt(i).getUri();
+            if (uri == null || !"content".equals(uri.getScheme()) || selected.contains(uri)) {
+                notice("请选择有效且不重复的文件。");
+                return;
+            }
+            selected.add(uri);
+        }
+        batchSize = selected.size();
+        batch = selected;
+        prepare(batch.removeFirst());
     }
 
     private void exitPicker() {
@@ -246,12 +290,16 @@ final class FileTransfer {
         var job = new AtomicBoolean();
         pending = job;
         status = "正在读取所选文件…";
+        phase = "";
+        int maximum = limit;
+        String description = limitText();
         int generation = session;
         worker.execute(() -> {
             File file = null;
             try {
                 String title = documentName(uri);
                 file = stage();
+                long capacity = Math.min(maximum, file.getUsableSpace() - RESERVE);
                 var digest = sha256();
                 int count = 0;
                 try (var input = owner.getContentResolver().openInputStream(uri);
@@ -259,8 +307,8 @@ final class FileTransfer {
                     if (input == null) throw new IOException("input");
                     byte[] block = new byte[32768];
                     for (int length; (length = input.read(block)) != -1; ) {
+                        if (job.get() || length > capacity - count) throw new IOException("size");
                         count += length;
-                        if (job.get() || count > LIMIT) throw new IOException("size");
                         output.write(block, 0, length);
                         digest.update(block, 0, length);
                     }
@@ -271,7 +319,7 @@ final class FileTransfer {
                 ui.post(() -> prepared(job, generation, source, title, length, sha));
             } catch (IOException | RuntimeException error) {
                 if (file != null) file.delete();
-                ui.post(() -> jobFailed(job, "无法读取所选文件，单个文件最多 128 MiB。"));
+                ui.post(() -> jobFailed(job, "请检查文件和手机可用空间，单个文件" + description + "。"));
             }
         });
     }
@@ -293,9 +341,13 @@ final class FileTransfer {
         pending = null;
         String id = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
         synchronized (this) { files.put(id, source); }
+        transferId = id;
         var details = new JSONObject(Map.of("name", title, "size", length, "digest", digest));
         invoke("send", id, details, () -> {
             remove(generation, id);
+            if (!transferId.equals(id)) return;
+            transferId = "";
+            batch = null;
             status = "无法发送所选文件，请检查文件名。";
             render();
         });
@@ -336,6 +388,7 @@ final class FileTransfer {
     private void jobFailed(AtomicBoolean job, String message) {
         if (pending != job) return;
         pending = null;
+        batch = null;
         status = message;
         render();
         notice(message);
@@ -361,21 +414,27 @@ final class FileTransfer {
     }
 
     @JavascriptInterface
-    public void state(int id, String value) {
+    public void state(int id, String value, int maximum) {
         if (value == null || !(value.isEmpty() || validID(value))) return;
         ui.post(() -> {
             if (id != session || value.equals(epoch)) return;
             clear();
             epoch = value;
+            if (maximum == Integer.MAX_VALUE) limit = maximum;
             if (!epoch.isEmpty()) button.setVisibility(android.view.View.VISIBLE);
         });
     }
 
     @JavascriptInterface
     public void event(int id, String lease, String type, String key, String title, int total, int sent) {
-        if (!validID(key) || title == null || title.length() > 128 || total < 0 || total > LIMIT || sent < 0 || sent > total) return;
+        if (!validID(key) || title == null || title.length() > 128 || total < 0 || sent < 0 || sent > total) return;
         ui.post(() -> {
-            if (id != session || epoch.isEmpty() || !epoch.equals(lease)) return;
+            if (id != session || epoch.isEmpty() || !epoch.equals(lease) || total > limit) return;
+            if (type.equals("request") && batch != null) {
+                invoke("cancel", key, null, null);
+                return;
+            }
+            if (!type.equals("request") && !transferId.equals(key)) return;
             switch (type) {
                 case "request" -> status = title + " · " + fileSize(total);
                 case "offered" -> status = "等待 Windows 接收 · " + title;
@@ -396,6 +455,15 @@ final class FileTransfer {
                 offset = sent;
             } else {
                 transferId = name = "";
+                if (type.equals("sent") && batch != null && !batch.isEmpty()) {
+                    var queued = batch;
+                    ui.postDelayed(() -> {
+                        if (batch == queued && id == session && epoch.equals(lease) && transferId.isEmpty()) {
+                            prepare(batch.removeFirst());
+                            render();
+                        }
+                    }, 1250);
+                } else batch = null;
             }
             render();
             if (type.equals("request") && dialog == null) notice("收到文件传输请求。");
@@ -404,12 +472,13 @@ final class FileTransfer {
     }
 
     @JavascriptInterface
-    public synchronized boolean begin(int id, String key) {
-        if (id != session || !validID(key) || files.containsKey(key)) return false;
+    public synchronized boolean begin(int id, String key, int expected) {
+        if (id != session || !validID(key) || files.containsKey(key) || expected < 0) return false;
         File path = null;
         try {
             path = stage();
             var file = new CacheFile(path);
+            file.expected = expected;
             file.output = new FileOutputStream(path);
             file.digest = sha256();
             files.put(key, file);
@@ -440,7 +509,7 @@ final class FileTransfer {
         if (file == null || file.output == null || data == null || data.length() > 21336) return false;
         try {
             byte[] bytes = Base64.decode(data, Base64.NO_WRAP);
-            if (bytes.length == 0 || bytes.length > BLOCK || file.length + bytes.length > LIMIT) return false;
+            if (bytes.length == 0 || bytes.length > BLOCK || bytes.length > file.expected - file.length) return false;
             file.output.write(bytes);
             file.digest.update(bytes);
             file.length += bytes.length;
@@ -453,7 +522,7 @@ final class FileTransfer {
     @JavascriptInterface
     public synchronized boolean verify(int id, String key, String digest) {
         var file = id == session ? files.get(key) : null;
-        if (file == null || file.output == null || !hex(file.digest.digest()).equals(digest)) return false;
+        if (file == null || file.output == null || file.length != file.expected || !hex(file.digest.digest()).equals(digest)) return false;
         try {
             file.output.getFD().sync();
             file.output.close();
@@ -498,6 +567,7 @@ final class FileTransfer {
         FileOutputStream output;
         MessageDigest digest;
         int length;
+        int expected;
         volatile boolean verified;
 
         CacheFile(File path) { this.path = path; }

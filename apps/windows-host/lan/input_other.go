@@ -7,6 +7,10 @@ import (
 	"errors"
 )
 
+var previewScreen previewSource
+
+func localInputTick() uint64 { return 0 }
+
 func openDesktopInput(context.Context, context.CancelFunc) (inputDevice, error) {
 	return nil, errors.New("desktop keyboard and mouse require Windows")
 }

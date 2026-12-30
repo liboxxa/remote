@@ -42,15 +42,20 @@ def verify(args, route):
         certificate = subprocess.check_output(["pwsh", "-NoProfile", "-File",
             str(ROOT / "scripts/New-SignalingTestCertificate.ps1"), "-Address", address, "-Directory", folder],
             text=True, encoding="utf-8", creationflags=subprocess.CREATE_NO_WINDOW).strip()
-        options = ["--restart-ports"]
+        options = ["--wifi-roam" if args.wifi_roam else "--restart-ports"]
         if route != "direct":
             port = available_port(address)
             env.update(ROMATE_TURN_URLS=f"turn:{address}:{port}?transport={route}",
                        ROMATE_TURN_SECRET=secrets.token_urlsafe(32))
             relay = stack.enter_context(fixture(args.relay, env, "-listen", f"{address}:{port}"))
-            options = ["--restart-relay", route]
-            if route == "udp":
+            if not args.wifi_roam:
+                options = ["--select-relay" if args.manual_route else "--restart-relay", route]
+            if args.manual_route:
+                options += ["--route-rounds", str(args.route_rounds)]
+            if route == "udp" and not (args.manual_route or args.wifi_roam):
                 options += ["--turn-udp-port", str(port)]
+        if args.synthetic:
+            options += ["--synthetic-wan"]
         endpoint = f"{address}:{available_port(address)}"
         server = stack.enter_context(fixture(args.signaling, env, "-listen", endpoint,
             "-cert", certificate, "-key", str(Path(folder) / "server-key.pem")))
@@ -80,13 +85,24 @@ def main():
     parser.add_argument("--relay", type=Path, default=ROOT / "out/windows/Release/romate-test-turn.exe")
     parser.add_argument("--serial", default="emulator-5586")
     parser.add_argument("--route", choices=("direct", "udp", "tcp", "all"), default="all")
+    parser.add_argument("--synthetic", action="store_true", help="use synthetic moving text and an inert input device")
+    parser.add_argument("--manual-route", action="store_true", help="exercise both directions of the Android route picker")
+    parser.add_argument("--wifi-roam", action="store_true", help="switch the API 35 test AVD from Wi-Fi to mobile and back")
+    parser.add_argument("--route-rounds", type=int, choices=range(1, 11), default=1)
     args = parser.parse_args()
+    if args.wifi_roam and (not args.synthetic or args.manual_route):
+        parser.error("--wifi-roam requires --synthetic and automatic ICE")
+    if args.route_rounds > 1 and not args.manual_route:
+        parser.error("--route-rounds requires --manual-route")
+    if args.manual_route and (not args.synthetic or args.route == "direct"):
+        parser.error("--manual-route requires --synthetic and a TURN transport")
     if not any(args.address in ipaddress.ip_network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")):
         parser.error("Use a local private IPv4 address reachable from the test emulator")
     if not args.serial.startswith("emulator-") or subprocess.check_output(
             ["adb", "-s", args.serial, "emu", "avd", "name"], timeout=8, text=True).splitlines()[0] != "RomateLanApi35":
         parser.error("Use the dedicated RomateLanApi35 test AVD")
-    for route in (("direct", "udp", "tcp") if args.route == "all" else (args.route,)):
+    routes = ("udp", "tcp") if args.manual_route else ("direct", "udp", "tcp")
+    for route in (routes if args.route == "all" else (args.route,)):
         verify(args, route)
 
 

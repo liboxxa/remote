@@ -84,6 +84,7 @@ func (state *updateMaintenance) pause() bool {
 type desktopOptions struct {
 	Address           string `json:"address"`
 	Signal            string `json:"signal"`
+	Proxy             string `json:"proxy"`
 	Certificate       string `json:"certificate"`
 	DeviceDir         string `json:"deviceDir"`
 	Directory         bool   `json:"directory"`
@@ -175,7 +176,7 @@ func startDesktopSession(ctx context.Context, input *bufio.Reader, report hostEv
 	if options.Audio {
 		audio = filepath.Join(folder, "romate-audio-capture.exe")
 	}
-	return run(ctx, options.Address, options.Signal, options.Certificate, filepath.Join(folder, "romate-nvenc-probe.exe"),
+	return run(ctx, options.Address, options.Signal, options.Certificate, options.Proxy, filepath.Join(folder, "romate-nvenc-probe.exe"),
 		audio, false, options.Control, options.Directory, device, input, report, options.Clipboard, options.Files)
 }
 

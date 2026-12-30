@@ -31,6 +31,7 @@ const (
 )
 
 var (
+	queryInputTick    = windows.NewLazySystemDLL("kernel32.dll").NewProc("QueryPerformanceCounter")
 	user32            = windows.NewLazySystemDLL("user32.dll")
 	sendInput         = user32.NewProc("SendInput")
 	asyncKeyState     = user32.NewProc("GetAsyncKeyState")
@@ -57,6 +58,14 @@ var (
 	monitorInfo       = user32.NewProc("GetMonitorInfoW")
 	moduleHandle      = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetModuleHandleW")
 )
+
+func localInputTick() uint64 {
+	var tick uint64
+	if ok, _, _ := queryInputTick.Call(uintptr(unsafe.Pointer(&tick))); ok == 0 {
+		return 0
+	}
+	return tick
+}
 
 type nativeMouse struct {
 	x, y              int32
@@ -217,6 +226,12 @@ func sendDesktop(events []nativeInput) (int, error) {
 	count, _, callErr := sendInput.Call(uintptr(len(events)), uintptr(unsafe.Pointer(&events[0])),
 		unsafe.Sizeof(events[0]))
 	runtime.KeepAlive(events)
+	// UIPI and other OS policies can refuse the complete batch. Never
+	// change privileges or target, or replay a rejected action. A desktop
+	// transition or any partial send still requires full cleanup.
+	if count == 0 && len(events) != 0 && defaultInputDesktop() {
+		return 0, errInputRefused
+	}
 	if int(count) != len(events) {
 		return int(count), fmt.Errorf("SendInput inserted %d of %d events (%v)", count, len(events), callErr)
 	}
@@ -240,7 +255,7 @@ func (w *windowsInput) key(code byte, down bool) (bool, error) {
 	}
 	var flags uint32
 	switch code {
-	case 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2d, 0x2e, 0xa3, 0xa5:
+	case 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2d, 0x2e, 0x5b, 0xa3, 0xa5:
 		flags = keyExtended
 	}
 	if !down {
@@ -248,6 +263,22 @@ func (w *windowsInput) key(code byte, down bool) (bool, error) {
 	}
 	count, err := sendDesktop([]nativeInput{keyboard(uint16(code), 0, flags)})
 	return count == 1, err
+}
+
+func (w *windowsInput) shortcut(code byte) (int, error) {
+	if code != 'D' && code != 0x09 {
+		return 0, errInputPacket
+	}
+	// Do not combine with or release a key held by the local user.
+	for _, key := range [...]byte{code, 0x5b, 0x5c, 0x10, 0x11, 0x12} {
+		if isDown(key) {
+			return 0, nil
+		}
+	}
+	return sendDesktop([]nativeInput{
+		keyboard(0x5b, 0, keyExtended), keyboard(uint16(code), 0, 0),
+		keyboard(uint16(code), 0, keyUp), keyboard(0x5b, 0, keyExtended|keyUp),
+	})
 }
 
 func (w *windowsInput) button(button byte, down bool, at *inputPoint) (bool, error) {

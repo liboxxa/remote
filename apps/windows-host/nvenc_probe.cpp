@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "desktop_scaler.h"
+#include "frame_clock.h"
 #include "gdi_capture.h"
 #include "software_h264.h"
 
@@ -106,11 +107,12 @@ struct Quality {
 
 constexpr std::array qualities{
     Quality{1'000'000, 15}, Quality{2'200'000, 24}, Quality{4'000'000, 30},
-    Quality{14'000'000, 120}, Quality{8'000'000, 60},
+    Quality{14'000'000, 120}, Quality{8'000'000, 60}, Quality{14'000'000, 144},
 };
 constexpr unsigned defaultQuality = 2;
 constexpr unsigned highRefreshQuality = 3;
 constexpr unsigned fullHDQuality = 4;
+constexpr unsigned fps144Quality = 5;
 constexpr unsigned fullHDMode = 1;
 constexpr unsigned highRefreshMode = 2;
 constexpr unsigned ultraHDMode = 8;
@@ -118,6 +120,16 @@ constexpr unsigned quadHDMode = 32;
 constexpr unsigned ultraHD60Mode = 64;
 constexpr unsigned ultraHD120Mode = 512;
 constexpr unsigned quadHD120Mode = 1024;
+constexpr unsigned compactMode = 4096;
+constexpr unsigned fps144Mode = 8192;
+constexpr unsigned colorCapMode = 1u << 17;
+constexpr unsigned colorActiveMode = 1u << 18;
+constexpr unsigned wideRateMode = 1u << 19;
+constexpr unsigned av1CapMode = 1u << 20;
+constexpr unsigned av1ActiveMode = 1u << 21;
+constexpr unsigned hevcCapMode = 1u << 23;
+constexpr unsigned hevcActiveMode = 1u << 24;
+constexpr unsigned captureClockMode = 1u << 26;
 constexpr unsigned large120Mode = quadHD120Mode | ultraHD120Mode;
 constexpr unsigned supports120Mode = highRefreshMode | large120Mode;
 constexpr unsigned supports60Mode = fullHDMode | quadHDMode | ultraHD60Mode;
@@ -159,6 +171,7 @@ struct StreamQuality {
     unsigned fps = defaultQuality;
     unsigned resolution = 2;
     unsigned ceiling = 0;
+    bool wide = false;
     bool operator==(const StreamQuality&) const = default;
 };
 
@@ -169,7 +182,7 @@ HANDLE qualityPipe() {
 }
 
 void readCommands(HANDLE input, unsigned modes, bool independent, bool resize, StreamQuality& requested,
-                  bool& forceIdr, bool& automatic, bool& stable) {
+                  bool& forceIdr, bool& automatic, bool& stable, unsigned& ratePrefix) {
     DWORD available = 0;
     if (!input || !PeekNamedPipe(input, nullptr, 0, nullptr, &available, nullptr) || !available) {
         return;
@@ -183,19 +196,40 @@ void readCommands(HANDLE input, unsigned modes, bool independent, bool resize, S
     if (ReadFile(input, buffer.data(), std::min(available, static_cast<DWORD>(buffer.size())), &received, nullptr)) {
         for (DWORD index = 0; index < received; ++index) {
             const char command = buffer[index];
+            const unsigned prefix = ratePrefix;
+            ratePrefix = 0;
+            if ((modes & wideRateMode) && command >= 1 && command <= 4) {
+                // The prefix and continuation may cross a pipe read boundary.
+                ratePrefix = static_cast<unsigned>(command);
+                continue;
+            }
             if (independent && (static_cast<unsigned char>(command) & 0x80u)) {
                 // Private pipe only. Zero restores the selected tier. The first
                 // 16 Mbps use quarter-Mbps steps, above that whole Mbps.
                 const auto limit = static_cast<unsigned char>(command) & 0x7fu;
-                requested.ceiling = limit <= 64 ? limit * 250'000u : (limit - 48u) * 1'000'000u;
+                if (prefix != 0) {
+                    const unsigned mbps = (prefix - 1u) * 128u + limit;
+                    if (mbps > 0 && mbps <= 500) {
+                        requested.wide = true;
+                        requested.ceiling = mbps * 1'000'000u;
+                    }
+                } else {
+                    requested.wide = false;
+                    requested.ceiling = limit <= 64 ? limit * 250'000u : (limit - 48u) * 1'000'000u;
+                }
             } else if (command >= '0' && command <= '4' && supported(command - '0')) {
                 requested.rate = requested.fps = static_cast<unsigned>(command - '0');
             } else if (independent && command >= 'A' && command <= 'E' && supported(command - 'A')) {
                 requested.rate = static_cast<unsigned>(command - 'A');
             } else if (independent && command >= 'F' && command <= 'J' && supported(command - 'F')) {
                 requested.fps = static_cast<unsigned>(command - 'F');
+            } else if (independent && (modes & fps144Mode) && command == 'P') {
+                // Cadence only. The bitrate table has no entry at index 5.
+                requested.fps = fps144Quality;
             } else if (resize && command >= 'K' && command <= 'M') {
                 requested.resolution = static_cast<unsigned>(command - 'K');
+            } else if (resize && (modes & compactMode) && command == 'N') {
+                requested.resolution = 3;
             } else if (command == 'i') {
                 forceIdr = true;
             } else if (independent && (command == 'g' || command == 'r')) {
@@ -218,6 +252,10 @@ FrameSize fitStream(FrameSize size, FrameSize limit) {
 
 FrameSize scaledStream(FrameSize size, unsigned resolution) {
     if (resolution == 2) return size;
+    if (resolution == 3) {
+        const unsigned divisor = size.width >= 3200 || size.height >= 1800 ? 4u : 3u;
+        return {(size.width / divisor) & ~1u, (size.height / divisor) & ~1u};
+    }
     const auto width = (resolution == 0 ? size.width / 2 : size.width * 2 / 3) & ~1u;
     const auto height = (resolution == 0 ? size.height / 2 : size.height * 2 / 3) & ~1u;
     return {width, height};
@@ -254,9 +292,12 @@ void beginStream(FrameSize size, bool adaptive, unsigned modes, bool idlePacing,
 
 void writeAccessUnit(const void* data, std::uint32_t bytes, std::optional<unsigned> quality,
                      std::optional<std::uint32_t> idleGapMicros, std::optional<unsigned> appliedRate,
-                     std::optional<unsigned> resolution, FrameSize size) {
+                     std::optional<unsigned> resolution, FrameSize size, int encoderFailure,
+                     std::optional<std::uint64_t> captureTick) {
     if (!bytes || bytes > 1024 * 1024) {
-        throw std::runtime_error("Encoded frame exceeds stream limit");
+        // Close the pipe before writing any part of this access unit. Use
+        // the normal backend fallback instead of ending the approved session.
+        throw StreamFailure(encoderFailure, "Invalid encoded frame length");
     }
     writeWord(bytes);
     if (quality) {
@@ -272,6 +313,10 @@ void writeAccessUnit(const void* data, std::uint32_t bytes, std::optional<unsign
         writeWord(*resolution);
         writeWord(size.width);
         writeWord(size.height);
+        if (captureTick) {
+            writeWord(static_cast<std::uint32_t>(*captureTick));
+            writeWord(static_cast<std::uint32_t>(*captureTick >> 32));
+        }
     }
     std::cout.write(static_cast<const char*>(data), bytes);
     std::cout.flush();
@@ -450,7 +495,7 @@ struct NvSession {
     NV_ENC_CONFIG config{};
     NV_ENC_INITIALIZE_PARAMS init{};
     void* encoder = nullptr;
-    std::array<NV_ENC_REGISTERED_PTR, 3> resources{};
+    std::array<NV_ENC_REGISTERED_PTR, 4> resources{};
     NV_ENC_OUTPUT_PTR output = nullptr;
 
     ~NvSession() {
@@ -471,7 +516,11 @@ void applyRate(NV_ENC_CONFIG& config, Quality quality) {
     rate.averageBitRate = quality.bitrate;
     rate.maxBitRate = quality.bitrate;
     // Keep the burst budget below the host's one-MiB access-unit limit even at 15 FPS.
-    rate.vbvBufferSize = std::min(quality.bitrate * 3 / quality.fps, 7'500'000u);
+    // A one-frame Main buffer contains the refresh burst when a desktop
+    // changes size. Preserve the established H.264 quality setting.
+    const auto frames = IsEqualGUID(config.profileGUID, NV_ENC_AV1_PROFILE_MAIN_GUID) ||
+        IsEqualGUID(config.profileGUID, NV_ENC_HEVC_PROFILE_MAIN_GUID) ? 1u : 3u;
+    rate.vbvBufferSize = std::min(quality.bitrate * frames / quality.fps, 7'500'000u);
     rate.vbvInitialDelay = rate.vbvBufferSize;
 }
 
@@ -487,17 +536,38 @@ Quality streamQuality(unsigned modes, unsigned rate, unsigned fps) {
 
 Quality effectiveQuality(unsigned modes, const StreamQuality& settings) {
     auto quality = streamQuality(modes, settings.rate, settings.fps);
-    if (settings.rate == 0 && settings.resolution < 2) {
-        const auto divisor = settings.resolution == 0 ? 8u : 3u;
+    if (settings.rate == 0 && settings.resolution != 2) {
+        const auto divisor = settings.resolution == 3 ? 16u : settings.resolution == 0 ? 8u : 3u;
         quality.bitrate = std::max(180'000u, quality.bitrate / divisor);
     }
-    if (settings.ceiling) quality.bitrate = std::min(quality.bitrate, settings.ceiling);
+    if (settings.wide && (modes & wideRateMode) && settings.resolution == 2) {
+        const unsigned top = modes & supports120Mode ? highRefreshQuality :
+            modes & supports60Mode ? fullHDQuality : defaultQuality;
+        const unsigned profileLimit = modes & colorActiveMode ? 500'000'000u : 240'000'000u;
+        if (settings.rate == top)
+            quality.bitrate = std::min({settings.ceiling, profileLimit, quality.fps * 5'000'000u});
+    } else if (settings.ceiling) quality.bitrate = std::min(quality.bitrate, settings.ceiling);
+    // HEVC Main tier level 5.1 is limited to 40 Mbps at 4K60.
+    if (modes & hevcActiveMode) quality.bitrate = std::min(quality.bitrate, 40'000'000u);
     return quality;
 }
 
 bool reconfigure(NvSession& session, Quality quality, FrameSize size) {
     auto config = session.config;
     applyRate(config, quality);
+    if (IsEqualGUID(config.profileGUID, NV_ENC_AV1_PROFILE_MAIN_GUID)) {
+        // On very small per-pixel budgets NVENC can overshoot a 4K AV1
+        // refresh by more than a MiB. Bound quantizer selection until the
+        // picture shrinks or bandwidth returns. Simply clearing enableMinQP
+        // leaves the old floor active on some drivers.
+        auto& rate = config.rcParams;
+        const bool constrained = rate.vbvBufferSize * 48u <= size.width * size.height;
+        if (constrained || rate.enableMinQP) {
+            const unsigned floor = constrained ? 254u : 1u;
+            rate.enableMinQP = 1;
+            rate.minQP = {floor, floor, floor};
+        }
+    }
     NV_ENC_RECONFIGURE_PARAMS params{};
     params.version = NV_ENC_RECONFIGURE_PARAMS_VER;
     params.reInitEncodeParams = session.init;
@@ -548,13 +618,27 @@ void openSession(NvSession& session, HMODULE library, ID3D11Device* device) {
     checkNv(session.api.nvEncOpenEncodeSessionEx(&open, &session.encoder), "open session");
 }
 
-int encoderCap(NvSession& session, NV_ENC_CAPS query) {
+int encoderCap(NvSession& session, NV_ENC_CAPS query, const GUID& codec = NV_ENC_CODEC_H264_GUID) {
     NV_ENC_CAPS_PARAM params{};
     params.version = NV_ENC_CAPS_PARAM_VER;
     params.capsToQuery = query;
     int value = 0;
-    return session.api.nvEncGetEncodeCaps(session.encoder, NV_ENC_CODEC_H264_GUID, &params, &value)
+    return session.api.nvEncGetEncodeCaps(session.encoder, codec, &params, &value)
         == NV_ENC_SUCCESS ? value : 0;
+}
+
+bool supportsMain(NvSession& session, FrameSize size, FrameSize minimum, const GUID& codec, NV_ENC_LEVEL level) {
+    const auto cap = [&](NV_ENC_CAPS query) { return encoderCap(session, query, codec); };
+    if (cap(NV_ENC_CAPS_LEVEL_MAX) < level ||
+        cap(NV_ENC_CAPS_WIDTH_MAX) < static_cast<int>(size.width) ||
+        cap(NV_ENC_CAPS_HEIGHT_MAX) < static_cast<int>(size.height) ||
+        cap(NV_ENC_CAPS_WIDTH_MIN) > static_cast<int>(minimum.width) ||
+        cap(NV_ENC_CAPS_HEIGHT_MIN) > static_cast<int>(minimum.height) ||
+        !cap(NV_ENC_CAPS_SUPPORT_DYN_RES_CHANGE) || !cap(NV_ENC_CAPS_SUPPORT_DYN_BITRATE_CHANGE)) return false;
+    std::array<NV_ENC_BUFFER_FORMAT, 32> formats{};
+    std::uint32_t count{};
+    return session.api.nvEncGetInputFormats(session.encoder, codec, formats.data(), static_cast<std::uint32_t>(formats.size()), &count) == NV_ENC_SUCCESS &&
+        count <= formats.size() && std::find(formats.begin(), formats.begin() + count, pixelFormat) != formats.begin() + count;
 }
 
 bool supportsFormat(NvSession& session, FrameSize profile, unsigned fps, NV_ENC_LEVEL level) {
@@ -566,14 +650,17 @@ bool supportsFormat(NvSession& session, FrameSize profile, unsigned fps, NV_ENC_
         encoderCap(session, NV_ENC_CAPS_SUPPORT_DYN_BITRATE_CHANGE) != 0;
 }
 
-void initializeEncoder(NvSession& session, FrameSize size, bool streaming, unsigned modes, bool resize) {
+void initializeEncoder(NvSession& session, FrameSize size, bool streaming, unsigned modes, bool resize, bool color,
+                       const GUID& codec) {
+    const bool av1 = IsEqualGUID(codec, NV_ENC_CODEC_AV1_GUID);
+    const bool hevc = IsEqualGUID(codec, NV_ENC_CODEC_HEVC_GUID);
     const auto& presetGuid = modes & large120Mode ? NV_ENC_PRESET_P2_GUID : streaming ? NV_ENC_PRESET_P5_GUID : NV_ENC_PRESET_P4_GUID;
     NV_ENC_PRESET_CONFIG preset{};
     preset.version = NV_ENC_PRESET_CONFIG_VER;
     preset.presetCfg.version = NV_ENC_CONFIG_VER;
     checkNv(session.api.nvEncGetEncodePresetConfigEx(
-                session.encoder, NV_ENC_CODEC_H264_GUID, presetGuid,
-                NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY, &preset), "query H.264 preset");
+                session.encoder, codec, presetGuid,
+                NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY, &preset), "query video preset");
     preset.presetCfg.frameIntervalP = 1;
     preset.presetCfg.rcParams.enableLookahead = 0;
     preset.presetCfg.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CONSTQP;
@@ -581,29 +668,52 @@ void initializeEncoder(NvSession& session, FrameSize size, bool streaming, unsig
 
     if (streaming) {
         auto& config = preset.presetCfg;
-        config.profileGUID = NV_ENC_H264_PROFILE_BASELINE_GUID;
+        config.profileGUID = av1 ? NV_ENC_AV1_PROFILE_MAIN_GUID :
+            hevc ? NV_ENC_HEVC_PROFILE_MAIN_GUID :
+            color ? NV_ENC_H264_PROFILE_HIGH_444_GUID : NV_ENC_H264_PROFILE_BASELINE_GUID;
         // Normal refresh remains time-based at two seconds. Allow a longer GOP
         // only when the host receives continuous healthy decoder feedback.
-        config.gopLength = modes & supports120Mode ? 720 : modes & supports60Mode ? 360 : 180;
+        config.gopLength = modes & fps144Mode ? 864 : modes & supports120Mode ? 720 : modes & supports60Mode ? 360 : 180;
         config.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;
-        if (modes && !(modes & large120Mode) && encoderCap(session, NV_ENC_CAPS_SUPPORT_TEMPORAL_AQ)) {
+        if (modes && !(modes & large120Mode) && encoderCap(session, NV_ENC_CAPS_SUPPORT_TEMPORAL_AQ, codec)) {
             config.rcParams.enableTemporalAQ = 1;
         }
         applyRate(config, streamQuality(modes, defaultQuality, defaultQuality));
-        auto& h264 = config.encodeCodecConfig.h264Config;
-        h264.level = modes & ultraHD120Mode ? NV_ENC_LEVEL_H264_60 :
-            modes & (ultraHD60Mode | quadHD120Mode) ? NV_ENC_LEVEL_H264_52 :
-            modes & (highRefreshMode | quadHDMode | ultraHDMode) ? NV_ENC_LEVEL_H264_51 :
-            modes & fullHDMode ? NV_ENC_LEVEL_H264_42 : NV_ENC_LEVEL_H264_31;
-        h264.idrPeriod = config.gopLength;
-        h264.repeatSPSPPS = 1;
-        h264.entropyCodingMode = NV_ENC_H264_ENTROPY_CODING_MODE_CAVLC;
+        if (av1) {
+            auto& main = config.encodeCodecConfig.av1Config;
+            main.level = modes & (quadHDMode | ultraHDMode) ? NV_ENC_LEVEL_AV1_52 : NV_ENC_LEVEL_AV1_41;
+            main.tier = NV_ENC_TIER_AV1_0;
+            main.idrPeriod = config.gopLength;
+            main.repeatSeqHdr = 1;
+            main.chromaFormatIDC = 1;
+        } else if (hevc) {
+            auto& main = config.encodeCodecConfig.hevcConfig;
+            main.level = modes & (quadHDMode | ultraHDMode) ? NV_ENC_LEVEL_HEVC_51 : NV_ENC_LEVEL_HEVC_41;
+            main.tier = NV_ENC_TIER_HEVC_MAIN;
+            main.idrPeriod = config.gopLength;
+            main.repeatSPSPPS = 1; // VPS, SPS and PPS on every IDR.
+            main.chromaFormatIDC = 1;
+        } else {
+            auto& h264 = config.encodeCodecConfig.h264Config;
+            h264.level = modes & ultraHD120Mode ? NV_ENC_LEVEL_H264_60 :
+                modes & (ultraHD60Mode | quadHD120Mode) ? NV_ENC_LEVEL_H264_52 :
+                modes & (highRefreshMode | quadHDMode | ultraHDMode) ? NV_ENC_LEVEL_H264_51 :
+                modes & fullHDMode ? NV_ENC_LEVEL_H264_42 : NV_ENC_LEVEL_H264_31;
+            if (modes & fps144Mode) {
+                h264.level = modes & ultraHDMode ? NV_ENC_LEVEL_H264_61 :
+                    (modes & quadHDMode) && size.height > 1440 ? NV_ENC_LEVEL_H264_60 : NV_ENC_LEVEL_H264_52;
+            }
+            h264.idrPeriod = config.gopLength;
+            h264.repeatSPSPPS = 1;
+            if (color) h264.chromaFormatIDC = 3;
+            h264.entropyCodingMode = color ? NV_ENC_H264_ENTROPY_CODING_MODE_CABAC : NV_ENC_H264_ENTROPY_CODING_MODE_CAVLC;
+        }
     }
 
     session.config = preset.presetCfg;
     auto& init = session.init;
     init.version = NV_ENC_INITIALIZE_PARAMS_VER;
-    init.encodeGUID = NV_ENC_CODEC_H264_GUID;
+    init.encodeGUID = codec;
     init.presetGUID = presetGuid;
     init.tuningInfo = NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;
     init.encodeWidth = size.width;
@@ -618,7 +728,7 @@ void initializeEncoder(NvSession& session, FrameSize size, bool streaming, unsig
     init.frameRateDen = 1;
     init.enablePTD = 1;
     init.encodeConfig = &session.config;
-    checkNv(session.api.nvEncInitializeEncoder(session.encoder, &init), "initialize H.264");
+    checkNv(session.api.nvEncInitializeEncoder(session.encoder, &init), "initialize video encoder");
 }
 
 NV_ENC_REGISTERED_PTR registerTexture(NvSession& session, ID3D11Texture2D* texture, FrameSize size) {
@@ -655,7 +765,8 @@ struct EncodeSurface {
 
 PacketResult encode(NvSession& session, unsigned frame, FrameSize size, unsigned surface, bool streaming,
                     std::optional<unsigned> quality, bool forceIdr, std::optional<std::uint32_t> idleGapMicros,
-                    std::optional<unsigned> appliedRate, std::optional<unsigned> resolution) {
+                    std::optional<unsigned> appliedRate, std::optional<unsigned> resolution,
+                    std::optional<std::uint64_t> captureTick) {
     NV_ENC_MAP_INPUT_RESOURCE mapped{};
     mapped.version = NV_ENC_MAP_INPUT_RESOURCE_VER;
     mapped.registeredResource = session.resources[surface];
@@ -687,7 +798,7 @@ PacketResult encode(NvSession& session, unsigned frame, FrameSize size, unsigned
     }
     if (streaming) {
         writeAccessUnit(bitstream.bitstreamBufferPtr, bitstream.bitstreamSizeInBytes,
-                        quality, idleGapMicros, appliedRate, resolution, size);
+                        quality, idleGapMicros, appliedRate, resolution, size, nvencFailureExit, captureTick);
     }
     return {bitstream.bitstreamSizeInBytes, bitstream.pictureType == NV_ENC_PIC_TYPE_IDR};
 }
@@ -755,7 +866,7 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
     const bool quadHDRequested = independent && requestedMode(L"ROMATE_VIDEO_QHD");
     const bool resizeRequested = independent && streaming && requestedMode(L"ROMATE_VIDEO_RESOLUTION");
     ComPtr<ID3D11Texture2D> desktopCopy;
-    std::array<EncodeSurface, 3> surfaces;
+    std::array<EncodeSurface, 4> surfaces;
     NvSession session;
     if (!software) openSession(session, library.get(), device.Get());
     FrameSize quadLimit = quadHDRequested && requestedMode(L"ROMATE_VIDEO_QHD1600")
@@ -886,6 +997,22 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
     const FrameSize limit = modes & ultraHDMode ? ultraHDSize : modes & quadHD120Mode ? quadLimit120 : modes & quadHDMode ? quadLimit :
         modes ? fullHDSize : FrameSize{1280, 720};
     const FrameSize size = streaming ? fitStream(desktopSize, limit) : desktopSize;
+    // Refine the already validated 120 Hz format. Do not infer 144 Hz
+    // from the lower display mode or raise the Media Foundation ceiling.
+    if (!software && independent && (modes & supports120Mode) && requestedMode(L"ROMATE_VIDEO_HFR144") &&
+        (!desktop || desktopRefresh >= 143)) {
+        const int maxLevel = encoderCap(session, NV_ENC_CAPS_LEVEL_MAX);
+        bool capable = false;
+        if (modes & ultraHD120Mode) {
+            capable = requestedMode(L"ROMATE_VIDEO_UHD144") && maxLevel >= NV_ENC_LEVEL_H264_61;
+        } else if (modes & quadHD120Mode) {
+            capable = requestedMode(L"ROMATE_VIDEO_QHD144") && maxLevel >= NV_ENC_LEVEL_H264_52 &&
+                (size.height <= 1440 || (requestedMode(L"ROMATE_VIDEO_QHD1600_144") && maxLevel >= NV_ENC_LEVEL_H264_60));
+        } else if (modes & fullHDMode) {
+            capable = maxLevel >= NV_ENC_LEVEL_H264_52;
+        }
+        if (capable) modes |= fps144Mode;
+    }
     const auto smallest = scaledStream(size, 0);
     const bool resize = resizeRequested && (software ? smallest.width >= 64 && smallest.height >= 64 :
         encoderCap(session, NV_ENC_CAPS_SUPPORT_DYN_RES_CHANGE) != 0 &&
@@ -910,11 +1037,43 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
         desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         checkWin(device->CreateTexture2D(&desc, nullptr, &desktopCopy), "create full-size GPU texture");
     }
+    const bool colorCap = !software && resize && modes && enabled(L"ROMATE_VIDEO_COLOR_CAP") &&
+        encoderCap(session, NV_ENC_CAPS_SUPPORT_YUV444_ENCODE) > 0;
+    const bool color = colorCap && enabled(L"ROMATE_VIDEO_COLOR");
+    const bool large = (modes & (quadHDMode | ultraHDMode)) != 0;
+    const bool probeMain = !software && resize && (modes & (fullHDMode | quadHDMode | ultraHDMode));
+    const bool av1Cap = probeMain &&
+        enabled(L"ROMATE_VIDEO_AV1_CAP") && (!large || enabled(L"ROMATE_VIDEO_AV1_LARGE")) &&
+        supportsMain(session, size, smallest, NV_ENC_CODEC_AV1_GUID, large ? NV_ENC_LEVEL_AV1_52 : NV_ENC_LEVEL_AV1_41);
+    const bool hevcCap = probeMain &&
+        enabled(L"ROMATE_VIDEO_HEVC_CAP") && (!large || enabled(L"ROMATE_VIDEO_HEVC_LARGE")) &&
+        supportsMain(session, size, smallest, NV_ENC_CODEC_HEVC_GUID, large ? NV_ENC_LEVEL_HEVC_51 : NV_ENC_LEVEL_HEVC_41);
+    const bool av1 = av1Cap && !color && enabled(L"ROMATE_VIDEO_AV1");
+    const bool hevc = hevcCap && !color && !av1 && enabled(L"ROMATE_VIDEO_HEVC");
+    const auto& activeCodec = av1 ? NV_ENC_CODEC_AV1_GUID : hevc ? NV_ENC_CODEC_HEVC_GUID : NV_ENC_CODEC_H264_GUID;
     if (!software) {
-        initializeEncoder(session, size, streaming, modes, resize);
+        // Level 6.1 UHD144 is rejected by drivers that accept UHD120 with
+        // High 4:4:4 Predictive. Only this combination loses the last tier.
+        if (color && (modes & ultraHDMode)) modes &= ~fps144Mode;
+        // The Main decoder probe covers the regular tiers up to 60 Hz.
+        if (av1 || hevc) modes &= ~(supports120Mode | fps144Mode);
+        initializeEncoder(session, size, streaming, modes, resize, color, activeCodec);
         createBitstream(session);
     }
-    for (unsigned tier = resize ? 0 : 2; tier <= 2; ++tier) {
+    const auto compactSize = scaledStream(size, 3);
+    const bool compact = resize && enabled(L"ROMATE_VIDEO_COMPACT") && (modes & (quadHDMode | ultraHDMode)) &&
+        (size.width >= 2400 || size.height >= 1400) && compactSize.width >= 64 && compactSize.height >= 64 &&
+        (software || (compactSize.width >= static_cast<UINT>(std::max(2, encoderCap(session, NV_ENC_CAPS_WIDTH_MIN, activeCodec))) &&
+                      compactSize.height >= static_cast<UINT>(std::max(2, encoderCap(session, NV_ENC_CAPS_HEIGHT_MIN, activeCodec)))));
+    const bool wide = !av1 && !hevc && !software && resize && (modes & (quadHDMode | ultraHDMode | highRefreshMode)) &&
+        enabled(L"ROMATE_VIDEO_WIDE_RATE") && encoderCap(session, NV_ENC_CAPS_SUPPORT_DYN_BITRATE_CHANGE);
+    const bool captureClock = resize && requestedMode(L"ROMATE_VIDEO_CAPTURE_CLOCK");
+    const unsigned pipeModes = modes | (captureClock ? captureClockMode : 0u) |
+        (compact ? compactMode : 0u) | (wide ? wideRateMode : 0u) |
+        (av1Cap ? av1CapMode : 0u) | (av1 ? av1ActiveMode : 0u) |
+        (hevcCap ? hevcCapMode : 0u) | (hevc ? hevcActiveMode : 0u) |
+        (colorCap ? colorCapMode : 0u) | (color ? colorActiveMode : 0u);
+    for (unsigned tier = resize ? 0 : 2; tier <= (compact ? 3u : 2u); ++tier) {
         auto& target = surfaces[tier];
         target.size = scaledStream(size, tier);
         if (gdi) continue;
@@ -939,7 +1098,7 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
     if (streaming) {
         if (software) std::cerr << "Video encoder: Windows Media Foundation\n";
         wroteHeader = true;
-        beginStream(size, commands != nullptr, modes, idlePacing, independent, resize);
+        beginStream(size, commands != nullptr, pipeModes, idlePacing, independent, resize);
     }
     const auto timer = std::unique_ptr<std::remove_pointer_t<HANDLE>, decltype(&CloseHandle)>(
         modes ? CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
@@ -953,8 +1112,10 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
     auto lastIdle = start;
     auto lastChange = start;
     auto lastEncoded = start;
-    std::chrono::nanoseconds lastInterval{}, clockDebt{};
+    std::chrono::nanoseconds lastInterval{};
+    FrameClock mediaClock;
     StreamQuality requested;
+    unsigned ratePrefix = 0;
     auto attempted = requested;
     auto applied = requested;
     bool forceIdr = streaming;
@@ -962,17 +1123,17 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
         bool resized = false;
         if (streaming) {
             waitUntil(nextFrame, timer.get());
-            readCommands(commands, modes, independent, resize, requested, forceIdr, automatic, stable);
+            readCommands(commands, pipeModes, independent, resize, requested, forceIdr, automatic, stable, ratePrefix);
             if (requested != attempted) {
                 const bool newRateTarget = requested.rate != attempted.rate || requested.resolution != attempted.resolution;
                 attempted = requested;
-                const auto quality = effectiveQuality(modes, requested);
+                const auto quality = effectiveQuality(pipeModes, requested);
                 const auto target = surfaces[requested.resolution].size;
                 const bool changeSize = requested.resolution != applied.resolution;
                 bool accepted = false;
                 if (requested != applied) {
                     if (!changeSize && requested.fps == applied.fps &&
-                        quality.bitrate == effectiveQuality(modes, applied).bitrate) {
+                        quality.bitrate == effectiveQuality(pipeModes, applied).bitrate) {
                         // A changing network ceiling above the selected tier costs no encoder restart.
                         accepted = true;
                     } else if (!software) {
@@ -1009,6 +1170,10 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
         if (streaming) {
             nextFrame = std::max(nextFrame + frameInterval, Clock::now());
         }
+        // Compare only within this Windows system. A capture that started
+        // before the click cannot establish a post-input video boundary.
+        LARGE_INTEGER captureStart{};
+        if (captureClock) QueryPerformanceCounter(&captureStart);
         bool updated = true;
         if (gdi) {
             const auto& source = display->description;
@@ -1065,32 +1230,19 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
         }
         std::optional<std::uint32_t> idleGapMicros;
         if (idlePacing || independent) {
-            auto extra = std::chrono::nanoseconds::zero();
+            idleGapMicros = 0;
             if (frames) {
                 const auto late = std::chrono::duration_cast<std::chrono::nanoseconds>(now - lastEncoded) - lastInterval;
-                if (skipped) {
-                    extra = late;
-                    clockDebt = {};
-                } else if (independent) {
-                    // Slow encoding or a backed-up pipe can miss the target at any cadence.
-                    // Absorb normal scheduler jitter before advancing the RTP clock.
-                    clockDebt = std::max(-frameInterval, clockDebt + late);
-                    if (clockDebt > frameInterval * 2) {
-                        extra = clockDebt;
-                        clockDebt = {};
-                    }
-                } else {
-                    clockDebt = {};
-                }
+                idleGapMicros = mediaClock.advance(late, frameInterval, nextFrame - now, skipped, independent);
             }
-            const auto micros = std::chrono::duration_cast<std::chrono::microseconds>(extra).count();
-            idleGapMicros = static_cast<std::uint32_t>(std::clamp<std::int64_t>(micros, 0, 10'000'000));
         }
         skipped = false;
         lastEncoded = now;
         lastInterval = frameInterval;
         const auto fpsTier = commands ? std::optional{applied.fps} : std::nullopt;
         const auto rateTier = independent ? std::optional{applied.rate} : std::nullopt;
+        std::optional<std::uint64_t> captureTick;
+        if (captureClock) captureTick = updated ? static_cast<std::uint64_t>(captureStart.QuadPart) : 0;
         PacketResult packet;
         if (software) {
             SoftwareH264Packet frame;
@@ -1103,13 +1255,14 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
             }
             const auto length = static_cast<std::uint32_t>(frame.bytes.size());
             writeAccessUnit(frame.bytes.data(), length, fpsTier, idleGapMicros, rateTier,
-                            resize ? std::optional{applied.resolution} : std::nullopt, surface.size);
+                            resize ? std::optional{applied.resolution} : std::nullopt, surface.size,
+                            mfBackend ? mfHardwareFailureExit : 1, captureTick);
             packet = {length, frame.idr};
         } else {
             context->Flush();
             packet = encode(session, frames, surface.size, applied.resolution, streaming,
                             fpsTier, forceIdr, idleGapMicros, rateTier,
-                            resize ? std::optional{applied.resolution} : std::nullopt);
+                            resize ? std::optional{applied.resolution} : std::nullopt, captureTick);
         }
         if (packet.idr) {
             lastIdr = Clock::now();
@@ -1120,7 +1273,7 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
         ++frames;
     }
     if (frames == 0 || idrFrames == 0) {
-        throw std::runtime_error("NVENC produced no H.264 IDR frame");
+        throw std::runtime_error("NVENC produced no independent picture");
     }
     NV_ENC_PIC_PARAMS end{};
     end.version = NV_ENC_PIC_PARAMS_VER;

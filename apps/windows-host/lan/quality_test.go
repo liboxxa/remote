@@ -326,6 +326,158 @@ func TestDecoderPressurePreservesBitrate(t *testing.T) {
 	}
 }
 
+func TestViewportScalesOnlyAutomaticVideo(t *testing.T) {
+	now := time.Unix(1300, 0)
+	q := newVideoQuality()
+	q.settingsFrame(2, 2, videoIndependent|videoResize|videoUltraHD|videoCompact)
+	frame := videoFrameInfo{encoderTimed: true, width: 3840, height: 2160, resolution: 2}
+	check := func(want int) {
+		t.Helper()
+		_, got := q.resolutionFrame(frame, time.Second/30)
+		if got != want {
+			t.Fatalf("viewport %d target %d want %d", q.viewport, got, want)
+		}
+	}
+	for _, invalid := range []string{"", "-64", "64.0", "01280", "0", "8256", "+768", "769", "x"} {
+		q.command("viewport/"+invalid, now)
+		check(2)
+	}
+	q.command("viewport/768", now)
+	check(0)
+	q.command("resolution/2", now)
+	check(2)
+	q.command("resolution/a", now)
+	check(0)
+	q.command("viewport/1920", now)
+	q.spatial.tier = 2
+	check(1)
+	q.command("viewport/3840", now)
+	q.spatial.tier = 2
+	check(2)
+	q.command("viewport/640", now)
+	q.fpsChoice = '2'
+	check(2)
+	q.fpsChoice, q.rateChoice = 'a', '1'
+	check(2)
+	q.rateChoice, q.compact = 'a', true
+	check(3)
+	q.compact = false
+	q.settingsFrame(2, 2, videoIndependent|videoResize|videoQuadHD)
+	q.spatial.tier = 2
+	check(1)
+	q.settingsFrame(2, 2, videoIndependent|videoResize|videoFullHD)
+	q.spatial.tier = 2
+	check(2)
+}
+
+func TestInteractiveUHDSenderBacklog(t *testing.T) {
+	for _, mode := range []string{"active", "idle", "cadence", "manual", "single", "sparse", "zoom", "bad-rate"} {
+		t.Run(mode, func(t *testing.T) {
+			now := time.Unix(1700, 0)
+			q := newVideoQuality()
+			q.settingsFrame(2, 2, videoIndependent|videoResize|videoUltraHD)
+			q.budget.kbps = 14500
+			switch mode {
+			case "manual":
+				q.resolution = '2'
+			case "cadence":
+				q.fpsChoice = '2'
+			case "zoom":
+				q.detailUntil = now.Add(6 * time.Second)
+			case "bad-rate":
+				q.budget.kbps = 0
+			}
+			for i := range 3 {
+				if mode == "single" && i > 0 {
+					break
+				}
+				if mode == "sparse" {
+					now = now.Add(1400 * time.Millisecond)
+				}
+				if mode != "idle" {
+					q.lastInteraction.Store(now.UnixMilli())
+				}
+				q.budget.measured = now
+				next := now.Add(180 * time.Millisecond)
+				q.sentLargePicture(now, next)
+				now = next
+			}
+			q.lastFeedback = now
+			if mode != "active" {
+				if q.visibleTier() != 2 {
+					t.Fatal("premature downscale")
+				}
+				return
+			}
+			if q.visibleTier() != 1 {
+				t.Fatal("repeated large refreshes blocked live input")
+			}
+			q.lastFeedback = now.Add(5 * time.Second)
+			if q.visibleTier() != 2 {
+				t.Fatal("detail was withheld after input stopped")
+			}
+		})
+	}
+}
+
+func TestInteractiveUHDRelievesBusyDecoderWithoutChangingManualChoices(t *testing.T) {
+	for _, scenario := range []string{"active", "idle", "manual-rate", "manual-size", "manual-fps", "stale", "slow", "short"} {
+		t.Run(scenario, func(t *testing.T) {
+			now := time.Unix(1700, 0)
+			q := newVideoQuality()
+			q.settingsFrame(2, 2, videoIndependent|videoResize|videoUltraHD)
+			q.fpsTarget = autoVideoTier{tier: qualityLow}
+			q.retryFPSAfter = now.Add(15 * time.Second)
+			q.budget.kbps = 51000
+			switch scenario {
+			case "manual-rate":
+				q.rateChoice = '1'
+			case "manual-size":
+				q.resolution = '2'
+			case "manual-fps":
+				q.fpsChoice = '0'
+			case "slow":
+				q.budget.kbps = 8000
+			}
+			for i := range 4 {
+				if scenario != "idle" {
+					q.lastInteraction.Store(now.UnixMilli())
+				}
+				if scenario != "stale" {
+					q.budget.measured = now
+				}
+				if scenario == "short" && i >= 2 {
+					q.command("net/0/30/8/0/0/300", now)
+				} else {
+					q.command("net/0/30/8/0/0/810", now)
+				}
+				if i < 2 && q.spatial.tier != 2 {
+					t.Fatal("a brief load spike should not resize")
+				}
+				now = now.Add(time.Second)
+			}
+			if scenario != "active" {
+				if q.spatial.tier != 2 {
+					t.Fatal("unexpected automatic resize")
+				}
+				return
+			}
+			if q.spatial.tier != 1 || q.resizeHold == 0 {
+				t.Fatal("no headroom for improving interaction cadence")
+			}
+			for range 6 {
+				q.lastInteraction.Store(now.UnixMilli())
+				q.budget.measured = now
+				q.command("net/0/30/8/0/0/250", now)
+				now = now.Add(time.Second)
+			}
+			if q.fpsTarget.tier != qualityHigh || q.spatial.tier != 1 {
+				t.Fatal("clean feedback did not recover cadence before the next resize")
+			}
+		})
+	}
+}
+
 func TestDecoderLoadGatesUpgradesWithoutDegradingCleanDetail(t *testing.T) {
 	const modes = videoIndependent | videoResize | videoFullHD
 	q := newVideoQuality()
@@ -413,6 +565,28 @@ func TestFixedSizeEncoderCanLowerAutomaticFPS(t *testing.T) {
 	}
 	if q.target != qualityHigh || q.fpsTarget.tier != 1 {
 		t.Fatalf("missed fixed-size encoder overload: rate=%d fps=%d", q.target, q.fpsTarget.tier)
+	}
+}
+
+func TestRouteChangeKeepsManualQuality(t *testing.T) {
+	q := newVideoQuality()
+	q.frame(qualityHigh, videoHighRefresh)
+	q.command("set/3", time.Now())
+	q.startConservatively()
+	if _, tier, _, auto := q.frame(quality120, videoHighRefresh); tier != quality120 || auto || q.initialLow() {
+		t.Fatalf("lost pinned legacy settings on ICE restart: tier=%d auto=%t", tier, auto)
+	}
+	q = newVideoQuality()
+	const modes = videoIndependent | videoFullHD | videoResize
+	q.settingsFrame(2, 2, modes)
+	q.command("settings/1/4", time.Now())
+	q.command("resolution/2", time.Now())
+	q.startConservatively()
+	if _, rate, fps, _, auto := q.settingsFrame(4, 1, modes); rate != 1 || fps != 4 || auto || q.initialLow() {
+		t.Fatalf("lost independent settings on ICE restart: rate=%d fps=%d auto=%t", rate, fps, auto)
+	}
+	if _, tier := q.resolutionFrame(videoFrameInfo{encoderTimed: true}, time.Second/60); tier != 2 {
+		t.Fatal("lost pinned resolution on ICE restart")
 	}
 }
 

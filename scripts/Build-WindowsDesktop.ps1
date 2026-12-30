@@ -12,6 +12,11 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$parsedVersion = [version]$Version
+if ($parsedVersion.Major -gt 255 -or $parsedVersion.Minor -gt 255 -or $parsedVersion.Build -gt 65535 -or
+    $parsedVersion.ToString(3) -cne $Version) {
+    throw 'Version must fit the Windows Installer major, minor and build fields.'
+}
 $framework = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319'
 $source = Join-Path $PSScriptRoot '../apps/windows-host/desktop'
 $destination = New-Item -ItemType Directory -Path $OutputDirectory -Force
@@ -45,7 +50,7 @@ try {
 } finally { $sdk.Dispose() }
 $binary = Join-Path $destination.FullName $(if ($Smoke) { 'Romate.DesktopSmoke.exe' } else { 'Romate.exe' })
 $references = @('System.Web.Extensions.dll', 'System.Windows.Forms.dll', 'System.Drawing.dll', 'System.Xaml.dll', 'System.Security.dll',
-    'WPF/WindowsBase.dll', 'WPF/PresentationCore.dll', 'WPF/PresentationFramework.dll',
+    'System.IO.Compression.dll', 'WPF/WindowsBase.dll', 'WPF/PresentationCore.dll', 'WPF/PresentationFramework.dll',
     'WPF/UIAutomationClient.dll', 'WPF/UIAutomationTypes.dll')
 $target = if ($Smoke) { '/target:exe' } else { '/target:winexe' }
 $compilerArguments = @('/nologo', $target, '/platform:x64', '/optimize+', '/codepage:65001', "/out:$binary")
@@ -54,7 +59,7 @@ foreach ($name in 'Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.Wpf.
     $compilerArguments += '/reference:' + (Join-Path $destination.FullName $name)
 }
 $receiver = Join-Path $PSScriptRoot '../apps/android-controller/src/main/assets'
-foreach ($asset in 'receiver.html','receiver.css','receiver.js','receiver-stats.js','desktop-input.js','file-transfer.js') {
+foreach ($asset in 'receiver.html','receiver.css','receiver.js','receiver-stats.js','desktop-input.js','file-transfer.js','handoff.js') {
     $compilerArguments += '/resource:' + (Join-Path $receiver $asset) + ',Romate.Receiver.' + $asset
 }
 $compilerArguments += '/resource:' + (Join-Path $source 'windows-receiver.js') + ',Romate.WindowsReceiver'
@@ -72,9 +77,20 @@ if ($UpdateConfig) {
     $compilerArguments += '/resource:' + (Resolve-Path -LiteralPath $UpdateConfig).Path + ',Romate.UpdateConfig.json'
 }
 $compilerArguments += Join-Path $source 'DesktopHost.cs'
+$compilerArguments += Join-Path $source 'Home.cs'
+$compilerArguments += Join-Path $source 'NetworkPreferences.cs'
 $compilerArguments += Join-Path $source 'ControllerWindow.cs'
+$compilerArguments += Join-Path $source 'ControllerPanel.cs'
+$compilerArguments += Join-Path $source 'ControllerKeys.cs'
+$compilerArguments += Join-Path $source 'DisplayTabs.cs'
+$compilerArguments += Join-Path $source 'ControllerLayout.cs'
+$compilerArguments += Join-Path $source 'ViewingWall.cs'
+$compilerArguments += Join-Path $source 'ControllerFiles.cs'
 $compilerArguments += Join-Path $source 'FileTransfer.cs'
+$compilerArguments += Join-Path $source 'SessionPackage.cs'
 $compilerArguments += Join-Path $source 'HostProfile.cs'
+$compilerArguments += Join-Path $source 'PrivacyPreferences.cs'
+$compilerArguments += Join-Path $source 'WakeOnLan.cs'
 $compilerArguments += Join-Path $source 'DeviceAliases.cs'
 $compilerArguments += Join-Path $source 'HostDiagnostics.cs'
 $compilerArguments += Join-Path $source 'TrafficHistory.cs'
@@ -88,10 +104,22 @@ if ($Smoke) {
     $compilerArguments += Join-Path $PSScriptRoot 'fixtures/windows-desktop/WindowsControllerSmoke.cs'
 }
 $versionFile = [IO.Path]::GetTempFileName()
+$versionSource = $null
 $identityFile = $null
 try {
     [IO.File]::WriteAllText($versionFile, $Version, [Text.Encoding]::ASCII)
     $compilerArguments += '/resource:' + $versionFile + ',Romate.AppVersion'
+    # Keep the file properties, in-app version and MSI in agreement without
+    # changing the managed assembly identity used by existing clients.
+    $versionSource = [IO.Path]::GetTempFileName()
+    [IO.File]::WriteAllText($versionSource, @"
+using System.Reflection;
+[assembly: AssemblyProduct("Romate")]
+[assembly: AssemblyTitle("Romate")]
+[assembly: AssemblyFileVersion("$Version.0")]
+[assembly: AssemblyInformationalVersion("$Version")]
+"@, [Text.Encoding]::ASCII)
+    $compilerArguments += $versionSource
     if ($TestIdentity) {
         $identityFile = [IO.Path]::GetTempFileName()
         [IO.File]::WriteAllText($identityFile, $TestIdentity, [Text.Encoding]::ASCII)
@@ -99,8 +127,13 @@ try {
     }
     & (Join-Path $framework 'csc.exe') @compilerArguments
     if ($LASTEXITCODE -ne 0) { throw 'Could not build the Romate desktop application.' }
+    $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($binary)
+    if ($info.ProductVersion -cne $Version -or $info.FileVersion -cne "$Version.0") {
+        throw 'Windows file properties do not match the requested desktop version.'
+    }
 } finally {
     Remove-Item -LiteralPath $versionFile
+    if ($versionSource) { Remove-Item -LiteralPath $versionSource }
     if ($identityFile) { Remove-Item -LiteralPath $identityFile }
 }
 Write-Output $binary

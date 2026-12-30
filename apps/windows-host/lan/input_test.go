@@ -7,12 +7,152 @@ import (
 	"fmt"
 	"reflect"
 	"testing"
+	"time"
 )
 
 type testInput struct {
 	seen    []string
 	failUp  bool
 	keyDown chan struct{}
+}
+
+type pairedTapDevice struct {
+	testInput
+	reject     bool
+	releaseErr bool
+}
+
+func (d *pairedTapDevice) button(index byte, down bool, at *inputPoint) (bool, error) {
+	if down && d.reject {
+		return false, nil
+	}
+	if !down && d.releaseErr {
+		d.releaseErr = false
+		return false, errors.New("temporary release failure")
+	}
+	return d.testInput.button(index, down, at)
+}
+
+func TestClickFrameFollowup(t *testing.T) {
+	device := new(pairedTapDevice)
+	input := newRemoteInput(context.Background())
+	input.start(device)
+	input.captureClock = func() uint64 { return 0x1234567800000001 }
+	const start = 0x1234567800000001
+	tap := []byte{8, 1, 0, 0, 0, 5, 0, 7, 0, 0}
+	if input.reliable(tap) != nil || input.pictureReceipt(start+1, 0) != "" {
+		t.Fatal("receipt for an unauthorized input")
+	}
+	input.enable()
+	if input.reliable(tap) != nil {
+		t.Fatal("tap")
+	}
+	for _, tick := range []uint64{0, start - 1, start} {
+		if input.pictureReceipt(tick, 9) != "" {
+			t.Fatal("attributed an old or repeated frame to a click")
+		}
+	}
+	if input.pictureReceipt(start+1, 0xffffffff) != "picture/00000001/ffffffff" || input.pictureReceipt(start+2, 0) != "" {
+		t.Fatal("need a single receipt for the first subsequent capture")
+	}
+	tap[1]++
+	if input.reliable(tap) != nil || input.pictureReceipt(start+1, 11) != "" {
+		t.Fatal("sampling must be limited, independently of the input")
+	}
+	input.nextClickSample = time.Time{}
+	tap[1]++
+	device.reject = true
+	if input.reliable(tap) != nil || input.pictureReceipt(start+1, 12) != "" {
+		t.Fatal("receipt for a refused tap")
+	}
+	device.reject = false
+	button := []byte{2, 4, 0, 0, 0, 0, 0, 0, 0, 0, 1}
+	if input.reliable(button) != nil || input.pictureReceipt(start+1, 0) != "" {
+		t.Fatal("mouse down is not a completed edge")
+	}
+	button[1], button[10] = 5, 0
+	if input.reliable(button) != nil || input.pendingClick.Load() == nil || input.suspend() != nil ||
+		input.pictureReceipt(start+1, 0) != "" {
+		t.Fatal("a release can be sampled but cannot cross an input fence")
+	}
+}
+
+func TestSinglePacketTap(t *testing.T) {
+	device := new(pairedTapDevice)
+	input := newRemoteInput(context.Background())
+	input.start(device)
+	tap := []byte{8, 1, 0, 0, 0, 5, 0, 7, 0, 0}
+	if input.reliable(tap) != nil || len(device.seen) != 0 {
+		t.Fatal("unapproved tap")
+	}
+	input.enable()
+	for _, cmd := range [][]byte{tap[:9], append(append([]byte(nil), tap...), 1), {8, 1, 0, 0, 0, 0, 0, 0, 0, 3}, {9}, {9, 0x5b}, {9, 13, 0}} {
+		if !errors.Is(input.reliable(cmd), errInputPacket) {
+			t.Fatalf("bad tap %v", cmd)
+		}
+	}
+	if err := input.reliable(tap); err != nil {
+		t.Fatal(err)
+	}
+	if err := input.reliable([]byte{9, 13}); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(input.reliable(tap), errInputPacket) {
+		t.Fatal("replayed tap")
+	}
+	if !reflect.DeepEqual(device.seen, []string{"move 5 7", "button 0 true", "move 5 7", "button 0 false", "key 13 true", "key 13 false"}) {
+		t.Fatal(device.seen)
+	}
+	if err := input.reliable([]byte{1, 13, 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := input.reliable([]byte{9, 13}); err != nil || !input.keys[13] {
+		t.Fatal("discrete event released an existing key")
+	}
+	if err := input.reliable([]byte{2, 2, 0, 0, 0, 4, 0, 5, 0, 0, 1}); err != nil {
+		t.Fatal(err)
+	}
+	tap[1] = 3
+	if err := input.reliable(tap); err != nil || !input.buttons[0] {
+		t.Fatal("discrete event ended an active drag")
+	}
+	if err := input.suspend(); err != nil {
+		t.Fatal(err)
+	}
+	before := len(device.seen)
+	tap[1] = 4
+	if err := input.reliable(tap); err != nil || len(device.seen) != before {
+		t.Fatal("tap during pause")
+	}
+	input.resumeAt(3)
+	device.reject = true
+	if err := input.reliable(tap); err != nil || len(device.seen) != before {
+		t.Fatal("rejected down generated a release")
+	}
+	device.reject = false
+	device.releaseErr = true
+	tap[1] = 5
+	if err := input.reliable(tap); err == nil || !input.buttons[0] {
+		t.Fatal("lost ownership on partial tap")
+	}
+	if err := input.close(); err != nil || input.buttons[0] {
+		t.Fatal("close did not release a partial tap")
+	}
+}
+
+func TestSinglePacketTapBudget(t *testing.T) {
+	input := newRemoteInput(context.Background())
+	input.start(new(testInput))
+	input.enable()
+	input.reliableRate.SetLimit(0)
+	for i := 0; i < 24; i++ {
+		if err := input.reliable([]byte{9, 8}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := input.reliable([]byte{9, 8}); !errors.Is(err, errInputBurst) {
+		t.Fatal("two edges must cost two tokens", err)
+	}
 }
 
 func (t *testInput) key(code byte, down bool) (bool, error) {
@@ -55,6 +195,71 @@ func (t *testInput) wheel(n int8) error {
 
 func (t *testInput) close() {
 	t.seen = append(t.seen, "close")
+}
+
+type shortcutFixture struct {
+	testInput
+	inserted int
+}
+
+func (d *shortcutFixture) shortcut(code byte) (int, error) {
+	d.seen = append(d.seen, fmt.Sprintf("shortcut %d", code))
+	if d.inserted != 4 {
+		return d.inserted, errors.New("desktop changed")
+	}
+	return 4, nil
+}
+
+func TestRestrictedDesktopActions(t *testing.T) {
+	d := &shortcutFixture{inserted: 4}
+	input := newRemoteInput(context.Background())
+	input.start(d)
+	if input.shortcuts() {
+		t.Fatal("shortcuts before local approval")
+	}
+	input.enable()
+	if !input.shortcuts() {
+		t.Fatal("missing shortcut capability")
+	}
+	for _, cmd := range [][]byte{{7}, {7, 0}, {7, 3}, {7, 2, 1}, {1, 0x5b, 1}} {
+		if !errors.Is(input.reliable(cmd), errInputPacket) {
+			t.Fatalf("accepted %v", cmd)
+		}
+	}
+	for _, cmd := range [][]byte{{7, 1}, {7, 2}, {7, 1}} {
+		if err := input.reliable(cmd); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !reflect.DeepEqual(d.seen, []string{"shortcut 68", "shortcut 9"}) {
+		t.Fatalf("expected exactly two rate limited actions, got %v", d.seen)
+	}
+	input.suspend()
+	if input.shortcuts() || input.reliable([]byte{7, 1}) != nil || len(d.seen) != 2 {
+		t.Fatal("acted while paused")
+	}
+	for n := 0; n < 4; n++ {
+		device := &shortcutFixture{inserted: n}
+		input := newRemoteInput(context.Background())
+		input.start(device)
+		input.enable()
+		if err := input.reliable([]byte{7, 1}); err == nil {
+			t.Fatal("partial batch reported success")
+		}
+		if err := input.close(); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"shortcut 68"}
+		if n == 2 {
+			want = append(want, "key 68 false")
+		}
+		if n > 0 {
+			want = append(want, "key 91 false")
+		}
+		if !reflect.DeepEqual(device.seen, append(want, "close")) {
+			t.Fatalf("partial %d release: %v", n, device.seen)
+		}
+	}
 }
 
 func TestRemoteInputPermissionsAndRelease(t *testing.T) {

@@ -1,5 +1,27 @@
 # 测试计划
 
+## 0.1.54 稳定性、画质和跨端交接
+
+1. Go 全量、竞态和静态检查分别执行 `go test -count=1 ./...`、`go test -race -count=1 ./...`、`go vet ./...`。用 Node 运行 `scripts/Test-*.js`。重点看连续 96 条合法输入、错误同步、旧通道迟到消息、聚合反馈、弱网包列、纠错预算、双侧中继、输入释放和暂时无法预热的地址变更。使用带有 144 FPS、扩展码率、真彩和小尺寸的采集探针运行 NVENC WebRTC 与文字测量。
+2. Windows 使用 `Build-WindowsDesktop.ps1 -Smoke` 及 `Test-WindowsController.py --synthetic`，指定隔离原生目录和临时信令程序。分别追加 `--wall`、`--preview`、`--files`、`--files --large-file`、`--files --file-network deep`、`--color`、`--av1`、`--restart`、`--recover-incumbent`。最后一项分别在备用应答迟到和备用首帧已解码时让旧路恢复，要求原连接能继续使用，信令轮次只消费一次。用本地 TURN 夹具分别验证 `--turn udp` 和 `--turn tcp` 下的重启、`--manual-route` 及回直连。核对一台主机一个有效控制者，备用连接可拒绝、旧路输入失效、故障时主动释放，断开后无残留画面、无临时文件。自动切路前按住测试键，直到新画面与回声就绪至少 240 ms 后才松开。夹具在收到松键后丢弃第一份有序输入回执。检查模拟主机收到完整按松，随后收到同一标记的重试，才暂停旧线路。给 `--synthetic --manual-route --turn udp` 另加 `--route-network long`，分别带和不带 `--sequential-sync`，对比同一合成出口下的有序同步回声、授权和可用时刻。只有测试夹具改变能力声明及输出排队。
+3. Android 仅在专用测试模拟器上运行 `Test-IceRecovery.py --synthetic` 和 `--synthetic --manual-route`，真实点击线路菜单，主机接收端使用惰性输入。移动画面反馈测试使用 `Build-FeedbackProbe.ps1`、对应的测试采集器、`Test-LanEmulator.py --weak-link <场景> --feedback --weak-trace`。用同一 RTP 时间戳配对输入标识和呈现，未配对样本单列，不能当成零延迟。发布包禁止加入这些测试替换。
+4. 在已获授权的真实手机上分别记录蜂窝、Wi-Fi、从蜂窝转 Wi-Fi 时的点击、画面和实际线路。区分用户主观反馈、受控端收到事件、画面进入解码器、显示回调和外部相机实测。分项记录[连接回归](LINK_TRIALS.md)。
+5. 对支持 AV1 的 Windows 组合，给 `Test-WindowsController.py --synthetic` 加 `--av1`，分别验证接收统计、手动恢复 H.264、拦下呈现确认后的回退。与 `--manual-route --turn udp` 及 `--manual-route --turn tcp` 合用，检查预热后仍绑定正确编码。给 `Test-NvencTextQuality.py` 指定同一个生产采集器作两份输入、指定 FFmpeg 并传 `--av1 --motion`，按首帧和总字节量、同一灰度区域分帧比较。
+   - H.265 另跑 `--hevc --motion`。分别给两种编码追加 `--ceiling-kbps 1500`，再用 `--recovery` 验证 4K 传输中请求降速、刷新、恢复的连续 100 帧，核对文字画质能恢复。为测试进程设置 `ROMATE_TEST_NVENC` 和 `ROMATE_TEST_HEVC_FFMPEG` 指向生产采集器和本机 FFmpeg，运行 `go test -v -count=1 ./apps/windows-host/lan -run HEVC`。确认 `TestNVENCHEVCWebRTC` 没有跳过，两个尺寸都完成 H.264 → HEVC → H.264，实际接收的 HEVC 经独立解码器还原 12 帧。验证接收器未声明能力时不出现选项。支持的真机还需验证实际显示、功耗与切路。
+6. Android 线路分段可用 `Build-FeedbackProbe.ps1 -AndroidOnly -RouteTiming`。安装测试副本后，在第 3 项加 `--route tcp --route-rounds 3` 或 `--route udp --route-rounds 3`，记录每次往返的主机暂停至启用时间，并查看 `RomateRoute` 的相对时间。两边时钟分别计算。UI 自动化轮询时长不能当作线路切换时长。检查延迟清理、仅观看、主动断开和迟到消息。使用 Node 复核预备线路只有一帧、重复帧、时间戳回绕、迟到回声和停顿超过 750 ms 时的交接。Go 的 `TestHandoffInputRequiresBothProofs` 和 `TestOnlyCommittedRouteCanControl` 检查回执早到、丢失、过期、再次中断与旧端兼容。
+7. 在指定的隔离模拟器上给 `Test-LanEmulator.py` 传 `--synthetic-files --files`，另用 `--synthetic-files --withhold-files`。只选夹具生成的测试文件。核对双向文件名、长度、摘要、逐次授权、未授权无入口，以及结束后删除临时文件。
+8. 用第 3 项的反馈夹具分别运行 `--weak-link return`、`duplex`、`blackout`、`roam`。仅对夹具套接字双向整形，查看 `Return path` 确实承载并丢弃了回程包。校验操作顺序、松键数量、可归因的画面和心跳。两端全断 4.5 秒时不要注入新输入。可对 `roam` 追加 `--weak-seconds 600` 检查多轮带宽变化与丢包。
+9. 运行 `go test ./apps/windows-host/lan -run 'TestTransferSnapshotSharing|TestFile'`，再走 Windows 合成环境的文件测试。检查 ZIP 清单、隐藏项未出现在包中、PNG 像素、连续两份小文件的接收、拒绝后停止排队、同名目标未覆盖。普通本地文件保留标准共享语义，临时 ZIP 或 PNG 的生命周期不超过发送操作。
+10. 运行 `go test ./apps/windows-host/lan -run 'TestSinglePacketTap|TestRefusedBatch|TestInputBackpressure|TestPairedPeersTransmitH264'` 与 `node scripts/Test-DesktopInput.js`。检查老主机按松分发、完成轻点合并、真实拖动保持、同步后不重放、零送达与部分送达的不同处理。用第 3 项的 `--weak-link ackgap` 在回程间隔丢弃 12 个 DTLS 数据报。核对按下和松开的先后及间隔，区分输入晚到、回调晚到和无独立匹配帧。该夹具不解读 DTLS 负载。
+11. 运行 `go test ./apps/windows-host/lan -run 'Proxy|TestCheckSignalingNetwork'`。在第 2 项的独立信令下核对 `-network-check` 返回值。验证直连、免认证 HTTP、SOCKS5、超大响应、错误证书、拒绝代理、TURN 目的地限制及 TURNS 握手。代理只用于指定流量，不能因代理失败改为跳过证书核验。
+12. 仅在临时创建的 API 35 空白 RomateLanApi35 上执行 `Test-IceRecovery.py --synthetic --wifi-roam --route udp` 或 `--route tcp`，沿用本地信令、TURN 及私网测试地址。开始前要求已连模拟器 AndroidWifi，移动数据开启。脚本切换虚拟 Wi-Fi，并在退出时恢复开关。检查默认网络标识、网络类型、画面推进、授权与单次按松。两种网络都由同一测试机提供，不能模拟运营商的 NAT、DNS 和路由。
+13. 仅针对专用空白模拟器，在 `Build-ShareFixture.ps1` 的测试目录运行 `Test-AndroidSharing.py --modes windows-audio windows`。指定隔离信令、TURN、FFmpeg 和桌面 Smoke 目录。双模拟器再测 `webview-audio webview`。用 `deny-sound` 在专用测试包拒绝系统录音权限，要求仍能解码视频。检查系统许可、双方分别同意、观看端关闭再开启、发送端撤销后不再能开启、投影仍有效、下一轮默认无声。不得用真实终端自动授权。
+14. 用 `TestCaptureClockIsLocalAndOptIn`、`Test-DesktopInput.js` 及第 2、3 项的真实浏览器核对点击计时。覆盖旧管道、无授权、无变化画面、变化先于点击、回调先于回执、跳过目标帧、时间戳回绕、过期或切路后到达。按输入总量、主机按松、首帧命中、后续帧匹配和合成场景独立标记分别统计。诊断回执缺失时仍须继续正常传输。
+
+反馈包默认读取视频回调的 RTP 时间戳，`Answer to first video callback` 在控制端单调时钟内从提交有效应答至首次带 RTP 时间戳的视频回调。它不含信令等待、人工授权及屏幕刷新。先查看 `WebView presentation timestamps matched` 的比例再解释回调统计。循环弱网同时统计所有降速段与所有突发丢包段，模拟输入设备必须逐次按松交替。正式包不提供这些诊断接口。
+
+同一版本的每轮输出单独保存为 UTF-8 文件，再用 `python scripts/Summarize-LinkTrials.py <文件1> <文件2>` 汇总 `--feedback --weak-trace` 的逐次测量。汇总器拒绝重复文件、缺失的记录和不一致的计数。明确标注未匹配的画面，失败的测试不要从结果中删除。
+
 ## 0.1.53 弱网直连
 
 1. 执行 `go test ./apps/windows-host/lan -run 'TestDelivery|TestFramePacing|TestBudgetPreserves|TestLongRTTStill|TestSuddenSlowdown|TestEstablishedStream' -count=5`。核对协商后的扩展、序号回绕、缺失和合并的反馈、单次调度停顿、限速及恢复、换路重置、手选保护和取消等待。全量复跑 `go test -count=1 ./...`、`go test -race -count=1 ./...` 及 `go vet ./...`。
@@ -55,7 +77,7 @@
 ## 跨设备编码和弱网恢复
 
 - 运行 `go test -count=1 ./...` 和 `go vet ./...`。重点检查首帧写到一半卡死、慢传输、重复计时、编码过载、起播缓冲、弱网恢复时分辨率与码率同时上升、手动高帧率救援、临时信令故障及 TURN 传输。另运行 `node scripts/Test-ReceiverRecovery.js`、`node scripts/Test-ReceiverStats.js`、`node scripts/Test-DesktopInput.js`。
-- 构建编码器和测试夹具后，分别运行 `python scripts/Test-NvencStream.py --slow-pipe --independent --qhd60 --uhd60` 和 `python scripts/Test-NvencStream.py --slow-pipe --software`。慢读管道时比较墙钟与视频时间，避免只核对帧头的目标 FPS。
+- 构建编码器和测试夹具后，分别运行 `python scripts/Test-NvencStream.py --slow-pipe --pipe-jitter --independent --qhd60 --uhd60` 和 `python scripts/Test-NvencStream.py --slow-pipe --software`。慢读管道时比较墙钟与视频时间。`--pipe-jitter` 还在 4K60 下插入八次短暂停顿，用 RMA7 的本机计数器直接比对媒体时间与采集时间，避免把读管道的时间当作采集时间。`romate-probe` 在编译时检查短停顿、持续堵塞、静止、舍入和旧协议的固定时序。
 - 使用隔离环境执行 `Test-WindowsController.py --uhd120 --freeze-after-first`，仅将测试夹具放在专用目录。分别测试 NVENC、Intel/AMD 硬编及 `ROMATE_VIDEO_SOFTWARE=1`，记录实际选中的编码器、控制端解码方式、首帧恢复与实测帧率。用真实桌面和高刷新 Android 复查持续负载。
 - 在 2560×1600 显示器上，按下文步骤单独运行 `--qhd1600 --clear-60` 场景，实测清晰档的 60 和 30 FPS。另跑 `--resolution --resolution-loss`，恢复全尺寸后还要在 35 秒内看到清晰档、正解码帧率与递增帧号，再确认两个生效档。保留信令和实际媒体路径、注入前及撤销后的丢包和缓冲记录。
 
@@ -67,7 +89,7 @@
 ## Windows CI 回归
 
 - 共享跑机运行 `python scripts/Test-NvencStream.py --software --shared-cpu`。核对 1080p 码流尺寸、60 FPS 档和连续 180 帧，再在同一分辨率切到 30 FPS 并测量 90 帧。两个档位都检查帧率上限，60 档实际吞吐量必须超过 30 档上限（31.2 FPS），切回后必须实际减速。固定性能机器运行 `--software`，1080p60 的验收区间仍为 55.2–62.4 FPS。
-- `Test-WindowsInstaller.ps1` 用发布文件生成隔离的 MSI，验证安装、升级、修复和卸载。更新 WebView2 等随包依赖时，同步检查 MSI 测试输入和 `romate-windows-lan` 工作流产物清单。
+- `Test-WindowsInstaller.ps1` 用发布文件生成隔离的 MSI，验证安装、升级、修复和卸载。若仓库的 `out` 是目录联接，测试使用实际目标目录，避免安装服务拒绝访问日志或包。更新 WebView2 等随包依赖时，同步检查 MSI 测试输入和 `romate-windows-lan` 工作流产物清单。
 
 | 类别 | 执行场景 |
 | --- | --- |
@@ -150,6 +172,12 @@
 ## Windows 安装与升级
 
 运行 `./scripts/Test-WindowsInstaller.ps1`。脚本使用独立的测试产品名和安装路径，在当前用户范围依次验证安装、原位升级、拒绝降级、开始菜单快捷方式和卸载。另核对可选桌面快捷方式和登录启动快捷方式指向已安装程序，并确认升级保留、卸载移除。在 Windows 安装完成页测试各勾选项，核对立即运行确实打开应用。脚本比较已安装文件的哈希，用用户配置目录中的测试标记核对数据保留，并从安装路径启动真实 Windows 环回主机。发布试用包前，另核对 MSI 和 APK 与 `SHA256SUMS.txt` 一致。
+
+## 自动缩放首帧丢失
+
+用隔离模拟器、合成画面、测量专用编码器与 APK，配合 `Test-LanEmulator.py --feedback --weak-trace --weak-link scale`。带宽从 15 Mbps 降至 650 kbps，出口另加 120 ms，排队最多 1200 ms。夹具在第 16 秒后丢弃第一张缩小画面的全部视频包及重发，保留缩放标记和控制消息。先核对标记的 RTP 时间戳只对应一张被丢弃的画面且没有呈现，随后检查新的呈现回执、按松匹配、画面覆盖、排队和输入暂停。另用 `cliff` 与 `deep` 避免只优化特定丢包方式。
+
+`Test-ReceiverRecovery.js` 覆盖时间戳回绕、旧标记、新目标、增加宽度时延后补帧、已呈现取消、切换显示器取消和只请求一次。主机在没有呈现回执时仍须暂停输入，绝不能用刷新请求解除暂停。测量专用 APK 只能用于隔离设备。正式构建应通过 `Test-AndroidPayload.ps1`。
 
 ## 签名更新验收
 
@@ -311,12 +339,16 @@ python scripts/Test-LanEmulator.py --listen 192.168.1.30:8443 --desktop --deskto
 
 ```powershell
 node scripts/Test-ReceiverStats.js
+node scripts/Test-DesktopInput.js
+node scripts/Test-ReceiverRecovery.js
 python scripts/Test-LanEmulator.py --listen 192.168.1.30:8443 --desktop --diagnostics --expect-path direct --loss-seconds 7
 $smoke = ./scripts/Build-WindowsDesktop.ps1 -Smoke
 & $smoke out/windows/diagnostics-smoke
 ```
 
 将监听地址替换为本机的 LAN 地址。Android 会话侧栏的「连接诊断」显示实际路径、网络 RTT、抖动、最近采样视频丢包、视频和音频接收码率、解码时长、缓冲及可用的帧率和卡顿指标。取不到的指标不显示。RTT 表示网络往返时间。Node 测试覆盖计数重置、跨路径和恢复后取样、单位转换和地址脱敏，指标定义参照 WebRTC Stats。 [W3C WebRTC Stats](https://www.w3.org/TR/webrtc-stats/)
+
+在双端控制界面确认「应答至首帧回调」在同次会话切路后保持，首次呈现前已中断则不估算。检查 30 秒内的点击至光标回报 P50/P95、匹配数和「不含画面」提示。重复回报、旧轮次、仅键盘事件不应增加样本。一次仅等待最新位置操作，超过 10 秒的回报丢弃，每次暂停清除。诊断报告不得含有光标位置、输入内容或网络地址。
 
 API 35 模拟器在真 Windows 桌面会话暂停 UDP 7 秒后恢复，并核对实时路径、实际码率、断线恢复事件、重启后的最近报告、主动复制及清除。Windows WPF 自检向正常状态处理入口注入授权、恢复和错误事件，检查设置弹窗、持久化、脱敏和清除，并验证后端环回启动停止。
 
@@ -348,3 +380,18 @@ Android 侧栏顶部应显示本次声音动作。Windows 共享并自动转播�
 - 将隔离构建的 `romate-stream-fixture.exe` 放入测试主机目录并命名为 `romate-nvenc-probe.exe`。用 `Test-WindowsController.py --uhd120 --freeze-after-first` 测试授权观看、第一帧之后停止输出、原会话继续解码及 4K 实际帧率。此夹具仅用于测试。
 - Android 可用隔离模拟器限速并增加延迟后验证首帧，使用 `Test-LanEmulator.py --resolution --resolution-loss` 验证切档、持续解码及撤销丢包后的恢复。
 - 低带宽直连起播回归在隔离模拟器为测试主机的入站 UDP 配置每秒 65 包、突发 16 包的限流规则。添加 `--watch-frames 6`，核对配对、首帧和六轮解码进展。每轮先等待八秒，再等候界面轮询，不允许把轮询间隔当作实际帧率。保存放行与丢弃计数并删除测试规则。省略轮数时检查一轮。
+
+## 手机屏幕共享验收
+
+只可在自建的空白 RomateLanApi35 和 RomateViewerApi35 运行以下测试。两台都应关闭快照，以免保存投影令牌或邀请。默认 ADB 端口分别为 5586 和 5590。使用临时私网证书、专用测试包和只接受本机地址的测试中继。禁止将调试包当作正式包发布。真实手机的系统授权由用户操作。
+
+1. 使用固定 Android NDK，`./scripts/Build-ShareFixture.ps1 -Directory ./out/share-check -Address <私网地址> -Port <空闲端口>`。脚本仅在输出副本中启用不同的测试包名、私有文件读写和 debug 标记。正式 Android 源码不读取测试邀请。
+2. `python scripts/Test-AndroidSharing.py --directory ./out/share-check --signaling <信令测试程序> --ffmpeg <ffmpeg>` 验证拒绝、取消、手机停止、观看端停止、息屏。Pion 测试端通过标准输入接收邀请，测试程序比较核对码，解码到空输出。五组结束后都要求 MediaProjection 为空。
+3. 增加 `--modes webview --relay <turn-relay测试程序>` 使用第二台 Android。核对可见的只读状态和帧数递增、工具栏不显示桌面控制、断开后系统停止投影。另用新目录构建 `-RelayOnly` 测试副本，分别传 `--transport udp` 和 `--transport tcp`，要求实际选中的线路相符。
+4. Windows 使用 `Build-WindowsDesktop.ps1 -Smoke` 和同目录的测试主机，增加 `--modes windows --native <测试主机目录> --relay <turn-relay测试程序>`，核对仅接收一个视频流、无新桌面绑定、无剪贴板与控制权限。可加 `--rotate` 检验同一授权内竖屏切横屏并恢复原设置。可加 `--stun-only` 单测反射候选。测试结束移除独立共享测试包。
+5. 正式包回读后检查包名、签名和版本，四个 ABI 分别包含 `libromate_share.so`，含依赖说明，无调试开关、测试包名和私有邀请文件读写。手机端的入口只在打入本机共享库的构建中显示。
+6. 使用第 3、4 项的同一夹具，运行 `--modes webview-pointer`、`--modes windows-pointer`。观看端在授权前无标注入口。手机端批准后向画面中心发一个指点，核对系统仅短暂出现一个不可交互红圈，自动清除后由手机撤销。撤销后入口消失，观看和停止仍有效。禁止为通过测试而给用户手机授予悬浮权限。用 `go test ./apps/android-controller/share -run 'TestPhonePointer|TestSharePeer'` 检查过期心跳、撤销、会话关闭和 TURN 无应答。
+
+## 持续操作
+
+`Test-LanEmulator.py --weak-link wifi --weak-seconds 600 --feedback --weak-trace` 使用带时间戳的隔离收发端。超过 150 秒时在同一台专用模拟器仅持续收集测试接收进程的数字帧标记，防止系统日志环覆盖起始数据。得到按松计数、非预期暂停、真实呈现时间戳、可匹配画面和分位数后，再核对主动断开。排队统计仍单列第 16 至 42 秒，长时结果明确时间段。

@@ -26,6 +26,9 @@ final class SessionDiagnostics {
     private final long start = SystemClock.elapsedRealtime();
     private final String date = DateFormat.getDateTimeInstance().format(new Date());
     private String latestSample = "正在等待视频统计…";
+    private String codec = "";
+
+    String codec() { return codec; }
     private String lastRoute = "";
     private AlertDialog dialog;
 
@@ -41,7 +44,7 @@ final class SessionDiagnostics {
     }
 
     void sample(int width, int height, String data) {
-        if (data == null || data.length() > 768) return;
+        if (data == null || data.length() > 1024) return;
         final JSONObject values;
         try {
             values = new JSONObject(data);
@@ -60,12 +63,35 @@ final class SessionDiagnostics {
             default -> "";
         };
         int family = values.optInt("family");
+        codec = switch (values.optString("codec")) {
+            case "H.264" -> "H.264";
+            case "AV1" -> "AV1";
+            case "H.265" -> "H.265";
+            default -> "";
+        };
         String route = path + protocol + (family == 4 || family == 6 ? " / IPv" + family : "");
         var text = new StringBuilder().append("连接路径  ").append(route)
                 .append("\n画面  ").append(width).append('×').append(height);
+        if (!codec.isEmpty()) text.append("  ").append(codec);
         metric(text, values, "decodedFps", "解码帧率", " FPS", 360, 1);
         metric(text, values, "renderedFps", "渲染帧率", " FPS", 360, 1);
         metric(text, values, "rttMs", "网络往返时间", " ms", 600_000, 0);
+        metric(text, values, "firstFrameMs", "应答至首帧回调", " ms", 60_000, 0);
+        int clicks = values.optInt("clickAcks");
+        int median = values.optInt("clickP50", -1), high = values.optInt("clickP95", -1);
+        if (clicks > 0 && clicks <= 128 && median >= 0 && high >= median && high <= 10000) {
+            text.append("\n点击至光标回报（近 30 秒，").append(clicks).append(" 次）")
+                    .append("\nP50 / P95  ").append(median).append(" / ").append(high).append(" ms，不含画面");
+        }
+        int attempts = values.optInt("pictureAttempts"), pictures = values.optInt("pictureAcks", -1);
+        int p50 = values.optInt("pictureP50", -1), p95 = values.optInt("pictureP95", -1), p99 = values.optInt("pictureP99", -1);
+        int exact = values.optInt("pictureExact", -1);
+        if (attempts > 0 && attempts <= 128 && pictures >= 0 && pictures <= attempts && exact >= 0 && exact <= pictures) {
+            text.append("\n点击发送至后续画面（近 30 秒）\n匹配帧回调  ").append(pictures).append(" / ").append(attempts);
+            if (pictures > 0) text.append("，其中首帧 ").append(exact);
+            if (pictures > 0 && p50 >= 0 && p95 >= p50 && p99 >= p95 && p99 <= 3000)
+                text.append("\nP50 / P95 / P99  ").append(p50).append(" / ").append(p95).append(" / ").append(p99).append(" ms");
+        }
         metric(text, values, "recentMinRttMs", "近 30 秒最低往返时间", " ms", 600_000, 0);
         metric(text, values, "jitterMs", "视频网络抖动", " ms", 600_000, 1);
         metric(text, values, "lossPercent", "最近采样视频丢包", "%", 100, 1);

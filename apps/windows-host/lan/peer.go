@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"net"
 	"net/netip"
 	"slices"
@@ -11,8 +10,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/liboxxa/romate/internal/icegather"
 	"github.com/pion/ice/v4"
 	"github.com/pion/interceptor"
+	"github.com/pion/interceptor/pkg/cc"
 	"github.com/pion/interceptor/pkg/nack"
 	"github.com/pion/sdp/v3"
 	"github.com/pion/webrtc/v4"
@@ -23,6 +24,118 @@ var h264Codec = webrtc.RTPCodecCapability{
 	ClockRate:    90000,
 	SDPFmtpLine:  "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f",
 	RTCPFeedback: []webrtc.RTCPFeedback{{Type: "nack"}, {Type: "nack", Parameter: "pli"}},
+}
+
+var av1Codec = webrtc.RTPCodecCapability{
+	MimeType: webrtc.MimeTypeAV1, ClockRate: 90000, SDPFmtpLine: "profile=0;tier=0",
+	RTCPFeedback: h264Codec.RTCPFeedback,
+}
+
+var hevcCodec = webrtc.RTPCodecCapability{
+	MimeType: webrtc.MimeTypeH265, ClockRate: 90000, SDPFmtpLine: "profile-id=1;tier-flag=0;tx-mode=SRST",
+	RTCPFeedback: h264Codec.RTCPFeedback,
+}
+
+// Require a tested, explicit HEVC Main profile and level. This RTP sender
+// supports single-stream, decoding-order transmission without a DONL field.
+func hevcLevel(format string) int {
+	seen := make(map[string]bool)
+	var level int
+	for item := range strings.SplitSeq(strings.ToLower(format), ";") {
+		key, value, ok := strings.Cut(strings.TrimSpace(item), "=")
+		if !ok || seen[key] {
+			return 0
+		}
+		seen[key] = true
+		switch key {
+		case "profile-id":
+			if value != "1" {
+				return 0
+			}
+		case "tier-flag", "profile-space", "sprop-max-don-diff":
+			if value != "0" {
+				return 0
+			}
+		case "tx-mode":
+			if value != "srst" {
+				return 0
+			}
+		case "level-id":
+			if value != "123" && value != "153" {
+				return 0
+			}
+			level, _ = strconv.Atoi(value)
+		}
+	}
+	if !seen["profile-id"] || !seen["tier-flag"] {
+		return 0
+	}
+	return level
+}
+
+// Require an explicit Main profile, tier and level on the same payload.
+// A stock WebView offering AV1 level 3.1 has not proved 1080p60 support.
+func av1Level(format string) int {
+	var main, tier bool
+	var level int
+	for item := range strings.SplitSeq(strings.ToLower(format), ";") {
+		key, value, _ := strings.Cut(strings.TrimSpace(item), "=")
+		switch key {
+		case "profile":
+			if main || value != "0" {
+				return 0
+			}
+			main = true
+		case "tier":
+			if tier || value != "0" {
+				return 0
+			}
+			tier = true
+		case "level-idx":
+			if level != 0 || (value != "9" && value != "14") {
+				return 0
+			}
+			level, _ = strconv.Atoi(value)
+		}
+	}
+	if !main || !tier {
+		return 0
+	}
+	return level
+}
+
+func colorCodec() webrtc.RTPCodecCapability {
+	c := h264Codec
+	c.SDPFmtpLine = strings.Replace(c.SDPFmtpLine, "42e01f", "f4001f", 1)
+	return c
+}
+
+func accepts444(format string) bool {
+	var profile, mode, asymmetric bool
+	for item := range strings.SplitSeq(strings.ToLower(format), ";") {
+		name, value, found := strings.Cut(strings.TrimSpace(item), "=")
+		if !found {
+			continue
+		}
+		switch name {
+		case "profile-level-id":
+			if profile || value != "f4001f" {
+				return false
+			}
+			profile = true
+		case "packetization-mode":
+			if mode || value != "1" {
+				return false
+			}
+			mode = true
+		case "level-asymmetry-allowed":
+			if asymmetric || value != "1" {
+				return false
+			}
+			asymmetric = true
+		}
+	}
+	return profile && mode && asymmetric
 }
 
 func receiverVideoModes(offer string) videoModes {
@@ -39,9 +152,19 @@ func receiverVideoModes(offer string) videoModes {
 	qhd1600, _ := description.Attribute("x-romate-qhd1600")
 	qhd120, _ := description.Attribute("x-romate-qhd120")
 	fastDisplay, _ := description.Attribute("x-romate-high-refresh")
+	hz144, _ := description.Attribute("x-romate-hz144")
+	qhd144, _ := description.Attribute("x-romate-qhd144")
+	uhd144, _ := description.Attribute("x-romate-uhd144")
 	resolution, _ := description.Attribute("x-romate-resolution")
+	frameEcho, _ := description.Attribute("x-romate-click-frame")
 	embeddedCursor, _ := description.Attribute("x-romate-video-cursor")
+	color, _ := description.Attribute("x-romate-color")
+	av1, _ := description.Attribute("x-romate-av1")
+	hevc, _ := description.Attribute("x-romate-hevc")
+	wide, _ := description.Attribute("x-romate-wide-rate")
 	var modes videoModes
+	var colorOffered bool
+	var mainLevel, h265Level int
 	for _, track := range description.MediaDescriptions {
 		if track.MediaName.Media != "video" || track.MediaName.Port.Value == 0 {
 			continue
@@ -56,6 +179,16 @@ func receiverVideoModes(offer string) videoModes {
 				continue
 			}
 			codec := codecs[uint8(payload)]
+			if hevc == "1" && payload >= 35 && strings.EqualFold(codec.Name, "H265") && codec.ClockRate == 90000 {
+				h265Level = max(h265Level, hevcLevel(codec.Fmtp))
+			}
+			if av1 == "1" && payload >= 35 && strings.EqualFold(codec.Name, "AV1") && codec.ClockRate == 90000 {
+				mainLevel = max(mainLevel, av1Level(codec.Fmtp))
+			}
+			if color == "444" && payload >= 35 && strings.EqualFold(codec.Name, "H264") &&
+				codec.ClockRate == 90000 && accepts444(codec.Fmtp) {
+				colorOffered = true
+			}
 			parameters := strings.Split(strings.ToLower(codec.Fmtp), ";")
 			for index := range parameters {
 				parameters[index] = strings.TrimSpace(parameters[index])
@@ -67,7 +200,8 @@ func receiverVideoModes(offer string) videoModes {
 				if embeddedCursor == "1" {
 					modes |= videoEmbeddedCursor
 				}
-				level60 := slices.Contains(parameters, "max-recv-level=e03c")
+				level61 := slices.Contains(parameters, "max-recv-level=e03d")
+				level60 := level61 || slices.Contains(parameters, "max-recv-level=e03c")
 				level52 := level60 || slices.Contains(parameters, "max-recv-level=e034")
 				level51 := level52 || slices.Contains(parameters, "max-recv-level=e033")
 				legacyHighRefresh := ultraHD == "" && quadHD == "" && ultraHD60 == ""
@@ -101,13 +235,50 @@ func receiverVideoModes(offer string) videoModes {
 							}
 						}
 					}
+					// Demand the exact decoder size as well as an AVC level.
+					// An older high-refresh offer alone never means 144 Hz.
+					if fastDisplay == "1" && hz144 == "1" && level52 && modes&videoFullHD != 0 {
+						modes |= video144
+						if modes&videoQuadHD120 != 0 {
+							if qhd144 == "1440" {
+								modes |= videoQuadHD144
+							} else if qhd144 == "1600" && level60 && modes&videoQHD1600At120 != 0 {
+								modes |= videoQuadHD144 | videoQHD1600At144
+							}
+						}
+						if uhd144 == "1" && level61 && modes&videoUltraHD120 != 0 {
+							modes |= videoUltraHD144
+						}
+					}
 					if resolution == "1" {
 						modes |= videoResize
+						if frameEcho == "1" {
+							modes |= videoCaptureClock
+						}
 					}
 				}
 			}
 		}
 		break
+	}
+	if colorOffered && modes&(videoIndependent|videoResize) == videoIndependent|videoResize {
+		modes |= videoColorCap
+	}
+	if mainLevel != 0 && modes&(videoIndependent|videoResize) == videoIndependent|videoResize {
+		modes |= videoAV1Cap
+		if mainLevel == 14 {
+			modes |= videoAV1Large
+		}
+	}
+	if h265Level != 0 && modes&(videoIndependent|videoResize) == videoIndependent|videoResize {
+		modes |= videoHEVCCap
+		if h265Level == 153 {
+			modes |= videoHEVCLarge
+		}
+	}
+	if wide == "1" && modes&(videoIndependent|videoResize) == videoIndependent|videoResize &&
+		modes&(videoUltraHD|videoQuadHD|videoHighRefresh) != 0 {
+		modes |= videoWideRate
 	}
 	return modes
 }
@@ -138,6 +309,29 @@ func newMediaPeer(settings webrtc.SettingEngine, config webrtc.Configuration, de
 		return nil, err
 	}
 	if err := codecs.RegisterCodec(webrtc.RTPCodecParameters{
+		RTPCodecCapability: colorCodec(), PayloadType: 103,
+	}, webrtc.RTPCodecTypeVideo); err != nil {
+		return nil, err
+	}
+	if delivery != nil {
+		if err := codecs.RegisterCodec(webrtc.RTPCodecParameters{
+			RTPCodecCapability: hevcCodec, PayloadType: 105,
+		}, webrtc.RTPCodecTypeVideo); err != nil {
+			return nil, err
+		}
+		if err := codecs.RegisterCodec(webrtc.RTPCodecParameters{
+			RTPCodecCapability: av1Codec, PayloadType: 104,
+		}, webrtc.RTPCodecTypeVideo); err != nil {
+			return nil, err
+		}
+		if err := codecs.RegisterCodec(webrtc.RTPCodecParameters{
+			RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeFlexFEC03,
+				ClockRate: 90000, SDPFmtpLine: "repair-window=10000000"}, PayloadType: 118,
+		}, webrtc.RTPCodecTypeVideo); err != nil {
+			return nil, err
+		}
+	}
+	if err := codecs.RegisterCodec(webrtc.RTPCodecParameters{
 		RTPCodecCapability: opusCodec,
 		PayloadType:        111,
 	}, webrtc.RTPCodecTypeAudio); err != nil {
@@ -149,6 +343,14 @@ func newMediaPeer(settings webrtc.SettingEngine, config webrtc.Configuration, de
 	// sequence numbers. The default interceptors negotiate transport-cc.
 	if delivery != nil {
 		registry.Add(delivery)
+		// Pion attaches the repair budget to RTCP before the NACK responder.
+		limiter, err := cc.NewInterceptor(func() (cc.BandwidthEstimator, error) {
+			return repairBudget{delivery}, nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		registry.Add(limiter)
 	}
 	if err := webrtc.RegisterDefaultInterceptorsWithOptions(codecs, registry,
 		webrtc.WithNackResponderOptions(nack.ResponderSize(4096))); err != nil {
@@ -160,8 +362,13 @@ func newMediaPeer(settings webrtc.SettingEngine, config webrtc.Configuration, de
 
 type sessionPeer struct {
 	*webrtc.PeerConnection
-	pending  atomic.Pointer[deferredRelays]
-	delivery deliveryMeter
+	standby    bool
+	turnProxy  *turnProxy
+	colorBound atomic.Bool
+	av1Bound   atomic.Int32
+	hevcBound  atomic.Int32
+	pending    atomic.Pointer[deferredRelays]
+	delivery   deliveryMeter
 }
 
 type deferredRelays struct {
@@ -234,12 +441,13 @@ func directOffer(offer string) (string, *deferredRelays) {
 }
 
 func (peer *sessionPeer) answer(ctx context.Context, offerSDP string) (string, error) {
+	restarting := peer.standby || peer.CurrentRemoteDescription() != nil
 	var deferred *deferredRelays
 	if config := peer.GetConfiguration(); len(config.ICEServers) > 0 && config.ICETransportPolicy != webrtc.ICETransportPolicyRelay {
 		offerSDP, deferred = directOffer(offerSDP)
 	}
 	peer.pending.Store(deferred)
-	sdp, err := answerPeer(ctx, peer.PeerConnection, offerSDP)
+	sdp, err := icegather.Answer(ctx, peer.PeerConnection, offerSDP, restarting, 12*time.Second)
 	if deferred == nil || err != nil {
 		peer.pending.CompareAndSwap(deferred, nil)
 		return sdp, err
@@ -259,7 +467,11 @@ func (peer *sessionPeer) answer(ctx context.Context, offerSDP string) (string, e
 	}
 	if strings.Contains(sdp, " typ host") || strings.Contains(sdp, " typ srflx") {
 		// Include time for the non-trickle answer to reach the controller.
-		time.AfterFunc(1500*time.Millisecond, addRelays)
+		headStart := 1500 * time.Millisecond
+		if restarting {
+			headStart = 950 * time.Millisecond
+		}
+		time.AfterFunc(headStart, addRelays)
 	} else {
 		addRelays()
 	}
@@ -267,88 +479,14 @@ func (peer *sessionPeer) answer(ctx context.Context, offerSDP string) (string, e
 }
 
 func answerPeer(ctx context.Context, peer *webrtc.PeerConnection, offerSDP string) (string, error) {
-	// An ICE restart can begin gathering when applying the remote offer.
-	changed := make(chan struct{}, 1)
-	peer.OnICECandidate(func(*webrtc.ICECandidate) {
-		select {
-		case changed <- struct{}{}:
-		default:
-		}
-	})
-	defer peer.OnICECandidate(nil)
-	if err := peer.SetRemoteDescription(webrtc.SessionDescription{
-		Type: webrtc.SDPTypeOffer, SDP: offerSDP,
-	}); err != nil {
-		return "", err
-	}
-	answer, err := peer.CreateAnswer(nil)
-	if err != nil {
-		return "", err
-	}
-	gathered := webrtc.GatheringCompletePromise(peer)
-	if err := peer.SetLocalDescription(answer); err != nil {
-		return "", err
-	}
-	return gatherAnswer(ctx, peer, gathered, changed)
-}
-
-func gatherAnswer(ctx context.Context, peer *webrtc.PeerConnection, gathered, changed <-chan struct{}) (string, error) {
-	var wantSTUN, wantTURN bool
-	for _, server := range peer.GetConfiguration().ICEServers {
-		for _, url := range server.URLs {
-			scheme, _, _ := strings.Cut(url, ":")
-			switch strings.ToLower(scheme) {
-			case "stun", "stuns":
-				wantSTUN = true
-			case "turn", "turns":
-				wantTURN = true
-			}
-		}
-	}
-	start := time.Now()
-	until := start.Add(12 * time.Second)
-	timer := time.NewTimer(time.Until(until))
-	defer timer.Stop()
-	for {
-		complete := false
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		case <-gathered:
-			complete = true
-		case <-timer.C:
-			complete = true
-		case <-changed:
-		}
-		local := peer.LocalDescription()
-		if local == nil || !strings.Contains(local.SDP, "\na=candidate:") {
-			if complete {
-				return "", errors.New("ICE gathered no usable local candidates")
-			}
-			continue
-		}
-		if complete {
-			return local.SDP, ctx.Err()
-		}
-		// Match the receiver's non-trickle offer policy. Leave time for other
-		// interfaces and TURN transports, including when one endpoint is down.
-		mapped := strings.Contains(local.SDP, " typ srflx")
-		relay := strings.Contains(local.SDP, " typ relay")
-		next := start.Add(4500 * time.Millisecond)
-		if (mapped || !wantSTUN && strings.Contains(local.SDP, " typ host")) && (relay || !wantTURN) {
-			next = time.Now().Add(350 * time.Millisecond)
-		} else if mapped || relay && !wantSTUN {
-			next = start.Add(3 * time.Second)
-		}
-		if next.Before(until) {
-			until = next
-			timer.Reset(time.Until(until))
-		}
-	}
+	return icegather.Answer(ctx, peer, offerSDP, peer.CurrentRemoteDescription() != nil, 12*time.Second)
 }
 
 func (peer *sessionPeer) wanSettings() webrtc.SettingEngine {
 	settings := webrtc.SettingEngine{}
+	if peer.turnProxy != nil {
+		settings.SetICEProxyDialer(peer.turnProxy)
+	}
 	settings.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4, webrtc.NetworkTypeUDP6})
 	settings.SetIPFilter(func(candidate net.IP) bool {
 		return candidate.IsGlobalUnicast()

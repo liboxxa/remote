@@ -13,14 +13,14 @@ import android.widget.EditText;
 import android.widget.TextView;
 
 final class SessionAppearance {
-    static final int INK = 0xff182233;
+    static final int INK = 0xff101725;
     static final int MUTED = 0xff505c6c;
-    static final int ACCENT = 0xff2357be;
+    static final int ACCENT = 0xff2b67de;
     static final int ACCENT_SURFACE = 0xffe8effb;
     static final int BORDER = 0xffd9e0e8;
     static final int SURFACE = 0xffffffff;
     private static final int FIELD_BORDER = 0xffbbc8d6;
-    private static final int CANVAS = 0xfff2f4f7;
+    static final int CANVAS = 0xfff0f4f7;
     private final Context context;
 
     SessionAppearance(Context context) {

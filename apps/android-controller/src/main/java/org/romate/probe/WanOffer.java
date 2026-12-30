@@ -26,6 +26,7 @@ final class WanOffer implements SessionOffer {
     private final String room;
     private final String host;
     private final String mode;
+    private final boolean phone;
     private DeviceProof device;
     private volatile RendezvousCrypto restart;
     private String savedAccess;
@@ -33,10 +34,12 @@ final class WanOffer implements SessionOffer {
     WanOffer(String invitation, SharedPreferences bindings) {
         String[] fields = invitation.trim().split("\\s+");
         boolean trusted = fields[0].equals("romate3");
-        if (!(trusted ? fields.length == 7 : fields.length == 5 && fields[0].equals("romate2"))
+        phone = fields[0].equals("romate-view");
+        if (!(trusted ? fields.length == 7 : fields.length == 5 && (phone || fields[0].equals("romate2")))
                 || !fields[2].matches("[A-Za-z0-9_-]{22}") || !fields[3].matches("[A-Za-z0-9_-]{43}")) {
             throw new IllegalArgumentException("跨网邀请格式无效，请复制完整的邀请");
         }
+        if (phone && !fields[4].matches("[0-9a-f]{64}")) throw new IllegalArgumentException("手机观看邀请缺少信令证书指纹");
         if (trusted && (!fields[5].matches("[0-9a-f]{64}") || !fields[6].matches("pair|bound"))) {
             throw new IllegalArgumentException("跨网邀请中的设备身份无效");
         }
@@ -51,6 +54,10 @@ final class WanOffer implements SessionOffer {
         path = origin.resolve("/v1/rendezvous/" + fields[2] + "/");
         crypto = new RendezvousCrypto(fields[2], Base64.getUrlDecoder().decode(fields[3]));
         http = new SignalHttp(fields[4]);
+    }
+
+    @Override public boolean phoneView() {
+        return phone;
     }
 
     @Override
@@ -69,35 +76,9 @@ final class WanOffer implements SessionOffer {
         return new JSONObject(response.utf8()).getJSONArray("iceServers");
     }
 
-    private static boolean temporaryStatus(int status) {
-        return switch (status) {
-            case 408, 500, 502, 503, 504 -> true;
-            default -> false;
-        };
-    }
-
-    // 初次协商按同一份密文重发。重新签名或加密会被会合服务视为覆盖已有消息。
     private SignalHttp.Reply initialRequest(String route, String token, byte[] box, int limit, long budgetNanos)
             throws IOException, InterruptedException {
-        long deadline = System.nanoTime() + Math.min(REQUEST_TIMEOUT, budgetNanos);
-        URI url = path.resolve(route);
-        for (int attempt = 1; !http.cancelled(); attempt++) {
-            int remaining = (int) TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
-            if (remaining <= 0) break;
-            try {
-                var reply = http.send(url, box == null ? "GET" : "PUT", token,
-                        box == null ? null : "application/octet-stream", box, remaining, limit);
-                if (http.cancelled() || System.nanoTime() >= deadline) break;
-                if (!temporaryStatus(reply.status) || attempt == 3) return reply;
-            } catch (EOFException | SocketException | SocketTimeoutException | UnknownHostException transientFailure) {
-                if (attempt == 3 || http.cancelled()) throw transientFailure;
-            }
-            long pause = 250L * attempt;
-            if (deadline - System.nanoTime() <= TimeUnit.MILLISECONDS.toNanos(pause)) break;
-            Thread.sleep(pause);
-        }
-        if (http.cancelled()) throw new IOException("连接已取消");
-        throw new SocketTimeoutException("跨网协商请求超时");
+        return http.exchange(path.resolve(route), token, box, limit, budgetNanos);
     }
 
     boolean enableRestart(String secret) {
@@ -120,7 +101,7 @@ final class WanOffer implements SessionOffer {
         // rejected, malformed or untrusted response disables further attempts.
         try {
             var response = initialRequest("ice", crypto.guestToken(), null, 8192, TimeUnit.SECONDS.toNanos(4));
-            return temporaryStatus(response.status) ? null : readCandidates(response);
+            return SignalHttp.temporaryStatus(response.status) ? null : readCandidates(response);
         } catch (EOFException | SocketException | SocketTimeoutException | UnknownHostException unavailable) {
             return null;
         }
@@ -154,7 +135,7 @@ final class WanOffer implements SessionOffer {
             if (reply.status == 204) {
                 if (published) Thread.sleep(150);
                 published = true;
-            } else if (temporaryStatus(reply.status)) {
+            } else if (SignalHttp.temporaryStatus(reply.status)) {
                 Thread.sleep(250);
             } else {
                 throw new IOException("重新协商请求已失效（HTTP " + reply.status + "）");
@@ -194,7 +175,7 @@ final class WanOffer implements SessionOffer {
             if (answer.status == 200) {
                 String description = crypto.open("answer", answer.body);
                 if ("ROMATE2:DECLINED".equals(description)) {
-                    throw new IOException("Windows 主机拒绝了连接或已解除设备绑定");
+                    throw new IOException(phone ? "手机已拒绝或取消本次共享" : "Windows 主机拒绝了连接或已解除设备绑定");
                 }
                 if (device != null) {
                     description = device.verify(description, mode, room, host, sdp);

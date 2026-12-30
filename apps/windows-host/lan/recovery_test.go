@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -81,6 +82,194 @@ func TestSessionRecoveryFencesRemoteInput(t *testing.T) {
 	}
 }
 
+func TestHandoffInputRequiresBothProofs(t *testing.T) {
+	for _, order := range []string{"early", "missing", "wrong", "restart", "second-pause", "disconnected"} {
+		t.Run(order, func(t *testing.T) {
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			now := time.Now()
+			out := &bufferedDisplay{state: webrtc.DataChannelStateOpen}
+			s := &sessionRecovery{ctx: ctx, stop: stop, input: newRemoteInput(ctx), controls: out,
+				connected: true, supported: true, suspended: now, restarting: true}
+			s.input.start(&testInput{})
+			defer s.input.close()
+			if !s.prepareInputSync() {
+				t.Fatal("no input barrier")
+			}
+			early := s.pendingSync
+			switch order {
+			case "early":
+				s.inputMessage(early)
+			case "wrong":
+				s.inputMessage("sync/expired")
+			case "restart":
+				s.inputMessage(early)
+				s.beginRestart()
+			case "second-pause":
+				s.inputMessage(early)
+				s.pause(now.Add(time.Millisecond), "receiver-paused")
+			case "disconnected":
+				s.state(webrtc.PeerConnectionStateDisconnected)
+				s.inputMessage(early)
+				s.state(webrtc.PeerConnectionStateConnected)
+			}
+			s.restarting = false
+			if s.input.enabled || !s.inRecovery() {
+				t.Fatal("control before a fresh heartbeat")
+			}
+			probe := s.nextProbe(now.Add(2 * time.Millisecond))
+			s.probes[0] = probe
+			s.pulseReply(probe.value, now.Add(3*time.Millisecond))
+			if s.inRecovery() {
+				t.Fatal("heartbeat did not restore transport")
+			}
+			if order == "early" {
+				if s.pendingSync != "" || !s.input.enabled || s.handoffEcho {
+					t.Fatal("expected a single grant without a second trip")
+				}
+			} else {
+				if s.input.enabled || s.pendingSync == "" || s.handoffEcho || len(out.sent) != 1 || out.sent[0] != s.pendingSync {
+					t.Fatal("missing the ordinary input barrier")
+				}
+				if early != s.pendingSync {
+					s.inputMessage(early)
+					if s.input.enabled {
+						t.Fatal("late reply opened a later barrier")
+					}
+				}
+				s.inputMessage(s.pendingSync)
+				if !s.input.enabled {
+					t.Fatal("ordinary synchronization failed")
+				}
+			}
+		})
+	}
+}
+
+func TestInputBackpressureDoesNotSuspendMedia(t *testing.T) {
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	device := &testInput{}
+	input := newRemoteInput(ctx)
+	input.start(device)
+	input.enable()
+	reliable := &bufferedDisplay{state: webrtc.DataChannelStateOpen}
+	s := &sessionRecovery{ctx: ctx, stop: stop, input: input, connected: true, controls: reliable}
+	if err := input.reliable([]byte{inputKey, 'A', 1}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	request := func() { s.message(nil, "input/resync", now) }
+	request()
+	if !input.enabled || len(reliable.sent) != 0 {
+		t.Fatal("an unnegotiated reset must have no effect")
+	}
+	s.supported = true
+	request()
+	request()
+	if input.enabled || s.inRecovery() || ctx.Err() != nil || s.pendingSync == "" ||
+		!reflect.DeepEqual(reliable.sent, []string{s.pendingSync}) {
+		t.Fatalf("need a single input-only barrier, got %q", reliable.sent)
+	}
+	if err := input.reliable([]byte{inputKey, 'B', 1}); err != nil {
+		t.Fatal(err)
+	}
+	s.inputMessage(s.pendingSync)
+	if !input.enabled || !reflect.DeepEqual(device.seen, []string{"key 65 true", "key 65 false"}) {
+		t.Fatalf("stale input reached the desktop or key stuck: %q", device.seen)
+	}
+	s.pulseReply("pause", now)
+	request()
+	if s.pendingSync != "" || input.enabled || !s.inRecovery() {
+		t.Fatal("input pressure superseded the route recovery")
+	}
+	s.controls = nil
+	request()
+	if ctx.Err() != nil || input.enabled {
+		t.Fatal("a viewer without an input channel cannot request control")
+	}
+}
+
+func TestHandoffInputReceiptIsOrderedAndBounded(t *testing.T) {
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	input, device := newRemoteInput(ctx), &testInput{}
+	input.start(device)
+	input.enable()
+	stream := &bufferedDisplay{state: webrtc.DataChannelStateOpen}
+	s := &sessionRecovery{ctx: ctx, stop: stop, input: input, connected: true, supported: true,
+		controls: stream, routes: &sessionRoutes{available: true}}
+	s.announceInput()
+	if !strings.Contains(strings.Join(stream.sent, ","), "drain/1,") {
+		t.Fatal("no input receipt capability")
+	}
+	stream.sent = nil
+	const marker = "drain/bc012398"
+	s.inputMessage(marker)
+	s.routes.negotiated.Store(true)
+	for _, bad := range []string{"drain/", "drain/1", "drain/xx012398", marker + "f", "drain/+c012398"} {
+		s.inputMessage(bad)
+	}
+	s.pendingSync = "sync/00000031"
+	s.inputMessage(marker)
+	s.pendingSync = ""
+	s.suspended = time.Now()
+	s.inputMessage(marker)
+	s.suspended = time.Time{}
+	if len(stream.sent) != 0 || ctx.Err() != nil {
+		t.Fatalf("acknowledged unauthorized or expired input %v", stream.sent)
+	}
+	for _, edge := range []byte{1, 0} {
+		if err := input.reliable([]byte{inputKey, 'B', edge}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.inputMessage(marker)
+	s.inputMessage("drain/00000002")
+	if !reflect.DeepEqual(stream.sent, []string{marker}) || !input.enabled ||
+		!reflect.DeepEqual(device.seen, []string{"key 66 true", "key 66 false"}) || ctx.Err() != nil {
+		t.Fatal("receipt must neither replay input nor grant control", stream.sent, device.seen)
+	}
+}
+
+func TestRefusedBatchIsNotReplayed(t *testing.T) {
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	device := &testInput{}
+	input := newRemoteInput(ctx)
+	input.start(device)
+	input.enable()
+	reliable := &bufferedDisplay{state: webrtc.DataChannelStateOpen}
+	s := &sessionRecovery{ctx: ctx, stop: stop, input: input, connected: true, supported: true, controls: reliable}
+	for _, err := range []error{errInputPacket, errors.New("desktop switched"), errors.Join(errInputRefused, io.ErrShortWrite)} {
+		if s.resyncInput(err) || !input.enabled {
+			t.Fatal("incomplete or unsafe input batch was treated as recoverable")
+		}
+	}
+	if err := input.reliable([]byte{inputKey, 'A', 1}); err != nil {
+		t.Fatal(err)
+	}
+	if !s.resyncInput(errInputRefused) || !s.resyncInput(errInputRefused) || input.enabled || s.inRecovery() ||
+		s.pendingSync == "" || !reflect.DeepEqual(reliable.sent, []string{s.pendingSync, "input/refused"}) {
+		t.Fatal("expected a single synchronization and permission notice", reliable.sent)
+	}
+	_ = input.reliable([]byte{inputKeyTap, 13})
+	s.inputMessage(s.pendingSync)
+	if !input.enabled || ctx.Err() != nil || !reflect.DeepEqual(device.seen, []string{"key 65 true", "key 65 false"}) {
+		t.Fatal("missed a release or replayed a dropped event", device.seen)
+	}
+	if err := input.reliable([]byte{inputKey, 'B', 1}); err != nil {
+		t.Fatal(err)
+	}
+	device.failUp = true
+	if s.resyncInput(errInputRefused) || input.enabled {
+		t.Fatal("cannot continue if releasing an existing key failed")
+	}
+	if err := input.close(); err != nil || input.keys['B'] {
+		t.Fatal("close did not retry releasing the remaining key")
+	}
+}
+
 func TestSessionRecoveryExpiresAndLegacyStops(t *testing.T) {
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
@@ -120,6 +309,24 @@ func TestReliablePauseFencesLostPulse(t *testing.T) {
 	if !health.suspended.Equal(now) || input.enabled || ctx.Err() != nil ||
 		!reflect.DeepEqual(device.seen, []string{"key 65 true", "key 65 false"}) {
 		t.Fatalf("reliable pause failed to release once: %v", device.seen)
+	}
+}
+
+func TestNewProbeInPauseClockTick(t *testing.T) {
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	now := time.Unix(123, 0)
+	s := &sessionRecovery{ctx: ctx, stop: stop, input: newRemoteInput(ctx), supported: true, connected: true,
+		probes: [3]heartbeatProbe{{value: "probe/1", sent: now}}}
+	s.message(nil, "pause", now)
+	s.pulseReply("probe/1", now)
+	if !s.inRecovery() {
+		t.Fatal("same-tick probe issued before release was accepted")
+	}
+	s.probes[1] = heartbeatProbe{value: "probe/2", sent: now}
+	s.pulseReply("probe/2", now)
+	if s.inRecovery() || s.resumedProbe != 2 {
+		t.Fatal("fresh challenge and reply within one clock tick must resume")
 	}
 }
 

@@ -37,16 +37,18 @@ def main():
         print("Android verified the signed release without installing.", flush=True)
         return
     android.button("下载并安装")
+    # The four-ABI mobile sender can take longer than the ordinary UI
+    # timeout to download. ReleaseUpdates bounds the transfer at 300 s.
     response = android.find(lambda node: node.get("text") in ("Allow from this source", "允许来自此来源的应用",
                                                               "Update", "更新") and
-                            node.get("package", "") != PACKAGE, "system installation settings or confirmation")
+                            node.get("package", "") != PACKAGE, "system installation settings or confirmation", timeout=330)
     if response["text"] not in ("Update", "更新"):
         android.tap(response)
         android.run("shell", "input", "keyevent", "KEYCODE_BACK")
         android.button("下载并安装")
         response = android.find(lambda node: node.get("text") in ("Update", "更新")
                                 and node.get("package", "") != PACKAGE and node.get("enabled") == "true",
-                                "Android's installation confirmation")
+                                "Android's installation confirmation", timeout=330)
     android.tap(response)
     until = time.monotonic() + 40
     while time.monotonic() < until:

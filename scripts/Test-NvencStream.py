@@ -1,6 +1,8 @@
 import argparse
+import ctypes
 import os
 import re
+import statistics
 import struct
 import subprocess
 import threading
@@ -315,6 +317,53 @@ def verify_full_resolution(encoder, high_refresh, independent=False, software=Fa
                             raise RuntimeError(f"60 FPS tier ({measured:.1f}) did not exceed the 30 FPS tier ({normal:.1f})")
                     return
             raise RuntimeError("The encoder did not return to 30 FPS in the same stream")
+        finally:
+            watchdog.cancel()
+            child.terminate()
+
+
+def verify_pipe_jitter(encoder):
+    """Compare the RTP source clock to the capture counter, not pipe read time."""
+    frequency = ctypes.c_longlong()
+    if not ctypes.windll.kernel32.QueryPerformanceFrequency(ctypes.byref(frequency)) or frequency.value <= 0:
+        raise RuntimeError("No performance counter frequency")
+    environment = {**os.environ, "ROMATE_VIDEO_SETTINGS": "1", "ROMATE_VIDEO_RESOLUTION": "1",
+                   "ROMATE_VIDEO_UHD": "1", "ROMATE_VIDEO_UHD60": "1", "ROMATE_VIDEO_CAPTURE_CLOCK": "1"}
+    stalls = {30: 53, 80: 57, 125: 52, 165: 64, 210: 110, 270: 88, 330: 55, 370: 52}
+    with subprocess.Popen([str(encoder), "--stream-test-pattern"], env=environment,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+        watchdog = threading.Timer(25, child.kill)
+        watchdog.start()
+        try:
+            version, width, height, modes = struct.unpack("<4sIII", child.stdout.read(16))
+            if (version, width, height) != (b"RMA7", 3840, 2160) or not (modes & (1 << 26)):
+                raise RuntimeError("Expected a 4K capture clock")
+            child.stdin.write(b"Jig")
+            child.stdin.flush()
+            first = last = elapsed = duration = 0
+            errors = []
+            for index in range(-10, 421):
+                size, tier, gap, _, _, w, h, tick = struct.unpack("<7IQ", child.stdout.read(36))
+                if (not 0 < size <= 1024 * 1024 or tier not in (2, 4) or not valid_pattern_gap(tier, gap)
+                        or tick <= last or (w, h) != (width, height) or (index >= 0 and tier != 4)):
+                    raise RuntimeError("Unexpected 4K frame in pipe jitter test")
+                if index in stalls:
+                    time.sleep(stalls[index] / 1000)
+                if len(child.stdout.read(size)) != size:
+                    raise RuntimeError("Truncated 4K picture")
+                first = first or tick
+                last = tick
+                # A picture advances the *next* RTP timestamp by its duration.
+                elapsed += duration + gap / 1_000_000
+                duration = 1 / (60 if tier == 4 else 30)
+                if index > 0:
+                    errors.append(1000 * (elapsed - (tick - first) / frequency.value))
+            settled = [abs(errors[i + 16]) for i in stalls]
+            print(f"4K60 media minus capture time: {min(errors):.2f} to {max(errors):.2f} ms. "
+                  f"Median absolute offset 17 frames after a stall: {statistics.median(settled):.2f} ms.")
+            # Allow half a frame of rounding plus 4 ms of capture jitter.
+            if max(errors) > 1000 / 120 + 4 or min(errors) < -3 * 1000 / 60 - 4:
+                raise RuntimeError("Video clock exceeded the bounded correction window")
         finally:
             watchdog.cancel()
             child.terminate()
@@ -666,6 +715,7 @@ if __name__ == "__main__":
     parser.add_argument("--independent", action="store_true", help="verify 120 FPS with an independent fixed bitrate")
     parser.add_argument("--stable-gop", action="store_true", help="check periodic and on-demand IDRs on stable and recovering paths")
     parser.add_argument("--slow-pipe", action="store_true", help="check 30/60 FPS media timestamps during sustained slow reads")
+    parser.add_argument("--pipe-jitter", action="store_true", help="compare 4K60 timestamps to capture time across eight stalls")
     parser.add_argument("--uhd", action="store_true", help="verify the actual 4K 30 FPS H.264 picture dimensions")
     parser.add_argument("--resolution", action="store_true", help="verify live H.264 resolution changes and keyframes")
     parser.add_argument("--qhd60", action="store_true", help="verify native 1440p encoding at 60 FPS")
@@ -678,6 +728,10 @@ if __name__ == "__main__":
     if args.shared_cpu and (not args.software or args.uhd120 or args.qhd120):
         parser.error("--shared-cpu requires the --software 1080p check")
     encoder = args.encoder.resolve(strict=True)
+    if args.pipe_jitter:
+        if args.software:
+            parser.error("--pipe-jitter requires hardware 4K60")
+        verify_pipe_jitter(encoder)
     if args.slow_pipe:
         verify_slow_pipe(encoder, args.software)
     if args.qhd120 or args.uhd120:

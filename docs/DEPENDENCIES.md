@@ -1,5 +1,11 @@
 # 依赖与许可证调研
 
+0.1.54 的纠错使用已固定的 Pion interceptor v0.1.51 内 `pkg/flexfec`，数据通道缓冲行为对照既有 SCTP v1.12.1。二者沿用 Pion 的 MIT 许可，版本见 `go.mod` 和 `go.sum`。Windows 预览由系统 GDI 与 Go 标准库 JPEG 实现。快捷键、唤醒和隐私图沿用 WPF、系统网络及 DPAPI。没有增加需要随安装包分发的第三方驱动或付费 SDK。
+
+Android 主动共享由系统 MediaProjection、MediaCodec、Go 的 `c-shared` 输出和 Android NDK 28.2.13676358 构建。包含 Pion WebRTC v4.2.29、interceptor v0.1.51、STUN v4.0.1 等已锁定的 MIT 组件。构建时按实际 `go list -deps` 记录模块版本与许可证，并附 Go 的 BSD 许可和 NDK 工具链声明，随 APK 放在 `assets/android-share-notices.txt`。Android 的构建副本用本地 `share/interfaces` 对接 bionic 公开的 `getifaddrs`，替换仅在 Android 使用的 `wlynxg/anet` 接口查询。不调用 Go 内部 zoneCache，不关闭链接器保护，不改变 Windows 和信令服务的依赖图。[Android 16 KiB 页](https://developer.android.com/guide/practices/page-sizes) · [投影生命周期](https://developer.android.com/media/grow/media-projection)
+
+[REA](https://github.com/morluto/rea.git) 只在本机研究目录使用。研究环境、参考客户端、专有资源、日志及原始反汇编均不随包分发。版本、证据范围和公开资料见[观察记录](UU_STUDY.md)。
+
 0.1.51 的虚拟双 NAT 测试直接使用已锁定的 [Pion Transport v5.1.5](https://github.com/pion/transport/tree/v5.1.5/vnet)（MIT）。只调整 `go.mod` 的直接依赖归类，依赖版本与 `go.sum` 不变。
 
 | 项目 | 对 Romate 的参考 | 上游许可 |
@@ -32,3 +38,5 @@ Windows 音频采集静态链接 libopus 1.6。CMake 校验上游源码归档的
 Windows MSI 用 WiX Toolset 5.0.2（MS-RL）构建。脚本从 NuGet 获取固定包，核对固定 SHA-256 后再运行。WiX 和打包所用的 .NET 运行时属于构建依赖。 [WiX 发布](https://github.com/wixtoolset/wix/releases/tag/v5.0.2) · [许可证](https://github.com/wixtoolset/wix/blob/v5.0.2/LICENSE.TXT)
 
 独立公网试用中继使用 Coturn 4.18.0-r0（BSD-3-Clause）。Compose 按发行镜像摘要固定版本。无容器运行时部署使用相同镜像的 Linux amd64 根目录，安装时按归档 SHA-256 校验。客户端安装包不包含 Coturn。 [部署配置](../infra/deploy/compose.yml) · [Coturn 许可证](https://github.com/coturn/coturn/blob/master/LICENSE)
+
+Windows 被控端使用 [golang.org/x/net v0.50.0](https://pkg.go.dev/golang.org/x/net@v0.50.0/proxy) 的 SOCKS5 客户端和 Go 标准库的 HTTP CONNECT。本次将原有间接依赖改为直接依赖，版本和校验值不变，许可为 BSD-3-Clause。代理只在用户本地选择后启用。

@@ -134,11 +134,10 @@ final class AccountClient {
         throw new IOException("设备已从列表中移除。");
     }
 
-    String connectDevice(String id, SharedPreferences bindings, byte[] password, String expectedHost,
+    String connectDevice(String id, JSONObject device, SharedPreferences bindings, byte[] password, String expectedHost,
                          BooleanSupplier cancelled) throws Exception {
         if (cancelled.getAsBoolean()) throw new IOException("连接已取消");
-        var device = onlineDevice(id);
-        if (cancelled.getAsBoolean()) throw new IOException("连接已取消");
+        if (!id.equals(device.optString(direct() ? "code" : "id"))) throw new IOException("设备编号已变化，请重新选择。");
         String lease = device.optString("lease");
         String proof = device.getString("proof");
         if (!expectedHost.equals(DeviceProof.sender(proof))) throw new IOException("设备身份已变化，请重新选择。");

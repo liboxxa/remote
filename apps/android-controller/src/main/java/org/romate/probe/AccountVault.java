@@ -24,10 +24,12 @@ final class AccountVault {
     private static final String TRANSFORM = "AES/GCM/NoPadding";
     private final SharedPreferences preferences;
     private final SharedPreferences windowsAccess;
+    private final SharedPreferences wakeCards;
 
     AccountVault(Context context) {
         preferences = context.getSharedPreferences("account-vault-v1", Context.MODE_PRIVATE);
         windowsAccess = context.getSharedPreferences("windows-access-v1", Context.MODE_PRIVATE);
+        wakeCards = context.getSharedPreferences("local-wake-cards-v1", Context.MODE_PRIVATE);
     }
 
     AccountClient load(Properties trial) {
@@ -126,6 +128,37 @@ final class AccountVault {
 
     void forgetRememberedAccess(String host) {
         windowsAccess.edit().remove(host).apply();
+    }
+
+    void forgetWakeCard(String device) {
+        wakeCards.edit().remove(device).apply();
+    }
+
+    String loadWakeCard(String device) {
+        try {
+            String saved = wakeCards.getString(device, "");
+            if (saved.length() != 80) return "";
+            byte[] box = Base64.getDecoder().decode(saved);
+            if (box.length != 59) return "";
+            var cipher = Cipher.getInstance(TRANSFORM);
+            cipher.init(Cipher.DECRYPT_MODE, key(false), new GCMParameterSpec(128, box, 0, 12));
+            cipher.updateAAD(("romate-wake/1\n" + device).getBytes(StandardCharsets.UTF_8));
+            return new String(cipher.doFinal(box, 12, 47), StandardCharsets.US_ASCII);
+        } catch (Exception unavailable) { return ""; }
+    }
+
+    void saveWakeCard(String device, String value) throws Exception {
+        if (value.length() != 31 || (!wakeCards.contains(device) && wakeCards.getAll().size() >= 128))
+            throw new java.io.IOException("invalid wake card or storage limit");
+        var cipher = Cipher.getInstance(TRANSFORM);
+        cipher.init(Cipher.ENCRYPT_MODE, key(true));
+        cipher.updateAAD(("romate-wake/1\n" + device).getBytes(StandardCharsets.UTF_8));
+        byte[] sealed = cipher.doFinal(value.getBytes(StandardCharsets.US_ASCII));
+        if (cipher.getIV().length != 12 || sealed.length != 47) throw new java.io.IOException("unexpected storage format");
+        byte[] box = Arrays.copyOf(cipher.getIV(), 59);
+        System.arraycopy(sealed, 0, box, 12, 47);
+        if (!wakeCards.edit().putString(device, Base64.getEncoder().encodeToString(box)).commit())
+            throw new java.io.IOException("wake card could not be saved");
     }
 
     private static byte[] accessIdentity(String host) {

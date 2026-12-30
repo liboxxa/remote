@@ -23,6 +23,8 @@ import (
 const (
 	fileChannel  = "romate-file/1"
 	fileLimit    = 128 * 1024 * 1024
+	fileLargeMax = 1<<31 - 1 // Signed byte counters on both native control clients.
+	fileInFlight = 4
 	fileIDSize   = 16
 	fileChunk    = 1000
 	fileWindow   = 16 * fileChunk
@@ -33,13 +35,14 @@ const (
 )
 
 type fileSignal struct {
-	Op     string `json:"op"`
-	ID     string `json:"id,omitempty"`
-	Epoch  string `json:"epoch,omitempty"`
-	Name   string `json:"name,omitempty"`
-	Size   int64  `json:"size,omitempty"`
-	Offset int64  `json:"offset,omitempty"`
-	Digest string `json:"digest,omitempty"`
+	Op      string `json:"op"`
+	Version int    `json:"v,omitempty"`
+	ID      string `json:"id,omitempty"`
+	Epoch   string `json:"epoch,omitempty"`
+	Name    string `json:"name,omitempty"`
+	Size    int64  `json:"size,omitempty"`
+	Offset  int64  `json:"offset,omitempty"`
+	Digest  string `json:"digest,omitempty"`
 }
 
 type desktopFiles struct {
@@ -51,11 +54,14 @@ type desktopFiles struct {
 type sessionFiles struct {
 	desktop              *desktopFiles
 	ctx                  context.Context
-	channel              *webrtc.DataChannel
+	channel              *routeStream
 	epoch                string
 	shared, paused, dead bool
 	transfer             *fileTransfer
 	lastOffer            time.Time
+	throttleReplied      bool
+	quality              *videoQuality
+	expanded             bool
 }
 
 type fileTransfer struct {
@@ -65,10 +71,15 @@ type fileTransfer struct {
 	file                *os.File
 	hash                hash.Hash
 	deadline, progress  time.Time
+	nextBurst           time.Time
+	sentAt              [fileInFlight]time.Time
+	quickReceipts       int
+	backOff             time.Time
+	expanded            bool
 	timer               *time.Timer
 }
 
-func (f *sessionFiles) bind(channel *webrtc.DataChannel) {
+func (f *sessionFiles) bind(channel *routeStream) {
 	channel.OnOpen(func() {
 		f.desktop.mu.Lock()
 		defer f.desktop.mu.Unlock()
@@ -131,8 +142,9 @@ func (f *sessionFiles) activate() {
 		return
 	}
 	epoch := newFileID()
-	if epoch != "" && f.send(fileSignal{Op: "ready", Epoch: epoch}) {
+	if epoch != "" && f.send(fileSignal{Op: "ready", Epoch: epoch, Version: 2}) {
 		f.epoch, f.desktop.active = epoch, f
+		f.lastOffer = time.Time{}
 		f.desktop.report.send(hostEvent{Type: "file-ready", Code: epoch})
 	}
 }
@@ -148,6 +160,14 @@ func (f *sessionFiles) clear() {
 		f.desktop.report.send(hostEvent{Type: "file-unavailable"})
 	}
 	f.epoch = ""
+	f.expanded = false
+}
+
+func (f *sessionFiles) limit() int64 {
+	if f.expanded {
+		return fileLargeMax
+	}
+	return fileLimit
 }
 
 func (f *sessionFiles) send(signal fileSignal) bool {
@@ -212,16 +232,31 @@ func (f *sessionFiles) abort(kind string) {
 }
 
 func (f *sessionFiles) handle(signal fileSignal) {
+	if signal.Op == "options" && signal.Version == 2 && !f.expanded && f.epoch != "" && signal.Epoch == f.epoch {
+		f.expanded = true
+		f.desktop.report.send(hostEvent{Type: "file-expanded", Code: f.epoch})
+		return
+	}
 	if !validFileID(signal.ID) {
 		return
 	}
 	t := f.transfer
 	if signal.Op == "offer" {
-		if signal.Epoch != f.epoch || time.Since(f.lastOffer) < time.Second {
+		if signal.Epoch != f.epoch || t != nil && signal.ID == t.id {
+			return
+		}
+		if time.Since(f.lastOffer) < time.Second {
+			// Tell a legitimate second sender it was declined instead of
+			// waiting for a decision that cannot arrive. Bound the replies.
+			if !f.throttleReplied {
+				f.throttleReplied = true
+				f.send(fileSignal{Op: "cancel", ID: signal.ID})
+			}
 			return
 		}
 		f.lastOffer = time.Now()
-		if t != nil || signal.Size < 0 || signal.Size > fileLimit || !safeFileName(signal.Name) {
+		f.throttleReplied = false
+		if t != nil || signal.Size < 0 || signal.Size > f.limit() || !safeFileName(signal.Name) {
 			f.send(fileSignal{Op: "cancel", ID: signal.ID})
 			return
 		}
@@ -237,11 +272,14 @@ func (f *sessionFiles) handle(signal fileSignal) {
 		f.finish("file-canceled")
 	case signal.Op == "accept" && t.state == "offered-send":
 		t.state, t.deadline = "sending", time.Now().Add(fileIdle)
+		t.expanded = f.expanded && signal.Version == 2
 		f.event("file-progress")
 		go f.upload(t)
 	case signal.Op == "ack" && t.state == "sending":
-		if signal.Offset == min(t.acked+fileWindow, t.size) && signal.Offset > t.acked && signal.Offset == t.offset {
-			t.acked, t.deadline = signal.Offset, time.Now().Add(fileIdle)
+		if signal.Offset == min(t.acked+fileWindow, t.size) && signal.Offset > t.acked && signal.Offset <= t.offset {
+			now := time.Now()
+			t.received(signal.Offset, now)
+			t.acked, t.deadline = signal.Offset, now.Add(fileIdle)
 			f.progress()
 		}
 	case signal.Op == "finish" && t.state == "receiving":
@@ -252,7 +290,8 @@ func (f *sessionFiles) handle(signal fileSignal) {
 }
 
 func (f *sessionFiles) upload(t *fileTransfer) {
-	ticker := time.NewTicker(filePace)
+	pace := filePace
+	ticker := time.NewTicker(pace)
 	defer ticker.Stop()
 	for {
 		select {
@@ -262,7 +301,11 @@ func (f *sessionFiles) upload(t *fileTransfer) {
 			f.desktop.mu.Lock()
 			active := f.available() && f.transfer == t && t.state == "sending"
 			if active {
-				f.sendBurst(t)
+				next := f.sendBurst(t)
+				if next != pace {
+					pace = next
+					ticker.Reset(pace)
+				}
 			}
 			f.desktop.mu.Unlock()
 			if !active {
@@ -272,31 +315,128 @@ func (f *sessionFiles) upload(t *fileTransfer) {
 	}
 }
 
-func (f *sessionFiles) sendBurst(t *fileTransfer) {
+// Never derive the budget from the size of the file. The same transport
+// carries the video and the heartbeat. Use just a fraction of a fresh
+// media estimate and back off on interaction, stale reports or loss.
+func (q *videoQuality) fileBudget(now time.Time) (meter *deliveryMeter, packets int, gap time.Duration) {
+	if q == nil {
+		return nil, fileBurst, 0
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	rate := q.budget.kbps
+	if rate > 0 && rate < 1500 {
+		return q.delivery, 1, 100 * time.Millisecond
+	}
+	if rate <= 0 || now.Sub(q.budget.measured) > 3*time.Second {
+		return q.delivery, 1, 60 * time.Millisecond
+	}
+	if rate < 4000 || q.stableWindows < 2 || now.Sub(q.lastFeedback) > 3*time.Second {
+		return q.delivery, 1, 30 * time.Millisecond
+	}
+	if recent := q.lastInteraction.Load(); recent > 0 && now.UnixMilli()-recent < 1500 {
+		return q.delivery, 1, 20 * time.Millisecond
+	}
+	return q.delivery, min(12, rate/4000), 0
+}
+
+// The receipt covers a full block written to storage. Unlike video TWCC
+// it also captures a blocked file picker, a slow disk and SCTP queuing.
+func (t *fileTransfer) received(offset int64, now time.Time) {
+	index := (offset - 1) / fileWindow % fileInFlight
+	sent := t.sentAt[index]
+	t.sentAt[index] = time.Time{}
+	if !t.expanded || sent.IsZero() || now.Before(sent) {
+		t.quickReceipts = 0
+		return
+	}
+	if now.Sub(sent) <= 22*time.Millisecond && !now.Before(t.backOff) {
+		t.quickReceipts = min(8, t.quickReceipts+1)
+	} else {
+		t.quickReceipts = 0
+		if now.Sub(sent) > 400*time.Millisecond {
+			t.backOff = now.Add(2 * time.Second)
+		}
+	}
+}
+
+func (t *fileTransfer) pace(now time.Time, count int, gap time.Duration) (int, time.Duration, time.Duration) {
+	if now.Before(t.backOff) {
+		return 1, max(60*time.Millisecond, gap), filePace
+	}
+	if t.expanded && t.quickReceipts >= 8 && gap == 0 && count == 12 {
+		return count, 0, filePace / 2
+	}
+	return count, gap, filePace
+}
+
+func (t *fileTransfer) bufferLimit(count int, gap time.Duration) uint64 {
+	// Pion retains an SCTP packet in BufferedAmount until it is ACKed.
+	// One burst is not one flight, especially over a long-distance link.
+	// Raise that bound only with a clean measurement and actual receipts.
+	if t.expanded && gap == 0 && t.acked >= 2*fileWindow {
+		count = min(12, 4*count)
+	}
+	return uint64(count * (fileChunk + fileIDSize))
+}
+
+func (f *sessionFiles) sendBurst(t *fileTransfer) time.Duration {
 	if t.acked == t.size {
 		// A file extended after approval must be offered again with its new size.
 		var extra [1]byte
 		if n, err := t.file.Read(extra[:]); n != 0 || err != io.EOF ||
 			!f.send(fileSignal{Op: "finish", ID: t.id, Digest: hex.EncodeToString(t.hash.Sum(nil))}) {
 			f.abort("file-error")
-			return
+			return filePace
 		}
 		t.state, t.deadline = "sent", time.Now().Add(fileIdle)
-		return
+		return filePace
 	}
-	end := min(t.acked+fileWindow, t.size)
-	for i := 0; i < fileBurst && t.offset < end && f.channel.BufferedAmount() < fileBurst*(fileChunk+fileIDSize); i++ {
+	now := time.Now()
+	if now.Before(t.nextBurst) {
+		return filePace
+	}
+	meter, count, gap := f.quality.fileBudget(now)
+	count, gap, pace := t.pace(now, count, gap)
+	windows := 1
+	if t.expanded && gap == 0 {
+		windows = fileInFlight
+	} else {
+		count = min(fileBurst, count)
+	}
+	end := min(t.acked+int64(fileWindow*windows), t.size)
+	limit := t.bufferLimit(count, gap)
+	if t.offset >= end || f.channel.BufferedAmount() >= limit {
+		return pace
+	}
+	if meter != nil && gap == 0 && !meter.fileHeadroom(now, limit) {
+		// Leave a single slow slot for progress under sustained video
+		// pressure. No additional write while that packet is in flight.
+		count, gap, pace = 1, 100*time.Millisecond, filePace
+		limit = t.bufferLimit(count, gap)
+		end = min(t.acked+fileWindow, t.size)
+	}
+	before := t.offset
+	for i := 0; i < count && t.offset < end && f.channel.BufferedAmount() < limit; i++ {
 		count := min(fileChunk, end-t.offset)
 		packet := make([]byte, fileIDSize+count)
 		copy(packet, t.id)
 		payload := packet[fileIDSize:]
 		if _, err := io.ReadFull(t.file, payload); err != nil || f.channel.Send(packet) != nil {
 			f.abort("file-error")
-			return
+			return filePace
 		}
 		_, _ = t.hash.Write(payload)
 		t.offset += count
+		if t.offset%fileWindow == 0 || t.offset == t.size {
+			t.sentAt[(t.offset-1)/fileWindow%fileInFlight] = now
+		}
+		t.nextBurst = now.Add(gap)
 	}
+	if meter != nil && t.offset > before {
+		meter.noteFileTraffic(now, int(t.offset-before), f.channel.BufferedAmount())
+	}
+	return pace
 }
 
 func (f *sessionFiles) receiveChunk(frame []byte) {
@@ -337,6 +477,9 @@ func (f *sessionFiles) publish(digest string) {
 		return
 	}
 	f.send(fileSignal{Op: "done", ID: t.id})
+	// Only a locally accepted, fully verified and published file earns
+	// another immediate prompt. Declines keep the anti-spam window.
+	f.lastOffer = time.Time{}
 	f.finish("file-saved")
 }
 
@@ -378,13 +521,13 @@ func (f *sessionFiles) offer(path string) {
 		f.desktop.report.send(hostEvent{Type: "file-error"})
 		return
 	}
-	file, err := os.Open(path)
+	file, err := openOutgoingFile(path)
 	if err != nil {
 		f.desktop.report.send(hostEvent{Type: "file-error"})
 		return
 	}
 	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() > fileLimit ||
+	if err != nil || !info.Mode().IsRegular() || info.Size() > f.limit() ||
 		!f.send(fileSignal{Op: "offer", Epoch: f.epoch, ID: id, Name: name, Size: info.Size()}) {
 		_ = file.Close()
 		f.desktop.report.send(hostEvent{Type: "file-error"})

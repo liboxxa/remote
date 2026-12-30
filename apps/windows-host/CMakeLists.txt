@@ -28,7 +28,7 @@ if(ROMATE_BUILD_AUDIO)
         "${opus_SOURCE_DIR}/COPYING" "$<TARGET_FILE_DIR:romate-audio-capture>/libopus-COPYING.txt")
 endif()
 
-add_executable(romate-probe main.cpp)
+add_executable(romate-probe main.cpp frame_clock_test.cpp)
 target_compile_features(romate-probe PRIVATE cxx_std_20)
 target_compile_definitions(romate-probe PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_options(romate-probe PRIVATE /W4 /WX /utf-8)

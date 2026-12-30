@@ -28,16 +28,29 @@ namespace Romate.Desktop
             return Uri.TryCreate(value, UriKind.Absolute, out origin) ? origin.GetLeftPart(UriPartial.Authority) : value;
         }
 
-        private void RestoreControllerDevices()
+        private List<string> favorites = new List<string>();
+        private string FavoritePath { get { return Path.Combine(ProfileDirectory, "controller-favorites.dpapi"); } }
+
+        private List<string> LoadDeviceKeys(string path)
         {
+            var empty = new List<string>();
             try {
-                if (!File.Exists(ControllerDevicesPath) || new FileInfo(ControllerDevicesPath).Length > 65536) return;
-                var clear = ProtectedData.Unprotect(File.ReadAllBytes(ControllerDevicesPath), null, DataProtectionScope.CurrentUser);
+                if (!File.Exists(path) || new FileInfo(path).Length > 65536) return empty;
+                var clear = ProtectedData.Unprotect(File.ReadAllBytes(path), null, DataProtectionScope.CurrentUser);
                 try {
                     var entries = aliasJson.Deserialize<List<string>>(Encoding.UTF8.GetString(clear));
-                    if (entries != null) controllerDevices = entries.Where(entry => entry != null && entry.Length <= 522 &&
-                        AliasDeviceCode.IsMatch(entry.Split('\n').Last())).Distinct().Take(64).ToList();
+                    if (entries == null) return empty;
+                    return entries.Where(entry => entry != null && entry.Length <= 522 &&
+                        entry.Split('\n').Length == 2 && AliasDeviceCode.IsMatch(entry.Split('\n')[1])).Distinct().Take(64).ToList();
                 } finally { Array.Clear(clear, 0, clear.Length); }
+            } catch (Exception error) { if (!ProfileError(error)) throw; return empty; }
+        }
+
+        private void RestoreControllerDevices()
+        {
+            controllerDevices = LoadDeviceKeys(ControllerDevicesPath);
+            favorites = LoadDeviceKeys(FavoritePath);
+            try {
                 if (previousTrialOrigin != null && previousTrialOrigin != migratedTrialOrigin)
                 {
                     string prefix = previousTrialOrigin + "\n";
@@ -66,7 +79,15 @@ namespace Romate.Desktop
 
         private void SaveControllerDevices(List<string> updated)
         {
-            string candidate = ControllerDevicesPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            if (SaveDeviceKeys(ControllerDevicesPath, updated)) {
+                controllerDevices = updated;
+                RenderDeviceRows();
+            }
+        }
+
+        private bool SaveDeviceKeys(string path, List<string> updated)
+        {
+            string candidate = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try {
                 Directory.CreateDirectory(ProfileDirectory);
                 var clear = Encoding.UTF8.GetBytes(aliasJson.Serialize(updated));
@@ -74,11 +95,14 @@ namespace Romate.Desktop
                 try { sealedList = ProtectedData.Protect(clear, null, DataProtectionScope.CurrentUser); }
                 finally { Array.Clear(clear, 0, clear.Length); }
                 File.WriteAllBytes(candidate, sealedList);
-                if (File.Exists(ControllerDevicesPath)) File.Replace(candidate, ControllerDevicesPath, null);
-                else File.Move(candidate, ControllerDevicesPath);
-                controllerDevices = updated;
-                RenderDeviceRows();
-            } catch (Exception error) { if (!ProfileError(error)) throw; }
+                if (File.Exists(path)) File.Replace(candidate, path, null);
+                else File.Move(candidate, path);
+                return true;
+            } catch (Exception error) {
+                if (!ProfileError(error)) throw;
+                Detail("设备列表保存失败，请检查本机存储。");
+                return false;
+            }
             finally { try { File.Delete(candidate); } catch (Exception error) { if (!ProfileError(error)) throw; } }
         }
 
@@ -88,7 +112,7 @@ namespace Romate.Desktop
             var available = dashboardDevices == null ? new List<Dictionary<string, object>>() :
                 dashboardDevices.OfType<Dictionary<string, object>>().ToList();
             var codes = new HashSet<string>(available.Select(entry => Text(entry, "code")));
-            foreach (string item in controllerDevices.Where(entry => entry.StartsWith(prefix, StringComparison.Ordinal))) {
+            foreach (string item in controllerDevices.Concat(favorites).Where(entry => entry.StartsWith(prefix, StringComparison.Ordinal))) {
                 string code = item.Substring(prefix.Length);
                 if (codes.Add(code)) available.Add(new Dictionary<string, object> { { "code", code }, { "name", "Windows" }, { "saved", true } });
             }

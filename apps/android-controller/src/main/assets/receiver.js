@@ -1,14 +1,20 @@
-const screenVideo = document.querySelector('video');
+let screenVideo = document.querySelector('video');
 let session;
+let receiverGeneration = 0;
 const clipboardLimit = 1000;
 const clipboardEpochLength = 16;
 const heartbeatDeadline = 3200;
-const restartAfterOutage = 1500;
+const restartAfterOutage = 900;
 
 window.stopReceiver = function () {
+    receiverGeneration++;
     const previous = session;
     session = null;
     if (previous) {
+        previous.pointer?.close();
+        if (previous.standby) disposeStandby(previous);
+        previous.retiring?.close();
+        clearTimeout(previous.pathTimer);
         previous.gathering?.abort();
         clearTimeout(previous.relayTimer);
         clearDisplayBoundary(previous);
@@ -90,12 +96,23 @@ function updatePlayout(receiver) {
     const bounded = measured && sample.rttMs <= (retain ? 320 : 250) && sample.lossPercent === 0 &&
         Number.isFinite(sample.nacksPerSecond) && sample.nacksPerSecond <= 2 &&
         Number.isFinite(sample.bufferMs) && sample.jitterMs <= 70;
-    const fast = measured && sample.rttMs <= 80 && sample.jitterMs <= 20;
-    const healthy = sample?.path === 'direct' && sample.protocol === 'udp' && sample.decodedFps > 0 &&
+    const fast = measured && sample.rttMs <= 80 && sample.jitterMs <= 20 &&
+        !(sample.nacksPerSecond > 4);
+    const clean = sample?.path === 'direct' && sample.protocol === 'udp' && sample.decodedFps > 0 &&
         (fast || bounded) &&
         sample.lossPercent !== null && sample.lossPercent <= 0.5 &&
         !(sample.nacksPerSecond >= 20 && sample.bufferMs >= 30 ||
             sample.nacksPerSecond >= 40 && sample.bufferMs >= 15);
+    // A short path can repair a missing packet within one playout window.
+    // Keep some repair time instead of toggling between zero and unbounded
+    // buffering. Require real progress and the same pair's recent baseline.
+    const repairable = measured && (sample.path === 'direct' || sample.path === 'relay') &&
+        sample.protocol === 'udp' && sample.decodedFps >= 5 &&
+        Number.isFinite(sample.recentMinRttMs) && sample.rttMs <= 135 && sample.rttMs <= sample.recentMinRttMs + 45 &&
+        sample.jitterMs <= 40 && Number.isFinite(sample.bufferMs) && sample.bufferMs <= 400 &&
+        Number.isFinite(sample.lossPercent) && sample.lossPercent <= 1.5 &&
+        Number.isFinite(sample.nacksPerSecond) && sample.nacksPerSecond <= 16;
+    const healthy = clean || repairable;
     // Keep fast startup on a clean LAN. After pressure, require two fresh healthy
     // samples. Audio and input callbacks may revisit the same stats object.
     if (!healthy && (sample?.decodedFps != null || receiver.playoutRecoveryWindows)) {
@@ -106,7 +123,7 @@ function updatePlayout(receiver) {
     receiver.lastPlayoutSample = sample;
     let mode = 'auto';
     if (healthy && !receiver.playoutRecoveryWindows && receiver.input.active && !receiver.recovering)
-        mode = receiver.playAudio || !fast ? 'av' : 'fast';
+        mode = receiver.playAudio || !clean || !fast ? 'av' : 'fast';
     const target = mode === 'auto' ? null : 0;
     for (const track of receiver.peer.getReceivers()) {
         // Older Chromium versions expose the preference in seconds. Both accept zero and null.
@@ -122,12 +139,51 @@ function updatePlayout(receiver) {
     }
 }
 
+// Estimate how many physical pixels the full desktop spans at the current
+// zoom. The video itself is object-fit:contain. Send only a rounded long
+// edge, without display identifiers, coordinates or the contents of the view.
+function visibleDesktopEdge(width, height, box, ratio) {
+    if (![width, height, box?.width, box?.height, ratio].every(n => Number.isFinite(n) && n > 0)) return 0;
+    const edge = Math.max(width, height) * Math.min(box.width / width, box.height / height) * ratio;
+    return Math.min(8192, Math.max(64, Math.ceil(edge / 64) * 64));
+}
+
+function updateDesktopEdge(receiver) {
+    if (!receiver.viewportSupported || !receiver.seenVideo || receiver.recovering || receiver.displayWaiting) return;
+    const edge = visibleDesktopEdge(screenVideo.videoWidth, screenVideo.videoHeight,
+        screenVideo.getBoundingClientRect(), window.devicePixelRatio);
+    if (!edge || receiver.viewportEdge === edge) {
+        receiver.nextEdge = null;
+        return;
+    }
+    const now = performance.now();
+    if (receiver.viewportEdge && receiver.nextEdge?.value !== edge) {
+        receiver.nextEdge = { value: edge, since: now };
+        return;
+    }
+    // Ignore a keyboard or drawer appearing briefly and avoid reconfiguring
+    // the encoder for intermediate positions in a two-finger gesture.
+    if (receiver.nextEdge && now - receiver.nextEdge.since < (edge > receiver.viewportEdge ? 400 : 1600)) return;
+    if (sendSession(receiver.control, 'quality/viewport/' + edge)) {
+        receiver.viewportEdge = edge;
+        receiver.nextEdge = null;
+    }
+}
+
 window.setReceiverMouseMapping = function (id, swapped) {
     if (session?.id === id && typeof swapped === 'boolean') session.input.mapButtons(swapped);
 };
 
 window.receiverInputTool = function (id, tool) {
     return session?.id === id && session.input.useTool(tool);
+};
+
+window.setReceiverMappedKeys = function (id, keys) {
+    return session?.id === id && !session.recovering && !session.displayWaiting && session.input.setMappedKeys(keys);
+};
+
+window.releaseReceiverInput = function (id) {
+    if (session?.id === id) session.input.release();
 };
 
 window.setReceiverQuality = function (id, mode) {
@@ -142,11 +198,28 @@ window.setReceiverQuality = function (id, mode) {
 window.setReceiverVideoSetting = function (id, setting, value) {
     const receiver = session;
     if (receiver?.id !== id || !receiver.videoSettings || !['rate', 'fps'].includes(setting) ||
-        typeof value !== 'string' || value.length !== 1 || !('a012' + receiver.qualityTiers).includes(value)) return;
+        typeof value !== 'string' || value.length !== 1 || !('a012' + receiver.qualityTiers).includes(value) ||
+        (setting === 'rate' && value === '5')) return;
     const selected = receiver.pendingQuality ?? receiver.videoSettings;
     if (selected[setting] === value) return;
     receiver.pendingQuality = { rate: selected.rate, fps: selected.fps, [setting]: value, sentAt: -Infinity };
     sendQualityRequest(receiver);
+};
+
+function validVideoLimit(value, maximum) {
+    return Number.isInteger(value) && value >= 0 && value <= maximum &&
+        value % (value > 16000 ? 1000 : 250) === 0;
+}
+
+window.setReceiverLimit = function (id, value) {
+    const receiver = session;
+    if (receiver?.id !== id || !receiver.maximumKbps || !validVideoLimit(value, receiver.maximumKbps) ||
+        receiver.recovering || receiver.displayWaiting) return false;
+    if ((receiver.pendingLimit?.value ?? receiver.limitKbps) !== value) {
+        receiver.pendingLimit = { value, sentAt: -Infinity };
+        sendQualityRequest(receiver);
+    }
+    return true;
 };
 
 window.setReceiverVideoPreset = function (id, maximum) {
@@ -157,7 +230,8 @@ window.setReceiverVideoPreset = function (id, maximum) {
     // settings request so a late response cannot undo half of a preset.
     const tier = !maximum ? 'a' : receiver.qualityTiers.includes('3') ? '3' :
         receiver.qualityTiers.includes('4') ? '4' : '2';
-    receiver.pendingQuality = { rate: tier, fps: tier, sentAt: -Infinity };
+    const fps = maximum && receiver.qualityTiers.includes('5') ? '5' : tier;
+    receiver.pendingQuality = { rate: tier, fps, sentAt: -Infinity };
     if (receiver.resolutionMode) {
         receiver.pendingResolution = { value: maximum ? '2' : 'a', sentAt: -Infinity };
     }
@@ -175,9 +249,57 @@ window.setReceiverResolution = function (id, value) {
 window.selectReceiverDisplay = function (id, name) {
     const receiver = session;
     if (receiver?.id === id && receiver.displays.includes(name) &&
-        !receiver.displayWaiting && !receiver.recovering && receiver.displayActive !== name) {
-        sendSession(receiver.control, 'display/set/' + name);
+        !receiver.displayWaiting && !receiver.recovering && !receiver.standby && receiver.displayActive !== name) {
+        return sendSession(receiver.control, 'display/set/' + name);
     }
+    return false;
+};
+
+// Only the Windows controller asks for a detached view. Each request can
+// return at most four ordered, bounded blocks from one approved monitor.
+// No input events are accepted on this channel.
+function attachPreview(receiver) {
+    if (typeof RomateLink.previewState !== 'function') return;
+    const channel = receiver.channels.createDataChannel('romate-preview/1');
+    const view = receiver.secondView = { channel, available: false, pending: null };
+    channel.binaryType = 'arraybuffer';
+    channel.onclose = () => {
+        if (session !== receiver) return;
+        view.pending = null;
+        if (view.available) RomateLink.previewState(receiver.id, false);
+        view.available = false;
+    };
+    channel.onmessage = ({ data }) => {
+        if (session !== receiver) return;
+        if (data === 'ready/1' && !view.available) {
+            view.available = true;
+            RomateLink.previewState(receiver.id, true);
+            return;
+        }
+        const part = view.pending;
+        if (!part || !(data instanceof ArrayBuffer) || data.byteLength <= 6 || data.byteLength > 12294 ||
+            receiver.recovering || receiver.displayWaiting || receiver.standby ||
+            part.name === receiver.displayActive || performance.now() - part.start > 1500) return;
+        const header = new DataView(data);
+        const index = header.getUint8(4), total = header.getUint8(5);
+        if (header.getUint32(0) !== part.token || index !== part.index || !total || total > 4 ||
+            index >= total || (index && total !== part.total)) return;
+        part.total = total;
+        part.bytes += String.fromCharCode(...new Uint8Array(data, 6));
+        if (++part.index !== total) return;
+        view.pending = null;
+        RomateLink.previewFrame(receiver.id, part.name, part.token, btoa(part.bytes));
+    };
+}
+
+window.requestReceiverPreview = function (id, name, token) {
+    const r = session, view = r?.secondView;
+    if (r?.id !== id || !view?.available || r.displayWaiting || r.recovering || r.standby ||
+        !r.seenVideo || r.files?.transfer || !r.displays.includes(name) || r.displayActive === name ||
+        !Number.isInteger(token) || token <= 0 || token > 0x7fffffff) return false;
+    if (!sendSession(view.channel, 'get/' + token.toString(16).padStart(8,'0') + '/' + name)) return false;
+    view.pending = { name, token, index: 0, start: performance.now(), bytes: '' };
+    return true;
 };
 
 function retryDisplaySeen(receiver) {
@@ -186,7 +308,58 @@ function retryDisplaySeen(receiver) {
     }
 }
 
+window.setReceiverColor = function (id, enabled) {
+    const r = session;
+    if (r?.id !== id || !r.colorOffered || typeof enabled !== 'boolean' ||
+        !['420', '444'].includes(r.color) || r.displayWaiting || r.recovering || r.standby ||
+        r.files.picking || r.files.transfer || (enabled === (r.color === '444'))) return false;
+    return sendSession(r.control, 'display/color/' + (enabled ? '444' : '420'));
+};
+
+function setMainCodec(id, enabled, codec) {
+    const r = session;
+    if (r?.id !== id || !r[codec + 'Level'] || typeof enabled !== 'boolean' ||
+        !['ready', 'active'].includes(r[codec]) || r.displayWaiting || r.recovering || r.standby ||
+        r.files.picking || r.files.transfer || enabled === (r[codec] === 'active')) return false;
+    return sendSession(r.control, 'display/' + codec + (enabled ? '/on' : '/off'));
+}
+
+window.setReceiverAV1 = (id, enabled) => setMainCodec(id, enabled, 'av1');
+window.setReceiverHEVC = (id, enabled) => setMainCodec(id, enabled, 'hevc');
+
+function cancelScaleRefresh(receiver) {
+    if (receiver.scaleRefresh != null) clearTimeout(receiver.scaleRefresh);
+    receiver.scaleRefresh = null;
+}
+
+// A scale notice follows the video but can overtake it in the decoder.
+// The host reports the new dimensions on the ordered channel after the
+// notice. Give a larger refresh extra time rather than queueing a second
+// large picture on a link that has only just regained capacity.
+function watchScaleRefresh(receiver, stamp) {
+    const rtt = receiver.playoutSample?.rttMs ?? 150;
+    const timeout = Math.max(500, Math.min(1000, 2 * rtt + 180));
+    const width = receiver.appliedResolution?.width || screenVideo.videoWidth;
+    const schedule = (delay, first) => {
+        const timer = receiver.scaleRefresh = setTimeout(() => {
+            if (session !== receiver || receiver.scaleRefresh !== timer) return;
+            receiver.scaleRefresh = null;
+            if (receiver.recovering || receiver.displayWaiting || receiver.displayBoundary !== stamp ||
+                receiver.peer.connectionState !== 'connected') return;
+            if (first && width > 0 && receiver.appliedResolution?.width > width) {
+                schedule(1100 - timeout, false);
+                return;
+            }
+            // Request at most one fresh picture. Only the renderer can
+            // acknowledge the boundary, including after a refresh.
+            sendSession(receiver.control, 'quality/keyframe');
+        }, delay);
+    };
+    schedule(timeout, true);
+}
+
 function clearDisplayBoundary(receiver) {
+    cancelScaleRefresh(receiver);
     if (receiver.frameCallback != null) screenVideo.cancelVideoFrameCallback(receiver.frameCallback);
     receiver.frameCallback = null;
     receiver.displayBoundary = null;
@@ -194,9 +367,25 @@ function clearDisplayBoundary(receiver) {
 }
 
 function handleDisplayMessage(receiver, data) {
+    if (receiver.hevcLevel && /^display\/hevc\/(ready|active|fallback|off)$/.test(data)) {
+        receiver.hevc = data.slice('display/hevc/'.length);
+        RomateLink.updateHEVC(receiver.id, receiver.hevc);
+        return;
+    }
+    if (receiver.av1Level && /^display\/av1\/(ready|active|fallback|off)$/.test(data)) {
+        receiver.av1 = data.slice('display/av1/'.length);
+        RomateLink.updateAV1(receiver.id, receiver.av1);
+        return;
+    }
+    if (receiver.colorOffered && /^display\/color\/(420|444|fallback|off)$/.test(data)) {
+        receiver.color = data.slice('display/color/'.length);
+        RomateLink.updateColor(receiver.id, receiver.color);
+        return;
+    }
     if (['display/wait', 'display/recover', 'display/resize'].includes(data)) {
         clearDisplayBoundary(receiver);
         receiver.displayWaiting = true;
+        if (receiver.secondView) receiver.secondView.pending = null;
         receiver.input.display(false);
         RomateLink.switchingDisplay(receiver.id, data.slice('display/'.length));
         return;
@@ -215,15 +404,20 @@ function handleDisplayMessage(receiver, data) {
         RomateLink.updateDisplays(receiver.id, active, rows.join('/'));
         return;
     }
-    const frame = /^display\/frame\/([a-f0-9]{8})$/.exec(data);
-    if (!frame || !receiver.displayWaiting) return;
+    // A scale marker belongs to a single unchanged monitor. A real switch
+    // or a late presentation always needs the blocking frame handshake.
+    const marker = receiver.displayWaiting ? /^display\/frame\/([a-f0-9]{8})$/ : /^display\/scale\/([a-f0-9]{8})$/;
+    const frame = marker.exec(data);
+    if (!frame || typeof screenVideo.requestVideoFrameCallback !== 'function') return;
     clearDisplayBoundary(receiver);
     receiver.displayBoundary = frame[1];
     const boundary = Number.parseInt(frame[1], 16);
+    if (!receiver.displayWaiting && !receiver.recovering) watchScaleRefresh(receiver, frame[1]);
     const waitForFrame = (_, metadata) => {
         if (session !== receiver || receiver.displayBoundary !== frame[1]) return;
         const timestamp = metadata.rtpTimestamp;
         if (Number.isInteger(timestamp) && ((timestamp - boundary) >>> 0) < 0x80000000) {
+            cancelScaleRefresh(receiver);
             receiver.frameCallback = null;
             receiver.presentedBoundary = frame[1];
             retryDisplaySeen(receiver);
@@ -237,6 +431,9 @@ function handleDisplayMessage(receiver, data) {
 function sendQualityRequest(receiver) {
     if (receiver.recovering || receiver.peer.connectionState !== 'connected') return;
     const now = performance.now();
+    const limit = receiver.pendingLimit;
+    if (limit && !receiver.displayWaiting && now - limit.sentAt >= 1000 &&
+        sendSession(receiver.control, 'quality/limit/' + limit.value)) limit.sentAt = now;
     const resolution = receiver.pendingResolution;
     if (resolution && !receiver.displayWaiting && now - resolution.sentAt >= 1000 &&
         sendSession(receiver.control, 'quality/resolution/' + resolution.value)) {
@@ -354,6 +551,7 @@ function handleAudioMessage(receiver, message) {
 }
 
 function reportAudio(receiver, inbound) {
+    if (receiver.phone && !receiver.audioOnDemand) return;
     if (!(inbound?.totalSamplesReceived > 0)) return;
     if (!receiver.audioReady) {
         receiver.audioReady = true;
@@ -370,7 +568,7 @@ function reportAudio(receiver, inbound) {
 
 class NoCandidatesError extends Error {}
 
-function localOffer(peer, deadlineMs, signal) {
+function localOffer(peer, deadlineMs, signal, restarting = false) {
     return new Promise((resolve, reject) => {
         const configuration = peer.getConfiguration();
         const relayOnly = configuration.iceTransportPolicy === 'relay';
@@ -420,7 +618,12 @@ function localOffer(peer, deadlineMs, signal) {
             // A broken optional server must not use all the time reserved for
             // signaling and connectivity checks. Never extend an earlier deadline.
             const now = performance.now();
-            const until = ready ? now + 350 : start + (mapped || (relay && !wantsReflexive) ? 3000 : 4500);
+            // A relay allocation is already a usable fallback even if
+            // STUN over UDP is silent. Allow time for direct candidates
+            // to arrive, but avoid paying the host-only wait twice.
+            const remaining = restarting ? (relay ? 950 : mapped ? 1400 : 1900)
+                : (relay ? 1600 : mapped ? 2500 : 3500);
+            const until = ready ? now + (restarting ? 180 : 300) : start + remaining;
             if (until >= finishAt) return;
             finishAt = until;
             clearTimeout(settle);
@@ -445,9 +648,16 @@ function requestStallRescue(receiver, now) {
     if (sendSession(receiver.control, 'quality/stalled') || sent) receiver.nextRescueAt = now + 5000;
 }
 
+// An in-place ICE offer owns the active peer until it is answered. A
+// separate standby cannot own it before the (irreversible) commit.
+function canResumeIncumbent(receiver) {
+    if (receiver.standby) return !receiver.standby.committing;
+    return !receiver.restartRound || (receiver.restartPreparing && !receiver.manualRoute);
+}
+
 function watchDecodedFrames(receiver, inbound, now) {
     if (receiver.peer.connectionState !== 'connected' || (receiver.recovering &&
-        (receiver.restartRound || receiver.lastProbe < receiver.recovering || now - receiver.lastProbe > heartbeatDeadline))) {
+        (!canResumeIncumbent(receiver) || receiver.lastProbe < receiver.recovering || now - receiver.lastProbe > heartbeatDeadline))) {
         receiver.decodeWatch = null;
         return;
     }
@@ -478,10 +688,82 @@ function cancelFrameSample(receiver) {
 // frame on a 120 Hz display would compete with input and decoding on the UI thread.
 function sampleNextFrame(receiver) {
     if (receiver.sampleFrame != null || typeof screenVideo.requestVideoFrameCallback !== 'function') return;
-    receiver.sampleFrame = screenVideo.requestVideoFrameCallback(() => {
+    const peer = receiver.peer;
+    receiver.sampleFrame = screenVideo.requestVideoFrameCallback((now, metadata) => {
+        if (session !== receiver || receiver.peer !== peer) return;
         receiver.sampleFrame = null;
+        if (receiver.answerAt !== undefined && !receiver.recovering) {
+            const elapsed = now - receiver.answerAt;
+            if (elapsed >= 0 && elapsed <= 60000) receiver.firstFrameMs = Math.round(elapsed);
+            receiver.answerAt = undefined;
+        }
+        const pending = receiver.warmFrame;
+        if (pending) {
+            if (Number.isInteger(metadata?.rtpTimestamp)) {
+                const delta = (metadata.rtpTimestamp - pending.stamp) >>> 0;
+                if (delta > 0 && delta < 0x80000000) pending.visible = true;
+                if (pending.visible) resumeReceiver(receiver);
+                else sampleNextFrame(receiver);
+            } else {
+                // Engines omitting RTP metadata must prove decoder progress.
+                receiver.warmFrame = null;
+            }
+        }
+        if (receiver.readingStats && receiver.recovering) {
+            sampleNextFrame(receiver);
+            return;
+        }
         reportStats(receiver);
     });
+}
+
+// On a promoted surface the first advancing frame callback is stronger
+// evidence than decoder statistics. Either it or the heartbeat may arrive
+// last. Both gates still apply, and the input channel separately checks sync.
+function resumeReceiver(receiver, inbound) {
+    if (session !== receiver || !receiver.recovering || !screenVideo.videoWidth || !screenVideo.videoHeight ||
+        !canResumeIncumbent(receiver) || receiver.pendingPause ||
+        receiver.peer.connectionState !== 'connected' || receiver.lastProbe < receiver.recovering ||
+        performance.now() - receiver.lastProbe > heartbeatDeadline) return false;
+    if (receiver.warmFrame) {
+        if (!receiver.warmFrame.visible) {
+            sampleNextFrame(receiver);
+            return false;
+        }
+    } else {
+        if (!inbound) return false;
+        if (receiver.resumeFrames === null || receiver.resumeStream !== inbound.id ||
+            inbound.framesDecoded < receiver.resumeFrames) {
+            receiver.resumeStream = inbound.id;
+            receiver.resumeFrames = inbound.framesDecoded;
+        }
+        if (inbound.framesDecoded <= receiver.resumeFrames) {
+            // Chromium can publish before flushing decoder counters.
+            sampleNextFrame(receiver);
+            return false;
+        }
+    }
+    receiver.warmFrame = null;
+    receiver.retriedDirect = false;
+    receiver.recovering = 0;
+    const path = receiver.standby;
+    if (!path) {
+        receiver.restartRound = 0;
+        receiver.restartPreparing = false;
+        receiver.warming = '';
+    } else if (!receiver.manualRoute && (!receiver.warming || receiver.warming === 'loss')) {
+        // A late answer still consumes a signaling round. Finish it in
+        // the background without replacing a recovered transport.
+        if (path.sent && !path.answered) path.incumbentRecovered = true;
+        else rejectStandby(receiver, path);
+    }
+    announceRoutes(receiver);
+    screenVideo.muted = !receiver.playAudio;
+    RomateLink.report(receiver.id, 'connected');
+    if (receiver.clipboardEpoch) RomateLink.clipboardState(receiver.id, receiver.clipboardEpoch);
+    receiver.files.ready();
+    receiver.input.transport(true);
+    return true;
 }
 
 async function reportStats(receiver) {
@@ -494,7 +776,7 @@ async function reportStats(receiver) {
         if (receiver.traffic.sample(stats)) {
             RomateLink.updateTraffic(receiver.id, receiver.traffic.total, receiver.traffic.relay);
         }
-        if (receiver.traffic.relay > receiver.reportedRelayBytes &&
+        if (!receiver.phone && receiver.traffic.relay > receiver.reportedRelayBytes &&
             sendSession(receiver.control, 'traffic/relay/' + receiver.traffic.relay)) {
             receiver.reportedRelayBytes = receiver.traffic.relay;
         }
@@ -513,34 +795,11 @@ async function reportStats(receiver) {
             watchDecodedFrames(receiver, inbound, performance.now());
         }
         if (inbound && session === receiver && screenVideo.videoWidth && screenVideo.videoHeight) {
-            if (receiver.recovering) {
-                if ((receiver.restartRound && !receiver.restartPreparing) || receiver.pendingPause ||
-                    receiver.peer.connectionState !== 'connected' ||
-                    receiver.lastProbe < receiver.recovering ||
-                    performance.now() - receiver.lastProbe > heartbeatDeadline) return;
-                if (receiver.resumeFrames === null || receiver.resumeStream !== inbound.id ||
-                    inbound.framesDecoded < receiver.resumeFrames) {
-                    receiver.resumeStream = inbound.id;
-                    receiver.resumeFrames = inbound.framesDecoded;
-                    sampleNextFrame(receiver);
-                    return;
-                }
-                if (inbound.framesDecoded <= receiver.resumeFrames) return;
-                // Until we change the local description, a working path with
-                // fresh heartbeats and frames makes the pending restart redundant.
-                receiver.restartRound = 0;
-                receiver.restartPreparing = false;
-                receiver.retriedDirect = false;
-                receiver.recovering = 0;
-                screenVideo.muted = !receiver.playAudio;
-                RomateLink.report(receiver.id, 'connected');
-                if (receiver.clipboardEpoch) RomateLink.clipboardState(receiver.id, receiver.clipboardEpoch);
-                receiver.files.ready();
-                receiver.input.transport(true);
-            } else if (receiver.peer.connectionState !== 'connected') {
-                return;
-            }
-            cancelFrameSample(receiver);
+            if (receiver.peer.connectionState !== 'connected' ||
+                (receiver.recovering && !resumeReceiver(receiver, inbound))) return;
+            // A stats interval can see decoded frames before the renderer
+            // calls back. Do not substitute a poll time for presentation.
+            if (receiver.answerAt === undefined) cancelFrameSample(receiver);
             const transport = stats.get(inbound.transportId) ?? reports.find(report =>
                 report.type === 'transport' && report.dtlsState === 'connected' &&
                 report.selectedCandidatePairId);
@@ -550,10 +809,18 @@ async function reportStats(receiver) {
             const audio = reports.find(report => report.type === 'inbound-rtp' && report.kind === 'audio' &&
                 report.totalSamplesReceived > 0);
             const sample = receiver.stats.sample(inbound, audio, transport, pair, local, remote);
+            if (receiver.firstFrameMs !== undefined) sample.firstFrameMs = receiver.firstFrameMs;
+            Object.assign(sample, receiver.input.clickStats?.());
+            const format = stats.get(inbound.codecId)?.mimeType?.toLowerCase();
+            if (format === 'video/h264') sample.codec = 'H.264';
+            if (format === 'video/av1') sample.codec = 'AV1';
+            if (format === 'video/h265') sample.codec = 'H.265';
             receiver.playoutSample = sample;
             updatePlayout(receiver);
+            if (receiver.handoff) observeRelay(receiver, sample, performance.now());
             announceClipboardPreference(receiver);
-            RomateLink.updateVideo(receiver.id, inbound.framesDecoded,
+            receiver.reportedFrames = (receiver.frameOffset || 0) + inbound.framesDecoded;
+            RomateLink.updateVideo(receiver.id, receiver.reportedFrames,
                 screenVideo.videoWidth, screenVideo.videoHeight, sample.path, sample.protocol,
                 sample.rttMs === null ? -1 : Math.round(sample.rttMs),
                 sample.decodedFps === null ? -1 : Math.round(sample.decodedFps), JSON.stringify(sample));
@@ -636,9 +903,12 @@ function reportQuality(receiver, inbound, pair, rtt) {
         ? Math.round(1000 * dropped / (decoded + dropped)) : -1;
     const decoderFeedback = receiver.decoderLoad && receiver.videoSettings ? '/' + droppedFrames + '/' + load :
         receiver.qualityTiers.includes('4') || receiver.resolutionMode ? '/' + droppedFrames : '';
+    const streamLeg = receiver.repairFeedback && receiver.decoderLoad && receiver.videoSettings &&
+        receiver.playoutSample?.path === 'relay' && ['tcp','tls'].includes(receiver.playoutSample.protocol);
     sendSession(receiver.control, 'quality/net/' + loss +
         '/' + milliseconds(rtt) + '/' + milliseconds(emitted > 0 ? delay / emitted : NaN) +
-        '/' + (Number.isFinite(nacks) && nacks >= 0 ? Math.min(999, Math.round(nacks)) : -1) + decoderFeedback);
+        '/' + (Number.isFinite(nacks) && nacks >= 0 ? Math.min(999, Math.round(nacks)) : -1) +
+        decoderFeedback + (streamLeg ? '/s' : ''));
 }
 
 function sendSession(channel, value) {
@@ -662,26 +932,41 @@ function receiveProbe(receiver, channel, message) {
     if (receiver.probeSequence && sequence.padStart(16, '0') <= receiver.probeSequence.padStart(16, '0')) return true;
     receiver.probeSequence = sequence;
     receiver.lastProbe = performance.now();
-    if (receiver.recovering && (!receiver.restartRound || receiver.restartPreparing) && receiver.resumeFrames === null &&
+    receiver.pointer?.pulse();
+    if (receiver.warmFrame?.visible) resumeReceiver(receiver);
+    if (receiver.recovering && canResumeIncumbent(receiver) && receiver.resumeFrames === null &&
         receiver.peer.connectionState === 'connected') reportStats(receiver);
     return true;
 }
 
-function holdReceiver(receiver) {
+function holdReceiver(receiver, notify = true) {
+    receiver.networkDue = 0;
     if (receiver.recovering) return;
+    receiver.pointer?.pause();
     receiver.recovering = performance.now();
+    receiver.answerAt = undefined;
+    receiver.warmFrame = null;
+    cancelScaleRefresh(receiver);
+    announceRoutes(receiver);
     receiver.statsEpoch++;
     cancelFrameSample(receiver);
     receiver.resumeFrames = null;
     receiver.decodeWatch = null;
     receiver.playoutSample = null;
     receiver.qualitySample = null;
+    receiver.viewportEdge = 0;
+    receiver.nextEdge = null;
     receiver.stats.reset();
     screenVideo.muted = true;
     receiver.input.transport(false);
     clearReceiverClipboard(receiver);
     receiver.files.pause();
-    RomateLink.report(receiver.id, 'recovering');
+    RomateLink.report(receiver.id, receiver.standby?.committing && !notify ? 'route-changing' : 'recovering');
+    if (!notify) return;
+    requestHostPause(receiver);
+}
+
+function requestHostPause(receiver) {
     if (receiver.reliablePause) {
         const pause = 'pause/' + (receiver.probeSequence ?? '0');
         receiver.pendingPause = sendSession(receiver.control, pause) ? null : pause;
@@ -697,6 +982,72 @@ function requestRestart(receiver) {
     RomateLink.report(receiver.id, 'restart-pending');
     RomateLink.restartCandidates(receiver.id, receiver.restartRound);
 }
+
+// Only preflight while no other route or display request owns the session.
+// A short loss must not eagerly pause a working connection.
+function warmReceiverPath(receiver, reason) {
+    const now = performance.now();
+    if (session !== receiver || !receiver.handoff || !receiver.canRestart || !receiver.seenVideo ||
+        receiver.restartRound || receiver.recovering || receiver.skipStandby || receiver.displayWaiting ||
+        receiver.files.picking || receiver.files.transfer || now < receiver.tryRestartAfter ||
+        (reason === 'loss' && now < (receiver.warmAfter || 0))) return false;
+    receiver.warmAfter = now + 6000;
+    receiver.warming = reason;
+    receiver.restartRound = receiver.nextRound;
+    receiver.restartPreparing = true;
+    announceRoutes(receiver);
+    RomateLink.restartCandidates(receiver.id, receiver.restartRound);
+    return true;
+}
+
+function relayTransport(url) {
+    if (typeof url !== 'string' || !/^turns?:/i.test(url)) return '';
+    return /^turns:/i.test(url) || /[?&]transport=tcp(?:&|$)/i.test(url) ? 'tcp' : 'udp';
+}
+
+function routeOptions(iceServers) {
+    const types = new Set(iceServers.flatMap(server => [].concat(server.urls).map(relayTransport)));
+    return (types.has('udp') ? 'u' : '') + (types.has('tcp') ? 't' : '');
+}
+
+function manualIceConfiguration(previous, iceServers, route) {
+    if (route === 'auto') return { ...previous, iceServers, iceTransportPolicy: 'all' };
+    if (route !== 'udp' && route !== 'tcp') return null;
+    const selected = iceServers.map(server => ({ ...server,
+        urls: [].concat(server.urls).filter(url => relayTransport(url) === route) })).filter(server => server.urls.length);
+    return selected.length ? { ...previous, iceServers: selected, iceTransportPolicy: 'relay' } : null;
+}
+
+function announceRoutes(receiver) {
+    if (typeof RomateLink.routeOptions !== 'function') return;
+    const routes = receiver.canRestart && receiver.seenVideo && !receiver.recovering && !receiver.restartRound &&
+        !receiver.displayWaiting && !receiver.files.picking && !receiver.files.transfer &&
+        performance.now() >= (receiver.manualAfter || 0)
+        ? receiver.routes : '';
+    if (receiver.announcedRoutes === routes) return;
+    receiver.announcedRoutes = routes;
+    RomateLink.routeOptions(receiver.id, routes);
+}
+
+// Ask only for transports already provided by this session's signaling
+// service. No credentials or user-entered addresses cross the UI bridge.
+window.requestReceiverRoute = function (id, route) {
+    const receiver = session;
+    if (receiver?.id !== id || !receiver.supported || !receiver.canRestart || !receiver.routes ||
+        !receiver.seenVideo || receiver.recovering || receiver.restartRound || receiver.files.picking ||
+        receiver.files.transfer || receiver.displayWaiting || receiver.peer.connectionState !== 'connected' ||
+        performance.now() < (receiver.manualAfter || 0) ||
+        !(route === 'auto' || route === 'udp' && receiver.routes.includes('u') ||
+          route === 'tcp' && receiver.routes.includes('t'))) return false;
+    receiver.manualRoute = route;
+    receiver.networkDue = 0;
+    receiver.manualAfter = performance.now() + 5000;
+    receiver.restartRound = receiver.nextRound;
+    receiver.restartPreparing = true;
+    announceRoutes(receiver);
+    RomateLink.restartCandidates(id, receiver.restartRound);
+    return true;
+};
 
 function descriptionScope(sdp) {
     const stable = [];
@@ -729,8 +1080,62 @@ function sameSessionRestart(before, after) {
             next.every(value => value && !previous.includes(value)));
 }
 
-function describeReceiver(sdp, { highRefresh, fullHD, ultraHD, quadHD, ultraHD60, ultraHD120, quadHD120Height }) {
-    const receiveLevel = ultraHD120 ? 'e03c' : ultraHD60 || quadHD120Height ? 'e034' :
+function hevcReceiveLevel(fmtp) {
+    const fields = new Map();
+    for (const parameter of (fmtp || '').toLowerCase().split(';')) {
+        const item = parameter.trim();
+        const eq = item.indexOf('=');
+        if (eq < 1 || fields.has(item.slice(0, eq))) return 0;
+        fields.set(item.slice(0, eq), item.slice(eq + 1));
+    }
+    if (fields.get('profile-id') !== '1' || fields.get('tier-flag') !== '0' ||
+        (fields.get('profile-space') ?? '0') !== '0' || (fields.get('tx-mode') ?? 'srst') !== 'srst' ||
+        (fields.get('sprop-max-don-diff') ?? '0') !== '0') return 0;
+    const level = fields.get('level-id');
+    if (['153', '156', '180', '183', '186'].includes(level)) return 153;
+    return ['123', '150'].includes(level) ? 123 : 0;
+}
+
+function mainProfileOffer(sdp, av1Level, hevcLevel) {
+    const av1 = av1Level === 9 || av1Level === 14;
+    const hevc = hevcLevel === 123 || hevcLevel === 153;
+    if (!av1 && !hevc) return sdp;
+    const main = new Map();
+    for (const match of sdp.matchAll(/^a=rtpmap:(\d+) (AV1|H265)\/90000\r?$/gim)) main.set(match[1], match[2].toLowerCase());
+    return sdp.replace(/^a=fmtp:\d+ [^\r\n]+/gm, line => {
+        const codec = main.get(line.slice(7, line.indexOf(' ')));
+        const fmtp = line.slice(line.indexOf(' ') + 1);
+        if (hevc && codec === 'h265') {
+            const level = Math.min(hevcReceiveLevel(fmtp), hevcLevel);
+            return level ? line.replace(/\blevel-id=\d+/i, 'level-id=' + level) : line;
+        }
+        const parameters = fmtp.toLowerCase().split(';').map(value => value.trim());
+        if (av1 && codec === 'av1' && parameters.includes('profile=0') &&
+            parameters.includes('tier=0')) return line.replace(/\blevel-idx=\d+/i, 'level-idx=' + av1Level);
+        return line;
+    });
+}
+
+async function installReceiverOffer(peer, offer, receiver, initial = false) {
+    if (receiver.av1Level || receiver.hevcLevel) {
+        try {
+            await peer.setLocalDescription({ type: offer.type,
+                sdp: mainProfileOffer(offer.sdp, receiver.av1Level, receiver.hevcLevel) });
+            return;
+        } catch (error) {
+            if (!initial || peer.signalingState !== 'stable') throw error;
+            // A WebView that rejects a higher level must still be able to
+            // start an ordinary H.264 session with its original offer.
+            receiver.av1Level = receiver.hevcLevel = 0;
+        }
+    }
+    await peer.setLocalDescription(offer);
+}
+
+function describeReceiver(sdp, { highRefresh, fullHD, ultraHD, quadHD, ultraHD60, ultraHD120, quadHD120Height,
+                                hz144, quadHD144Height, ultraHD144 }) {
+    const receiveLevel = ultraHD144 ? 'e03d' : ultraHD120 || quadHD144Height === 1600 ? 'e03c' :
+        ultraHD60 || quadHD120Height || hz144 ? 'e034' :
         highRefresh || ultraHD || quadHD ? 'e033' : fullHD ? 'e02a' : '';
     if (!receiveLevel) return sdp;
     return sdp.replace(/^a=fmtp:\d+ [^\r\n]+/gm, line => {
@@ -741,33 +1146,138 @@ function describeReceiver(sdp, { highRefresh, fullHD, ultraHD, quadHD, ultraHD60
     });
 }
 
+// A phone invitation is receive-only for the lifetime of this peer. No
+// desktop event listeners, media senders or file/clipboard channels exist.
+// The phone can offer a temporary visual marker, never touch injection.
+// The same page serves Android WebView and Windows WebView2.
+function phonePoint(video, x, y) {
+    if (!(video.videoWidth > 0 && video.videoHeight > 0)) return;
+    const box = video.getBoundingClientRect();
+    const scale = Math.min(box.width / video.videoWidth, box.height / video.videoHeight);
+    const w = video.videoWidth * scale, h = video.videoHeight * scale;
+    const u = (x - box.left - (box.width - w) / 2) / w;
+    const v = (y - box.top - (box.height - h) / 2) / h;
+    if (!(u >= 0 && u <= 1 && v >= 0 && v <= 1)) return;
+    return [u, v].map(n => Math.round(n * 65535).toString(16).padStart(4, '0')).join('');
+}
+
+function attachPhonePointer(receiver) {
+    const button = document.getElementById?.('phone-pointer');
+    if (!receiver.phone || !button || receiver.pointer || receiver.pointerRevoked) return;
+    const events = new AbortController();
+    const video = screenVideo;
+    let armed = false;
+    function select(value) {
+        armed = value;
+        button.setAttribute('aria-pressed', String(armed));
+        button.textContent = armed ? '点选画面标注 · 取消' : '标注位置';
+        video.style.cursor = armed ? 'crosshair' : 'default';
+    }
+    const pause = () => { select(false); button.hidden = true; };
+    pause();
+    button.addEventListener('click', () => {
+        if (session === receiver && !button.hidden && !receiver.recovering) select(!armed);
+    }, { signal: events.signal });
+    video.addEventListener('click', event => {
+        if (!armed || session !== receiver || receiver.recovering || event.button !== 0) return;
+        select(false);
+        const xy = phonePoint(video, event.clientX, event.clientY);
+        if (xy && receiver.probeSequence && performance.now() - receiver.lastProbe <= 1400 &&
+            receiver.peer.connectionState === 'connected' && !receiver.control.bufferedAmount) {
+            sendSession(receiver.control, 'point/' + receiver.probeSequence + '/' + xy);
+        }
+    }, { signal: events.signal });
+    window.addEventListener('blur', () => select(false), { signal: events.signal });
+    receiver.pointer = {
+        pulse() { if (session === receiver && !receiver.recovering) button.hidden = false; },
+        pause,
+        close() {
+            events.abort();
+            pause();
+            video.style.cursor = '';
+            receiver.pointer = null;
+        }
+    };
+}
+
+function watchOnlyInput() {
+    return {
+        active: false, physicalMouse() {}, mouseHover() {}, useLocalControl() {}, mapButtons() {},
+        useTool: () => false, setMappedKeys: () => false, setPrivacy: () => false,
+        release() {}, transport() {}, close() {}
+    };
+}
+
+window.watchPhone = (id, iceServers) => window.connectReceiver(id, iceServers, false, false, false, false,
+    false, false, false, false, false, false, false, 0, { phone: true });
+
 window.connectReceiver = async function (id, iceServers = [], signalRestart = false, highRefresh = false,
                                          fullHD = false, ultraHD = false, quadHD = false, ultraHD60 = false,
                                          localControl = true, qhd1600 = false, autoRouteAudio = true, ultraHD120 = false,
-                                         directTouch = false, quadHD120Height = 0) {
+                                         directTouch = false, quadHD120Height = 0, highRate = {}) {
+    const phone = highRate.phone === true;
+    document.getElementById?.('desktop')?.setAttribute('aria-label', phone ? '手机屏幕 · 仅观看' : 'Windows 桌面');
+    if (phone) signalRestart = false;
+    const hz144 = highRefresh && fullHD && highRate.full === true;
+    const quadHD144Height = hz144 && quadHD && quadHD120Height >= highRate.quad &&
+        (highRate.quad === 1440 || (qhd1600 && highRate.quad === 1600)) ? highRate.quad : 0;
+    const ultraHD144 = hz144 && ultraHD120 && highRate.ultra === true;
     window.stopReceiver();
     let receiver;
     let peer;
     try {
-        peer = new RTCPeerConnection({ iceServers });
-        const control = peer.createDataChannel('romate-session/1');
-        const pulse = peer.createDataChannel('romate-health/1', { ordered: false, maxRetransmits: 0 });
-        const clipboard = peer.createDataChannel('romate-clipboard/1');
+        let certificate;
+        if (signalRestart && typeof ReceiverChannels === 'function' &&
+            typeof RTCPeerConnection.generateCertificate === 'function' &&
+            typeof screenVideo.requestVideoFrameCallback === 'function') {
+            const generation = receiverGeneration;
+            try {
+                certificate = await RTCPeerConnection.generateCertificate({ name: 'ECDSA', namedCurve: 'P-256' });
+            } catch { /* Older webviews retain ordinary ICE restart. */ }
+            if (generation !== receiverGeneration) return;
+        }
+        peer = new RTCPeerConnection(certificate ? { iceServers, certificates: [certificate] } : { iceServers });
+        const channels = certificate ? new ReceiverChannels(peer) : peer;
+        const control = channels.createDataChannel('romate-session/1');
+        if (phone) peer.ondatachannel = event => event.channel.close();
+        const pulse = phone ? { readyState: 'closed' } :
+            channels.createDataChannel('romate-health/1', { ordered: false, maxRetransmits: 0 });
+        const clipboard = phone ? { readyState: 'closed' } : channels.createDataChannel('romate-clipboard/1');
         clipboard.binaryType = 'arraybuffer';
         function reportControl(state) {
+            // The handoff report below revokes control and privacy in the
+            // same UI update. Avoid a synchronous round trip to the old
+            // decoder and a transient view-only state during promotion.
+            if (state === 'control-paused' && receiver.recovering && receiver.standby?.committing) return;
             updatePlayout(receiver);
             RomateLink.report(id, state);
+            if (state === 'control') receiver.retiring?.ready();
         }
-        const input = openDesktopInput(peer, () => reportControl('control'),
+        const input = phone ? watchOnlyInput() : openDesktopInput(channels, () => reportControl('control'),
             () => reportControl('control-paused'),
             () => RomateLink.report(id, 'ended'), () => RomateLink.keyboardRequested(id), localControl, directTouch,
-            state => RomateLink.privacyState(id, state));
+            state => RomateLink.privacyState(id, state), (syncExpired = false) => {
+                if (session !== receiver) return;
+                if (receiver.recovering) {
+                    // A host may already be waiting for the sync echo while
+                    // the decoder is still waiting for a recovery frame.
+                    if (syncExpired && !receiver.pendingPause) requestHostPause(receiver);
+                    return;
+                }
+                if (!syncExpired && receiver.supported && receiver.inputRecovery &&
+                    sendSession(receiver.control, 'input/resync')) return;
+                if (receiver.supported && receiver.reliablePause) holdReceiver(receiver);
+                else RomateLink.report(id, 'ended');
+            }, () => reportControl('shortcuts'));
         receiver = {
-            id, peer, control, pulse, input, clipboard, metrics: null, monitor: null, statsEpoch: 0,
+            id, phone, peer, certificate, channels, control, pulse, input, clipboard, metrics: null, monitor: null, statsEpoch: 0,
             gathering: new AbortController(),
             clipboardEpoch: '', previousClipboardEpoch: '', lastClipboardReceive: -Infinity, lastClipboardSend: -Infinity,
             supported: false, lastProbe: 0, recovering: 0, resumeFrames: null,
             canRestart: false, restartRound: 0, nextRound: 1, tryRestartAfter: 0, remoteSDP: null,
+            routes: routeOptions(iceServers), manualRoute: '', manualAfter: 0, announcedRoutes: '',
+            preferredRoute: 'auto', directTries: 0, nextDirectCheck: 0,
+            slowRoute: null, relayTries: 0, relayRetryAfter: 0,
             remoteMedia: new MediaStream(), audioReady: false, playAudio: false, audioLogged: false, audioEnergy: 0,
             autoRouteAudio, audioOnDemand: false, audioSequence: 0, sentAudioSequence: 0,
             qualityMode: '', qualityTiers: '', qualitySample: null, pendingQuality: null, videoSettings: null,
@@ -776,12 +1286,15 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
             reportedRelayBytes: 0,
             resolutionMode: '', pendingResolution: null,
             displays: [], displayActive: '', displayWaiting: false,
-            highRefresh, fullHD, ultraHD, quadHD, ultraHD60, ultraHD120, quadHD120Height
+            highRefresh, fullHD, ultraHD, quadHD, ultraHD60, ultraHD120, quadHD120Height,
+            hz144, quadHD144Height, ultraHD144
         };
         const canReceive60 = fullHD || quadHD || ultraHD60;
-        receiver.files = new ReceiverFiles(id, peer, () => session === receiver && !receiver.recovering &&
-            peer.connectionState === 'connected');
+        receiver.files = phone ? { ready() {}, pause() {}, close() {}, command: () => false } :
+            new ReceiverFiles(id, channels, () => session === receiver && !receiver.recovering &&
+            receiver.peer.connectionState === 'connected', () => receiver.playoutSample, () => input.recentOperation);
         session = receiver;
+        if (!phone) attachPreview(receiver);
         clipboard.onmessage = ({ data }) => handleClipboardMessage(receiver, data);
         clipboard.onclose = () => {
             if (session === receiver) clearReceiverClipboard(receiver);
@@ -789,8 +1302,12 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
         control.onopen = () => {
             if (session !== receiver) return;
             sendSession(control, 'recover/1');
+            if (phone) return;
             sendSession(control, 'cursor/2');
-            if (typeof screenVideo.requestVideoFrameCallback === 'function') sendSession(control, 'display/1');
+            if (typeof screenVideo.requestVideoFrameCallback === 'function' && sendSession(control, 'display/1')) {
+                sendSession(control, 'display/scale/1');
+            }
+            if (certificate) sendSession(control, 'handoff/1');
             if (signalRestart) sendSession(control, 'restart/1');
         };
         control.onclose = () => {
@@ -799,13 +1316,45 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
         control.onmessage = ({ data }) => {
             if (session !== receiver || typeof data !== 'string') return;
             if (receiveProbe(receiver, control, data)) return;
+            if (phone && receiver.supported && data === 'point/1') {
+                attachPhonePointer(receiver);
+                return;
+            }
+            if (phone && receiver.supported && data === 'point/revoked') {
+                receiver.pointerRevoked = true;
+                receiver.pointer?.close();
+                return;
+            }
+            if (phone && receiver.supported && receiver.phoneAudio && data === 'audio/revoked') {
+                // Local withdrawal lasts for this invitation, including
+                // after reconnect and any late capability announcement.
+                receiver.phoneAudio = receiver.audioReady = receiver.audioOnDemand = receiver.playAudio = false;
+                screenVideo.muted = true;
+                updatePlayout(receiver);
+                RomateLink.report(id, 'audio-revoked');
+                return;
+            }
+            if (phone && receiver.supported && receiver.phoneAudio &&
+                (data === 'audio/1' && !receiver.audioOnDemand || /^audio\/(?:stopped|failed)\/[1-9]\d{0,9}$/.test(data))) {
+                handleAudioMessage(receiver, data);
+                return;
+            }
+            if (phone && (data !== 'recover/1' || receiver.supported)) return;
             if (data === 'recover/1') {
                 receiver.supported = true;
                 receiver.lastProbe = performance.now();
             } else if (data === 'recover/pause') {
                 receiver.reliablePause = true;
+            } else if (data === 'recover/input') {
+                receiver.inputRecovery = true;
+            } else if (certificate && data === 'handoff/1') {
+                receiver.handoff = true;
             } else if (data === 'quality/decode/1') {
                 receiver.decoderLoad = true;
+            } else if (data === 'quality/viewport/1') {
+                receiver.viewportSupported = true;
+            } else if (data === 'quality/repair/1') {
+                receiver.repairFeedback = true;
             } else if (/^remember\/rg1-[A-Za-z0-9_-]{43}$/.test(data)) {
                 RomateLink.rememberWindows(id, data.slice('remember/'.length));
             } else if (signalRestart && /^restart-key\/[A-Za-z0-9_-]{43}$/.test(data)) {
@@ -814,6 +1363,16 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
                 handleAudioMessage(receiver, data);
             } else if (data.startsWith('display/')) {
                 handleDisplayMessage(receiver, data);
+            } else if (/^quality\/limit\/(?:0|[1-9]\d{0,5})\/(?:0|[1-9]\d{0,5})$/.test(data)) {
+                const [, , value, ceiling] = data.split('/');
+                const kbps = Number(value), maximum = Number(ceiling);
+                const allowed = highRate.wide === true ? (receiver.colorOffered ? 500000 : 240000) : 80000;
+                if (maximum > allowed || maximum % 1000 || !validVideoLimit(kbps, maximum)) return;
+                receiver.maximumKbps = maximum;
+                receiver.limitKbps = kbps;
+                if (receiver.pendingLimit?.value === kbps || receiver.pendingLimit?.value > maximum)
+                    receiver.pendingLimit = null;
+                RomateLink.updateLimit?.(id, kbps, maximum);
             } else if (data === 'quality/resolution/off') {
                 receiver.resolutionMode = '';
                 receiver.appliedResolution = null;
@@ -826,9 +1385,10 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
                 receiver.appliedResolution = { tier: applied, width: Number(width), height: Number(height) };
                 if (receiver.pendingResolution?.value === selection) receiver.pendingResolution = null;
                 RomateLink.updateResolution(id, selection, Number(width), Number(height));
-            } else if (/^quality\/settings\/[a01234]\/[a01234]\/[01234]\/[01234]\/3?4?$/.test(data)) {
+            } else if (/^quality\/settings\/[a01234]\/[a012345]\/[01234]\/[012345]\/(?:3?4?|345)$/.test(data)) {
                 const [, , rate, fps, appliedRate, appliedFps, advertised] = data.split('/');
-                const tiers = advertised.replace('3', highRefresh ? '3' : '').replace('4', canReceive60 ? '4' : '');
+                const tiers = advertised.replace('3', highRefresh ? '3' : '').replace('4', canReceive60 ? '4' : '')
+                    .replace('5', hz144 ? '5' : '');
                 const options = 'a012' + tiers;
                 if (![rate, fps, appliedRate, appliedFps].every(option => options.includes(option))) return;
                 if (receiver.videoSettings?.rate !== rate || receiver.videoSettings?.fps !== fps) receiver.qualitySample = null;
@@ -850,7 +1410,13 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
                 RomateLink.updateQuality(id, mode, Number(applied), tiers);
             }
         };
-        pulse.onmessage = ({ data }) => receiveProbe(receiver, pulse, data);
+        pulse.onmessage = ({ data }) => {
+            if (typeof data === 'string' && data.startsWith('picture/')) {
+                if (session === receiver && receiver.input.active) receiver.input.picture?.(data);
+                return;
+            }
+            receiveProbe(receiver, pulse, data);
+        };
         receiver.monitor = setInterval(() => {
             if (session !== receiver) return;
             if (receiver.audioOnDemand) sendAudioRequest(receiver);
@@ -858,61 +1424,127 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
             retryDisplaySeen(receiver);
             sendQualityRequest(receiver);
             if (!receiver.supported) return;
+            updateDesktopEdge(receiver);
+            announceRoutes(receiver);
             if (receiver.pendingPause && sendSession(receiver.control, receiver.pendingPause)) receiver.pendingPause = null;
             const now = performance.now();
+            if (receiver.networkDue && now >= receiver.changedUntil) receiver.networkDue = 0;
             if (receiver.recovering && now - receiver.recovering >= 20000) {
                 RomateLink.report(id, 'recovery-expired');
-            } else if (!receiver.files.picking && now - receiver.lastProbe > heartbeatDeadline) {
+            } else if (!receiver.files.picking && (now - receiver.lastProbe > heartbeatDeadline ||
+                (now < receiver.changedUntil && receiver.peer.connectionState === 'disconnected'))) {
                 holdReceiver(receiver);
-                if (now - receiver.recovering >= restartAfterOutage) requestRestart(receiver);
+                // A second peer does not interrupt recovery of the old one.
+                // The grace period is still needed for an in-place restart.
+                if (now < receiver.changedUntil || canPrepareStandby(receiver) ||
+                    now - receiver.recovering >= restartAfterOutage) requestRestart(receiver);
+            } else if (receiver.networkDue) {
+                tryNetworkWarmup(receiver, now);
+            } else if (now - receiver.lastProbe >= 1750 && receiver.decodeWatch &&
+                now - receiver.decodeWatch.since >= 1200) {
+                warmReceiverPath(receiver, 'loss');
             }
         }, 500);
-        const transceiver = peer.addTransceiver('video', { direction: 'recvonly' });
-        const h264 = RTCRtpReceiver.getCapabilities('video')?.codecs.filter(codec =>
-            codec.mimeType.toLowerCase() === 'video/h264' &&
-            codec.sdpFmtpLine?.includes('packetization-mode=1'));
-        if (!h264?.length) {
-            throw new Error('此设备的 WebView 未公开兼容的 H.264 解码能力');
-        }
-        transceiver.setCodecPreferences(h264);
-        const opus = RTCRtpReceiver.getCapabilities('audio')?.codecs.filter(codec =>
-            codec.mimeType.toLowerCase() === 'audio/opus');
-        if (opus?.length) {
-            peer.addTransceiver('audio', { direction: 'recvonly' }).setCodecPreferences(opus);
-        }
-        peer.ontrack = event => {
-            if (session === receiver) {
-                receiver.remoteMedia.addTrack(event.track);
-                updatePlayout(receiver);
-                if (!screenVideo.srcObject) screenVideo.srcObject = receiver.remoteMedia;
+        receiver.addMedia = peer => {
+            const transceiver = peer.addTransceiver('video', { direction: 'recvonly' });
+            const available = RTCRtpReceiver.getCapabilities('video')?.codecs || [];
+            const h264 = available.filter(codec =>
+                codec.mimeType.toLowerCase() === 'video/h264' &&
+                codec.sdpFmtpLine?.includes('packetization-mode=1'));
+            if (!h264?.length) {
+                throw new Error('此设备的 WebView 未公开兼容的 H.264 解码能力');
             }
-        };
-        peer.onconnectionstatechange = () => {
-            if (session !== receiver) return;
-            if (peer.connectionState === 'connected') {
-                if (!receiver.recovering) RomateLink.report(id, 'connected');
-                receiver.files.ready();
-                if (!receiver.metrics) {
-                    receiver.waitingForFirstFrame = performance.now();
-                    receiver.metrics = setInterval(() => reportStats(receiver), 1100);
-                    sampleNextFrame(receiver);
-                } else if (receiver.recovering && !receiver.restartRound) {
-                    reportStats(receiver);
+            const opus = RTCRtpReceiver.getCapabilities('audio')?.codecs.filter(codec =>
+                codec.mimeType.toLowerCase() === 'audio/opus');
+            if (phone) {
+                transceiver.setCodecPreferences(h264);
+                if (opus?.length) {
+                    peer.addTransceiver('audio', { direction: 'recvonly' }).setCodecPreferences(opus);
+                    receiver.phoneAudio = true;
                 }
-            } else if (peer.connectionState === 'disconnected' && receiver.supported) {
-                holdReceiver(receiver);
-            } else if (peer.connectionState === 'failed' && receiver.canRestart && receiver.metrics) {
-                requestRestart(receiver);
-            } else if (['disconnected', 'failed', 'closed'].includes(peer.connectionState)) {
-                RomateLink.report(id, 'ended');
+                return;
+            }
+            const av1 = available.filter(codec => {
+                const parameters = (codec.sdpFmtpLine || '').toLowerCase().split(';').map(x => x.trim());
+                return codec.mimeType.toLowerCase() === 'video/av1' && codec.clockRate === 90000 &&
+                    parameters.includes('profile=0') && parameters.includes('tier=0') &&
+                    parameters.some(x => /^level-idx=\d+$/.test(x));
+            });
+            const hevc = available.filter(codec => codec.mimeType.toLowerCase() === 'video/h265' &&
+                codec.clockRate === 90000 && hevcReceiveLevel(codec.sdpFmtpLine));
+            if (peer === receiver.peer) {
+                receiver.hevcLevel = fullHD && hevc.length && typeof RomateLink.updateHEVC === 'function' &&
+                    typeof screenVideo.requestVideoFrameCallback === 'function' &&
+                    (highRate.hevc === 123 || highRate.hevc === 153) ? highRate.hevc : 0;
+                receiver.av1Level = fullHD && av1.length && typeof RomateLink.updateAV1 === 'function' &&
+                    typeof screenVideo.requestVideoFrameCallback === 'function' &&
+                    (highRate.av1 === 9 || highRate.av1 === 14) ? highRate.av1 : 0;
+                receiver.colorOffered = typeof RomateLink.updateColor === 'function' &&
+                    typeof screenVideo.requestVideoFrameCallback === 'function' &&
+                    ['42e01f', 'f4001f'].every(profile => h264.some(c =>
+                        c.sdpFmtpLine.toLowerCase().split(';').some(x => x.trim() === 'profile-level-id=' + profile)));
+            }
+            const repair = available.filter(codec => codec.mimeType.toLowerCase() === 'video/flexfec-03' &&
+                codec.clockRate === 90000 && codec.sdpFmtpLine?.includes('repair-window=10000000'));
+            const formats = [...h264, ...(receiver.av1Level ? av1 : []), ...(receiver.hevcLevel ? hevc : [])];
+            try {
+                transceiver.setCodecPreferences([...formats, ...repair]);
+            } catch {
+                try {
+                    transceiver.setCodecPreferences(formats);
+                } catch (error) {
+                    if ((!receiver.av1Level && !receiver.hevcLevel) || peer !== receiver.peer) throw error;
+                    receiver.av1Level = receiver.hevcLevel = 0;
+                    transceiver.setCodecPreferences(h264);
+                }
+            }
+            if (opus?.length) {
+                peer.addTransceiver('audio', { direction: 'recvonly' }).setCodecPreferences(opus);
             }
         };
-        await peer.setLocalDescription(await peer.createOffer());
+        receiver.addMedia(peer);
+        receiver.bindActivePeer = peer => {
+            peer.ontrack = event => {
+                if (session === receiver) {
+                    receiver.remoteMedia.addTrack(event.track);
+                    updatePlayout(receiver);
+                    if (!screenVideo.srcObject) screenVideo.srcObject = receiver.remoteMedia;
+                }
+            };
+            peer.onconnectionstatechange = () => {
+                if (session !== receiver) return;
+                if (peer.connectionState === 'connected') {
+                    if (!receiver.recovering) RomateLink.report(id, 'connected');
+                    receiver.files.ready();
+                    if (!receiver.metrics) {
+                        receiver.waitingForFirstFrame = performance.now();
+                        receiver.metrics = setInterval(() => reportStats(receiver), 1100);
+                        sampleNextFrame(receiver);
+                    } else if (receiver.recovering && canResumeIncumbent(receiver)) {
+                        reportStats(receiver);
+                    }
+                } else if (peer.connectionState === 'disconnected' && receiver.supported) {
+                    holdReceiver(receiver);
+                } else if (peer.connectionState === 'failed' && receiver.canRestart && receiver.metrics) {
+                    requestRestart(receiver);
+                } else if (['disconnected', 'failed', 'closed'].includes(peer.connectionState)) {
+                    RomateLink.report(id, 'ended');
+                }
+            };
+        };
+        receiver.bindActivePeer(peer);
+        await installReceiverOffer(peer, await peer.createOffer(), receiver, true);
         const offer = await localOffer(peer, iceServers.length ? 15000 : 8000, receiver.gathering.signal);
         if (session === receiver) {
-            const description = describeReceiver(offer.sdp, receiver)
+            const description = phone ? offer.sdp : describeReceiver(offer.sdp, receiver)
                 .replace(/^m=/m, 'a=x-romate-video-cursor:1\r\na=x-romate-audio-control:1\r\na=x-romate-audio-route:1\r\na=x-romate-video-settings:1\r\na=x-romate-saved-access:1\r\n' +
-                    (typeof screenVideo.requestVideoFrameCallback === 'function' ? 'a=x-romate-resolution:1\r\n' : '') +
+                    (typeof screenVideo.requestVideoFrameCallback === 'function' ?
+                        'a=x-romate-resolution:1\r\na=x-romate-click-frame:1\r\n' : '') +
+                    (certificate ? 'a=x-romate-handoff:1\r\n' : '') +
+                    (receiver.colorOffered ? 'a=x-romate-color:444\r\n' : '') +
+                    (receiver.av1Level ? 'a=x-romate-av1:1\r\n' : '') +
+                    (receiver.hevcLevel ? 'a=x-romate-hevc:1\r\n' : '') +
+                    (highRate.wide === true ? 'a=x-romate-wide-rate:1\r\n' : '') +
                     (ultraHD ? 'a=x-romate-uhd:1\r\n' : '') +
                     (ultraHD60 ? 'a=x-romate-uhd60:1\r\n' : '') +
                     (ultraHD120 ? 'a=x-romate-uhd120:1\r\n' : '') +
@@ -921,6 +1553,9 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
                     (quadHD && highRefresh && (quadHD120Height === 1440 || (qhd1600 && quadHD120Height === 1600))
                         ? 'a=x-romate-qhd120:' + quadHD120Height + '\r\n' : '') +
                     (highRefresh ? 'a=x-romate-high-refresh:1\r\n' : '') +
+                    (hz144 ? 'a=x-romate-hz144:1\r\n' : '') +
+                    (quadHD144Height ? 'a=x-romate-qhd144:' + quadHD144Height + '\r\n' : '') +
+                    (ultraHD144 ? 'a=x-romate-uhd144:1\r\n' : '') +
                     (fullHD ? 'a=x-romate-quality:4\r\n' : '') + 'm=');
             RomateLink.sendOffer(id, description);
         }
@@ -933,38 +1568,72 @@ window.connectReceiver = async function (id, iceServers = [], signalRestart = fa
 };
 
 window.armReceiverRestart = function (id) {
-    if (session?.id === id) session.canRestart = true;
+    if (session?.id === id) {
+        session.canRestart = true;
+        announceRoutes(session);
+    }
 };
+
+// An address update may be the only notification when switching radios.
+// During the existing change window the regular monitor can retry *starting*
+// a preflight deferred by a picker, file receipt, display or cooldown.
+// A started negotiation consumes the event even if the peer declines it.
+function tryNetworkWarmup(receiver, now) {
+    if (session !== receiver || !receiver.networkDue || now < receiver.networkDue) return;
+    if (now >= receiver.changedUntil || receiver.restartRound || receiver.recovering ||
+        !receiver.handoff || !receiver.canRestart || receiver.peer.connectionState !== 'connected') {
+        receiver.networkDue = 0;
+        return;
+    }
+    if (now - receiver.lastProbe <= heartbeatDeadline && warmReceiverPath(receiver, 'network')) {
+        receiver.networkDue = 0;
+    }
+}
 
 window.receiverPathChanged = function (id) {
     const receiver = session;
-    if (receiver?.id !== id || receiver.files.picking) return;
+    if (receiver?.id !== id) return;
     // The OS can announce a new route before the old ICE pair stops responding.
-    receiver.changedUntil = performance.now() + 8000;
-    if (receiver.peer.connectionState !== 'connected' || performance.now() - receiver.lastProbe > heartbeatDeadline) {
+    const now = performance.now();
+    receiver.changedUntil = now + 8000;
+    receiver.networkDue = 0;
+    if (receiver.pathTimer != null) clearTimeout(receiver.pathTimer);
+    if (!receiver.files.picking && (receiver.peer.connectionState !== 'connected' || now - receiver.lastProbe > heartbeatDeadline)) {
         requestRestart(receiver);
+    } else if (receiver.handoff && receiver.canRestart && receiver.seenVideo && !receiver.restartRound && !receiver.recovering) {
+        // A single Wi-Fi association can produce several address updates.
+        // Start one new candidate set while the previous route still works.
+        receiver.networkDue = now + 160;
+        receiver.pathTimer = setTimeout(() => tryNetworkWarmup(receiver, performance.now()), 160);
     }
 };
 
 window.deferReceiverRestart = function (id, round, permanent = false) {
     if (session?.id !== id || session.restartRound !== round) return;
+    if (session.standby) {
+        if (session.standby.committing) return;
+        disposeStandby(session);
+    }
+    session.warming = '';
     session.restartRound = 0;
     session.restartPreparing = false;
     if (permanent) session.canRestart = false;
+    if (session.manualRoute) {
+        session.manualRoute = '';
+        RomateLink.report(id, 'route-unavailable');
+    }
     session.tryRestartAfter = performance.now() + 1500;
+    announceRoutes(session);
 };
 
 function recoveryIceConfiguration(previous, iceServers, networkChanged = false, retriedDirect = false) {
     const automatic = { ...previous, iceServers, iceTransportPolicy: 'all' };
     if (networkChanged || !retriedDirect) return automatic;
-    const isTurn = url => /^turns?:/i.test(url);
-    const isTurnTcp = url => /^turns:/i.test(url) || /[?&]transport=tcp(?:&|$)/i.test(url);
     const wasRelay = previous.iceTransportPolicy === 'relay';
-    const hasUdpRelay = previous.iceServers.some(server => [].concat(server.urls).some(url =>
-        isTurn(url) && !isTurnTcp(url)));
+    const hasUdpRelay = routeOptions(previous.iceServers).includes('u');
     if (wasRelay && !hasUdpRelay) return automatic;
     const relay = iceServers.map(server => ({ ...server, urls: [].concat(server.urls).filter(url =>
-        isTurn(url) && (!wasRelay || isTurnTcp(url))) })).filter(server => server.urls.length > 0);
+        relayTransport(url) && (!wasRelay || relayTransport(url) === 'tcp')) })).filter(server => server.urls.length > 0);
     return relay.length ? { ...previous, iceServers: relay, iceTransportPolicy: 'relay' } : automatic;
 }
 
@@ -975,8 +1644,12 @@ async function gatherRestartOffer(receiver, previous, configuration) {
     if (!sameSessionRestart(previous, offer.sdp)) {
         throw new Error('ICE 重启无法保留原来的会话身份');
     }
-    await peer.setLocalDescription(offer);
-    return await localOffer(peer, configuration.iceTransportPolicy === 'relay' ? 3500 : 5000, receiver.gathering?.signal);
+    await installReceiverOffer(peer, offer, receiver);
+    return await localOffer(peer, configuration.iceTransportPolicy === 'relay' ? 3500 : 5000, receiver.gathering?.signal, true);
+}
+
+function canPrepareStandby(receiver) {
+    return receiver.handoff && !receiver.skipStandby && !receiver.displayWaiting && !receiver.files.picking;
 }
 
 window.createReceiverRestart = async function (id, round, iceServers) {
@@ -984,12 +1657,39 @@ window.createReceiverRestart = async function (id, round, iceServers) {
     if (receiver?.id !== id || receiver.restartRound !== round || !receiver.restartPreparing) return;
     const peer = receiver.peer;
     receiver.restartPreparing = false;
-    clearTimeout(receiver.relayTimer);
     const original = peer.getConfiguration();
     try {
+        receiver.routes = routeOptions(iceServers);
+        const manual = receiver.manualRoute;
+        const pinned = receiver.warming === 'network' && receiver.preferredRoute && receiver.preferredRoute !== 'auto';
+        const comparing = receiver.warming === 'relay';
+        const choice = manual || (pinned ? receiver.preferredRoute :
+            comparing ? (receiver.routes.includes('u') ? 'udp' : 'tcp') : '');
+        const configuration = choice ? manualIceConfiguration(original, iceServers, choice) :
+            receiver.warming === 'direct' ? directConfiguration(original, iceServers) :
+                recoveryIceConfiguration(original, iceServers, performance.now() < receiver.changedUntil, receiver.retriedDirect);
+        if (!configuration || (comparing && !receiver.recovering &&
+                (!slowDirect(receiver.playoutSample) || receiver.input.holding || !receiver.input.active)) ||
+            ((manual || receiver.warming) &&
+                (receiver.files.picking || receiver.files.transfer || receiver.displayWaiting))) {
+            window.deferReceiverRestart(id, round);
+            return;
+        }
+        if (receiver.warming === 'loss' && !receiver.recovering && performance.now() - receiver.lastProbe < 1250) {
+            window.deferReceiverRestart(id, round);
+            return;
+        }
+        if (canPrepareStandby(receiver)) {
+            RomateLink.report(id, 'restart-pending');
+            return prepareStandby(receiver, round, configuration);
+        }
+        receiver.skipStandby = false;
+        if (manual) {
+            holdReceiver(receiver);
+            RomateLink.report(id, 'restart-pending');
+        }
+        clearTimeout(receiver.relayTimer);
         const previous = peer.currentLocalDescription.sdp;
-        const configuration = recoveryIceConfiguration(original, iceServers, performance.now() < receiver.changedUntil,
-            receiver.retriedDirect);
         receiver.changedUntil = 0;
         if (configuration.iceTransportPolicy === 'relay') RomateLink.report(id, 'restart-relay');
         let complete;
@@ -997,7 +1697,7 @@ window.createReceiverRestart = async function (id, round, iceServers) {
             complete = await gatherRestartOffer(receiver, previous, configuration);
         } catch (error) {
             if (session !== receiver) return;
-            if (!(error instanceof NoCandidatesError) || configuration.iceTransportPolicy !== 'relay') throw error;
+            if (manual || !(error instanceof NoCandidatesError) || configuration.iceTransportPolicy !== 'relay') throw error;
             await peer.setLocalDescription({ type: 'rollback' });
             if (session !== receiver) return;
             complete = await gatherRestartOffer(receiver, previous, { ...configuration, iceServers, iceTransportPolicy: 'all' });
@@ -1025,9 +1725,9 @@ window.createReceiverRestart = async function (id, round, iceServers) {
 // The browser normally nominates the pair. Pion’s relay acceptance wait
 // alone cannot give a slow direct check a head start in this role. Keep
 // signaling non-trickle and feed the host's relay alternatives locally.
-async function installAnswer(receiver, sdp) {
-    const peer = receiver.peer;
-    clearTimeout(receiver.relayTimer);
+async function installAnswer(receiver, sdp, target = receiver) {
+    const peer = target.peer;
+    clearTimeout(target.relayTimer);
     const direct = /^a=candidate:\S+ 1 udp \d+ \S+ \d+ typ (host|srflx|prflx)\b/im;
     if (typeof peer.addIceCandidate !== 'function' || !direct.test(sdp) || !direct.test(peer.localDescription?.sdp ?? '') ||
         peer.getConfiguration().iceTransportPolicy === 'relay' || !/^a=candidate:.* typ relay\b/im.test(sdp)) {
@@ -1048,21 +1748,23 @@ async function installAnswer(receiver, sdp) {
     }
     await peer.setRemoteDescription({ type: 'answer', sdp: early });
     if (session !== receiver) return;
-    receiver.relayTimer = setTimeout(async () => {
+    target.relayTimer = setTimeout(async () => {
         for (const item of [...later, null]) {
-            if (session !== receiver || receiver.remoteSDP !== sdp || peer.signalingState !== 'stable') return;
+            if (session !== receiver || target.remoteSDP !== sdp || peer.signalingState !== 'stable' ||
+                (target !== receiver && receiver.standby !== target)) return;
             try {
                 await peer.addIceCandidate(item);
             } catch {
                 // An unsupported optional candidate must not lose other transports.
             }
         }
-    }, 1200);
+    }, receiver.restartRound ? 700 : 1200);
 }
 
 window.acceptReceiverRestart = async function (id, round, sdp) {
     const receiver = session;
     if (receiver?.id !== id || receiver.restartRound !== round) return;
+    if (receiver.standby) return acceptStandby(receiver, receiver.standby, sdp);
     try {
         // Chrome serializes the installed answer with its own attribute ordering.
         if (!receiver.remoteSDP || !sameSessionRestart(receiver.remoteSDP, sdp)) {
@@ -1072,9 +1774,11 @@ window.acceptReceiverRestart = async function (id, round, sdp) {
         if (session !== receiver) return;
         receiver.retriedDirect = true;
         receiver.remoteSDP = sdp;
+        if (receiver.manualRoute) receiver.preferredRoute = receiver.manualRoute;
+        receiver.manualRoute = '';
         receiver.restartRound = 0;
         receiver.nextRound++;
-        receiver.tryRestartAfter = performance.now() + 3200;
+        receiver.tryRestartAfter = performance.now() + 2400;
         receiver.lastProbe = 0;
         receiver.statsEpoch++;
         receiver.resumeFrames = null;
@@ -1091,6 +1795,8 @@ window.acceptReceiverAnswer = async function (id, sdp) {
         return;
     }
     try {
+        if (typeof screenVideo.requestVideoFrameCallback === 'function' &&
+            !receiver.remoteSDP && receiver.answerAt === undefined) receiver.answerAt = performance.now();
         await installAnswer(receiver, sdp);
         if (session === receiver) receiver.remoteSDP = sdp;
     } catch (error) {

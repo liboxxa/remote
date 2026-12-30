@@ -1,15 +1,133 @@
 package main
 
-import "time"
+import (
+	"strconv"
+	"time"
+)
+
+// A fast decoder can offer the wider NVENC range. Level 5.1/5.2/6.0
+// Baseline stops at 240 Mbps. High 4:4:4 has a higher profile bound.
+func (m videoModes) maximumKbps() int {
+	if m&(videoIndependent|videoWideRate) == videoIndependent|videoWideRate {
+		if m&videoColorActive != 0 {
+			if m.supports(quality120) {
+				return 500_000
+			}
+			if m.supports(quality60) {
+				return 300_000
+			}
+			return 150_000
+		}
+		if m.supports(quality60) {
+			return 240_000
+		}
+		return 150_000
+	}
+	return m.tierKbps()
+}
+
+func (m videoModes) tierKbps() int {
+	switch {
+	case m&videoIndependent == 0:
+		return 0
+	case m&videoUltraHD120 != 0:
+		return 80000
+	case m&(videoUltraHD60|videoHEVCActive) == videoUltraHD60|videoHEVCActive:
+		return 40000
+	case m&videoUltraHD60 != 0:
+		return 50000
+	case m&videoUltraHD != 0:
+		return 36000
+	case m&videoQuadHD120 != 0:
+		return 48000
+	case m&videoQuadHD != 0:
+		return 32000
+	case m&videoHighRefresh != 0:
+		return 26000
+	case m&videoFullHD != 0:
+		return 16000
+	}
+	return 4000
+}
+
+func (q *videoQuality) limitStatus() string {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	maximum := q.modes.maximumKbps()
+	return "quality/limit/" + strconv.Itoa(min(q.limitKbps, maximum)) + "/" + strconv.Itoa(maximum)
+}
+
+func limitCode(kbps int) byte {
+	switch {
+	case kbps <= 0 || kbps >= 80000:
+		return 0
+	case kbps > 16000:
+		return byte(64 + (kbps-16000)/1000)
+	default:
+		return byte(max(1, kbps/250))
+	}
+}
 
 // Capacity comes from transport feedback. Accumulated video bytes tell us
 // whether a high playout delay could still be caused by sustained overload.
 type videoBudget struct {
 	kbps, peak, previousPeak, bytes int
+	wideKbps                        int
 	size                            uint32
 	limit                           byte
 	changed, since, peakAt          time.Time
 	measured, slowSince             time.Time
+	recoveredAt, narrowAt           time.Time
+	narrowKbps                      int
+}
+
+// The paired encoder understands a one-byte prefix followed by seven
+// bits, in whole Mbps. A plain ceiling command clears any previous boost.
+func appendCeiling(dst []byte, limit byte, wideMbps int) []byte {
+	if wideMbps > 0 && wideMbps <= 500 {
+		return append(dst, byte(1+wideMbps/128), 0x80|byte(wideMbps%128))
+	}
+	return append(dst, 0x80|limit)
+}
+
+// Only a user-specified ceiling above the top tier may spend extra
+// bandwidth. Require clean decoder reports and locally matched fast TWCC
+// samples. Raising is incremental. A single bad report cancels the lift.
+func (q *videoQuality) advanceWideRate(now time.Time, loss, rtt, buffer, nacks, dropped, load int) {
+	b, m := &q.budget, q.delivery
+	previous := b.wideKbps
+	b.wideKbps = 0
+	if q.modes&videoWideRate == 0 || q.limitKbps <= q.modes.tierKbps() || m == nil ||
+		q.stallCap != nil || q.stableWindows < 2 || rtt < 0 || rtt > 45 || loss > 1 || buffer < 0 ||
+		buffer > 75 || nacks < 0 || nacks > 1 || dropped < 0 || dropped > 5 || load < 0 || load > 700 {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.kbps <= q.modes.tierKbps() || now.Sub(m.updated) > time.Second || now.Sub(m.fastReport) > time.Second {
+		return
+	}
+	m.wideUntil = now.Add(2400 * time.Millisecond)
+	ceiling := min(m.kbps*4/5, q.limitKbps, q.modes.maximumKbps())
+	from := max(q.modes.tierKbps(), previous)
+	b.wideKbps = min(ceiling, from+max(10_000, from/3))
+}
+
+func (q *videoQuality) wideRate(modes videoModes, rate, fps, resolution int, now time.Time) int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if modes&videoWideRate == 0 || q.stallCap != nil || q.stableWindows < 2 || resolution != 2 ||
+		q.budget.wideKbps == 0 || now.Sub(q.lastFeedback) >= 2400*time.Millisecond ||
+		pictureRate(modes, rate, resolution) != modes.tierKbps() {
+		return 0
+	}
+	// One access unit is bounded at one MiB. Leave room for IDRs and
+	// the VBV transient on reconfiguration (at most 5 Mbit/frame).
+	kbps := min(q.limitKbps, q.budget.wideKbps, modes.maximumKbps(), qualityFPS[fps]*5000)
+	if kbps <= modes.tierKbps() || q.delivery.pacingRate(now) < kbps {
+		return 0
+	}
+	return kbps / 1000
 }
 
 func (q *videoQuality) encoderLimit(frame videoFrameInfo, bytes int, now time.Time) byte {
@@ -29,7 +147,43 @@ func (q *videoQuality) encoderLimit(frame videoFrameInfo, bytes int, now time.Ti
 		b.previousPeak, b.peak, b.peakAt = b.peak, 0, now
 	}
 	b.peak = max(b.peak, bytes)
+	previousRate := b.kbps
 	b.kbps, b.measured = q.delivery.latest(now)
+	// Packet-train estimates can climb through several intermediate
+	// values. Keep one fresh low observation across that short ramp.
+	if b.kbps < 8000 {
+		b.recoveredAt = time.Time{}
+		if b.kbps > 0 && b.kbps <= 2500 && now.Sub(b.measured) < time.Second {
+			b.narrowAt, b.narrowKbps = b.measured, b.kbps
+		}
+	} else if b.narrowKbps > 0 && b.kbps >= 4*b.narrowKbps && now.Sub(b.measured) < time.Second &&
+		b.measured.Sub(b.narrowAt) <= 6*time.Second {
+		b.recoveredAt, b.narrowKbps = b.measured, 0
+	}
+	// On a bandwidth cliff, complete-frame reports can stop arriving.
+	// The rolling packet-train estimate already requires confirmation.
+	// A refresh taking more than a second after a fourfold drop can
+	// starve even the heartbeat if we wait for another decoded picture.
+	if q.modes&videoIndependent != 0 && previousRate >= 4*b.kbps &&
+		b.slowRefresh(int(b.size), 1000) && now.Sub(b.measured) <= time.Second {
+		q.reduceForRecovery(now)
+	}
+	// Half of a 4K desktop is still a 1080p IDR. On a sub-Mbps uplink
+	// even that can take longer to drain than the interval between clicks.
+	// Enter only on confirmed capacity. Keep the intermediate half-size
+	// step on the way back and do not change a manual selection.
+	if q.modes&videoCompact == 0 || q.resolution != 'a' || q.rateChoice != 'a' || q.fpsChoice != 'a' {
+		q.compact = false
+	} else if q.compact {
+		q.spatial = autoVideoTier{}
+		if b.kbps == 0 || b.kbps >= 1750 && now.Sub(b.measured) < time.Second {
+			q.compact = false
+		}
+	} else if b.kbps > 0 && b.kbps <= 1200 && now.Sub(b.measured) < time.Second &&
+		(b.kbps <= 750 || q.modes&videoUltraHD != 0) {
+		q.compact = true
+		q.reduceForRecovery(now)
+	}
 	// The capacity estimator can hold a sample while the desktop is idle.
 	// Only a later, independent observation can confirm a sustained slowdown.
 	if !b.slowRefresh(int(b.size), 650) || q.resolution != 'a' || q.fpsChoice != 'a' || q.rateChoice != 'a' {
@@ -37,26 +191,35 @@ func (q *videoQuality) encoderLimit(frame videoFrameInfo, bytes int, now time.Ti
 	} else if b.slowSince.IsZero() {
 		b.slowSince = b.measured
 	}
+	flight := q.controlFlight(now)
 	if q.rateChoice != 'a' || b.kbps == 0 {
 		b.limit = 0
-		return 0
+		return limitCode(q.limitKbps)
 	}
 	// Leave capacity for repairs, the audio track and data channels. Use
 	// the same compact units as the private encoder pipe, never network input.
 	kbps := b.kbps * 4 / 5
+	// A path can drain an individual train quickly and still take a long
+	// time to return its receipt. Budget large moving pictures against
+	// usable flight credit as well. Without this, the serial writer stalls
+	// the capture pipe and the receiver compensates with a growing buffer.
+	// Short links, stale feedback and manual rates retain their own limits.
+	if b.kbps >= 3000 && q.delay.valid && q.delay.rtt >= 65 && q.lastFeedback.Add(3*time.Second).After(now) &&
+		max(b.peak, b.previousPeak) >= 32*1024 {
+		// Reserve time for transport feedback batching, and 12% for
+		// headers and deviation between pictures. Preserve text at high RTT.
+		flightRate := flight * 8 * 88 / (100 * (q.delay.rtt + 24))
+		kbps = min(kbps, max(1500, flightRate))
+	}
 	// Avoid reconfiguring the live encoder on every small fluctuation.
 	old := b.limitKbps()
 	if old == 0 || kbps*10 <= old*7 ||
 		now.Sub(b.changed) >= 2*time.Second && (kbps*10 <= old*9 || kbps*10 >= old*12) {
-		switch {
-		case kbps >= 80_000:
-			b.limit = 0
-		case kbps > 16_000:
-			b.limit = byte(64 + (kbps-16_000)/1000)
-		default:
-			b.limit = byte(max(1, kbps/250))
-		}
+		b.limit = limitCode(kbps)
 		b.changed = now
+	}
+	if manual := limitCode(q.limitKbps); manual > 0 && (b.limit == 0 || manual < b.limit) {
+		return manual
 	}
 	return b.limit
 }
@@ -103,22 +266,54 @@ func (b *videoBudget) overloaded(tier int, now time.Time) bool {
 		b.measured.Sub(b.slowSince) >= 2*time.Second && now.Sub(b.measured) < 3*time.Second
 }
 
-func (b *videoBudget) canRaiseRate(modes videoModes, tier, size int) bool {
-	if b.kbps == 0 {
-		return true
+// An UHD source sent at half width occupies 1080p. Paying the full UHD
+// bitrate at this size creates needlessly large bursts and decoder load.
+// Size and ceiling go to the encoder in the same command.
+func (q *videoQuality) scaledLimit(limit byte, modes videoModes, rate, size int) byte {
+	if modes&videoResize == 0 || size == 2 || rate == 0 || modes&(videoUltraHD|videoQuadHD) == 0 {
+		return limit
 	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.rateChoice == 'a' {
+		if scaled := limitCode(pictureRate(modes, rate, size)); scaled > 0 && (limit == 0 || scaled < limit) {
+			return scaled
+		}
+	}
+	return limit
+}
+
+func pictureRate(modes videoModes, tier, size int) int {
 	// Mirror streamQuality / effectiveQuality in nvenc_probe.cpp in kbps.
 	rates := [...]int{1000, 2200, 4000, 14000, 8000}
 	switch {
+	case modes&videoResize != 0 && tier > 0 && size != 2 && modes&(videoUltraHD|videoQuadHD) != 0:
+		switch {
+		case size == 3:
+			rates = [...]int{250, 500, 1000, 3000, 2000}
+		case size == 1 && modes&videoUltraHD != 0:
+			rates = [...]int{3000, 6000, 22000, 48000, 32000}
+		case size == 0 && modes&videoUltraHD == 0:
+			rates = [...]int{1000, 2250, 6000, 16000, 10000}
+		default:
+			rates = [...]int{1000, 3250, 11000, 26000, 16000}
+		}
 	case modes&videoUltraHD != 0:
 		rates = [...]int{4000, 9000, 36000, 80000, 50000}
+		if modes&videoHEVCActive != 0 {
+			rates[quality60] = 40000
+		}
 	case modes&videoQuadHD != 0:
 		rates = [...]int{3000, 6000, 22000, 48000, 32000}
 	case modes&(videoFullHD|videoHighRefresh) != 0:
 		rates = [...]int{1000, 2200, 11000, 26000, 16000}
 	}
-	if modes&videoResize != 0 && size < 2 {
-		rates[0] = max(180, rates[0]/[2]int{8, 3}[size])
+	if modes&videoResize != 0 && size != 2 {
+		rates[0] = max(180, rates[0]/[4]int{8, 3, 1, 16}[size])
 	}
-	return b.kbps*4/5 > rates[tier]
+	return rates[tier]
+}
+
+func (b *videoBudget) canRaiseRate(modes videoModes, tier, size int) bool {
+	return b.kbps == 0 || b.kbps*4/5 > pictureRate(modes, tier, size)
 }

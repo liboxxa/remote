@@ -19,6 +19,8 @@ namespace Romate.Desktop
         internal static int Run(string program)
         {
             var values = Json.Deserialize<Dictionary<string, object>>(Console.ReadLine());
+            bool phone = values.ContainsKey("phone");
+            bool compared = false;
             string turn = values.ContainsKey("turn") ? (string)values["turn"] : "";
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             var owner = new Window { Width = 100, Height = 100, ShowInTaskbar = false };
@@ -26,6 +28,13 @@ namespace Romate.Desktop
             owner.Hide();
             var controller = new ControllerWindow(owner, program, (string)values["signal"], (string)values["certificate"],
                 (string)values["profile"], null, "", () => !values.ContainsKey("mute"));
+            bool synthetic = values.ContainsKey("synthetic") && (bool)values["synthetic"];
+            bool timingRoute = synthetic && values.ContainsKey("timingRoute") && (bool)values["timingRoute"];
+            long[] initialTraffic = null;
+            if (synthetic) {
+                controller.ShowActivated = false;
+                controller.ShowInTaskbar = false;
+            }
             controller.WindowStartupLocation = WindowStartupLocation.Manual;
             controller.Left = 16; controller.Top = 16; controller.Width = 800; controller.Height = 540;
             var code = Field<TextBox>(controller, "codeInput");
@@ -64,22 +73,125 @@ namespace Romate.Desktop
                 Console.WriteLine("Start to first video report: {0} ms.", startup.ElapsedMilliseconds);
             };
             Exception failure = null;
-            var deadline = DateTime.UtcNow.AddSeconds(45);
+            var deadline = DateTime.UtcNow.AddSeconds(phone ? 100 : 45);
             var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
             controller.Closed += delegate {
                 if (failure == null) {
                     try {
                         var history = Json.Deserialize<List<TrafficHistory.Record>>(File.ReadAllText(Path.Combine(profile, "traffic-history.json")));
-                        if (history.Count == 0 || history[0].Bytes <= 0 || (history[0].RelayBytes > 0) != (turn != "") || history[0].Sharing)
+                        if (history.Count == 0 || history[0].Bytes <= 0 || history[0].Sharing ||
+                            (!timingRoute && (history[0].RelayBytes > 0) != (turn != "")))
                             throw new InvalidOperationException("Windows saved inconsistent direct or TURN controller traffic.");
+                        if (timingRoute && (initialTraffic == null || history[0].Bytes < initialTraffic[0] ||
+                            history[0].RelayBytes < initialTraffic[1] || history[0].RelayBytes > history[0].Bytes * 4 ||
+                            (turn != "" && history[0].RelayBytes == initialTraffic[1])))
+                            throw new InvalidOperationException("Saved traffic counters reset or missed the manual relay.");
                     } catch (Exception error) { failure = error; }
                 }
                 app.Shutdown(failure == null ? 0 : 1);
             };
             timer.Tick += async delegate {
                 if (DateTime.UtcNow > deadline) {
-                    failure = new InvalidOperationException("Windows receiver timed out: " + status.Text);
+                    failure = new InvalidOperationException("Windows receiver timed out" + (phone ? "." : ": " + status.Text));
                     timer.Stop(); controller.Close(); return;
+                }
+                if (phone) {
+                    if (!compared && status.Text.StartsWith("等待手机确认 · 仅观看 · 核对码 ")) {
+                        compared = true;
+                        Console.WriteLine("CHECK " + status.Text.Substring(status.Text.Length - 8));
+                        // Keep IPs, credentials and the SDP in the isolated browser.
+                        try {
+                            string counts = await browser.ExecuteScriptAsync(
+                                "(() => {const s = session.peer.localDescription.sdp; " +
+                                "return [' typ host','.local ',' typ srflx',' typ relay'].map(t => s.split(t).length - 1);})()");
+                            Console.WriteLine("ICE " + counts);
+                        } catch (Exception error) { failure = error; timer.Stop(); controller.Close(); }
+                        return;
+                    }
+                    if (compared && Field<StackPanel>(controller, "form").Visibility == Visibility.Visible) {
+                        failure = new InvalidOperationException("Phone connection ended before first frame.");
+                        timer.Stop(); controller.Close(); return;
+                    }
+                    if (!status.Text.StartsWith("手机共享 · 仅观看") || !status.Text.Contains(" FPS")) return;
+                    timer.Stop();
+                    try {
+                        bool playback = values.ContainsKey("playback") && (bool)values["playback"];
+                        var audio = Field<CheckBox>(controller, "sound");
+                        settings.IsChecked = true;
+                        controller.UpdateLayout();
+                        for (int n = 0; playback && !audio.IsEnabled && n < 40; ++n) await Task.Delay(100);
+                        if (!compared || !Field<bool>(controller, "watchingPhone") || Field<bool>(controller, "hostControl") ||
+                            Field<StackPanel>(controller, "desktopOptions").Visibility != Visibility.Collapsed ||
+                            audio.IsChecked == true || audio.IsEnabled != playback || audio.IsVisible != playback ||
+                            Field<CheckBox>(controller, "sync").IsEnabled ||
+                            Field<DispatcherTimer>(controller, "clipboard").IsEnabled)
+                            throw new InvalidOperationException("Unexpected Windows viewer permissions.");
+                        string check = await browser.ExecuteScriptAsync(
+                            "session.phone && !session.pointer && document.getElementById('phone-pointer').hidden && " +
+                            "session.reportedFrames > 0 && !session.input.active && " +
+                            "session.peer.getTransceivers().filter(t => t.currentDirection === 'recvonly').length === " + (playback ? "2" : "1") +
+                            " && session.peer.getTransceivers().every(t => !t.currentDirection || ['inactive','stopped','recvonly'].includes(t.currentDirection)) && " +
+                            "document.querySelector('video').muted && !session.playAudio && " +
+                            "session.control.readyState === 'open' && !session.files.epoch && document.querySelector('video').videoWidth > 0");
+                        if (check != "true") throw new InvalidOperationException("Invalid Windows viewer media.");
+                        turn = status.Text.Contains("中继") ? "relay" : "";
+                        Console.WriteLine("VIDEO " + (turn == "" ? "direct" : "relay"));
+                        if (playback) {
+                            // Keep only this test WebView silent on the development machine.
+                            browser.CoreWebView2.IsMuted = true;
+                            audio.IsChecked = true;
+                            string probe = "window.testAudioSamples = 0; window.readSamples = () => session.peer.getStats().then(s => " +
+                                "s.forEach(a => { if (a.type === 'inbound-rtp' && a.kind === 'audio') " +
+                                "window.testAudioSamples = a.totalSamplesReceived || 0; }));";
+                            await browser.ExecuteScriptAsync(probe);
+                            for (int n = 0; n < 80; ++n) {
+                                string state = await browser.ExecuteScriptAsync(
+                                    "window.readSamples(); session.playAudio && !document.querySelector('video').muted && window.testAudioSamples >= 4800");
+                                if (state == "true") break;
+                                await Task.Delay(125);
+                            }
+                            if (await browser.ExecuteScriptAsync("session.playAudio && window.testAudioSamples >= 4800") != "true")
+                                throw new InvalidOperationException("No received phone audio samples after opting in.");
+                            Console.WriteLine("AUDIO");
+                            for (int n = 0; audio.IsEnabled && n < 160; ++n) await Task.Delay(125);
+                            if (audio.IsChecked == true || audio.IsEnabled || audio.IsVisible ||
+                                await browser.ExecuteScriptAsync("document.querySelector('video').muted && !session.playAudio && !session.audioReady && session.control.readyState === 'open'") != "true")
+                                throw new InvalidOperationException("Local phone mute did not withdraw audio independently.");
+                            Console.WriteLine("REVOKED");
+                        }
+                        settings.IsChecked = false;
+                        if (values.ContainsKey("pointer") && (bool)values["pointer"]) {
+                            const string ready = "session.pointer && !document.getElementById('phone-pointer').hidden && " +
+                                "!session.input.active && !session.control.bufferedAmount && performance.now()-session.lastProbe < 700";
+                            for (int n = 0; n < 200 && await browser.ExecuteScriptAsync(ready) != "true"; ++n) await Task.Delay(120);
+                            string sent = await browser.ExecuteScriptAsync(
+                                "(() => { const b=document.getElementById('phone-pointer'); if(b.hidden)return false; " +
+                                "const v=document.querySelector('video'),r=v.getBoundingClientRect(); b.click(); " +
+                                "v.dispatchEvent(new MouseEvent('click',{clientX:r.x+r.width/2,clientY:r.y+r.height/2})); " +
+                                "return b.getAttribute('aria-pressed')==='false' && !session.input.active; })()");
+                            if (sent != "true") throw new InvalidOperationException("Visual marker not available.");
+                            Console.WriteLine("POINT");
+                            const string ended = "session.pointerRevoked && !session.pointer && document.getElementById('phone-pointer').hidden && " +
+                                "!session.input.active && session.reportedFrames > 0 && session.control.readyState === 'open'";
+                            for (int n = 0; n < 200 && await browser.ExecuteScriptAsync(ended) != "true"; ++n) await Task.Delay(120);
+                            if (await browser.ExecuteScriptAsync(ended) != "true")
+                                throw new InvalidOperationException("Local phone marker revocation failed.");
+                            Console.WriteLine("POINT_OFF");
+                        }
+                        if (values.ContainsKey("rotate") && (bool)values["rotate"]) {
+                            for (int n = 0; n < 100 && !status.Text.Contains("1280×720"); ++n) await Task.Delay(150);
+                            if (!status.Text.Contains("1280×720") || !status.Text.StartsWith("手机共享 · 仅观看"))
+                                throw new InvalidOperationException("No landscape video after rotation.");
+                            Console.WriteLine("ROTATED");
+                        }
+                        Field<Button>(controller, "disconnect").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        await Task.Delay(500);
+                        if (Field<bool>(controller, "watchingPhone") || Field<bool>(controller, "sharing") ||
+                            Field<StackPanel>(controller, "desktopOptions").Visibility != Visibility.Visible)
+                            throw new InvalidOperationException("Windows viewer failed to leave watch-only mode.");
+                    } catch (Exception error) { failure = error; }
+                    controller.Close();
+                    return;
                 }
                 if ((!status.Text.StartsWith("键鼠控制") && !status.Text.StartsWith("仅观看")) || !status.Text.Contains(" FPS")) return;
                 string faults = values.ContainsKey("faults") ? (string)values["faults"] : "";
@@ -90,12 +202,53 @@ namespace Romate.Desktop
                 try {
                     if (status.Text.StartsWith("键鼠控制") != inputExpected || !status.Text.Contains((string)values["route"]))
                         throw new InvalidOperationException("Unexpected Windows session authorization or path: " + status.Text);
-                    if (traffic.Visibility != Visibility.Visible || traffic.Text.Contains("—") || !traffic.Text.EndsWith("服务器≈0 B"))
+                    if (traffic.Visibility != Visibility.Visible || traffic.Text.Contains("—") ||
+                        (!timingRoute && !traffic.Text.EndsWith("服务器≈0 B")))
                         throw new InvalidOperationException("Unreported Windows direct traffic: " + traffic.Text);
+                    // A delayed direct path may have competed with an early
+                    // relay. Report cumulative bytes separately from the
+                    // selected pair. Ordinary direct-only runs still require 0.
+                    if (timingRoute) {
+                        if (await browser.ExecuteScriptAsync(@"session.playoutSample?.path === 'direct' &&
+                            session.traffic.total > 0 && session.traffic.relay >= 0 &&
+                            session.traffic.relay <= session.traffic.total * 4") != "true")
+                            throw new InvalidOperationException("Invalid direct path or cumulative totals in shaped session.");
+                        initialTraffic = Json.Deserialize<long[]>(await browser.ExecuteScriptAsync(
+                            "[session.traffic.total, session.traffic.relay]"));
+                        Console.WriteLine("Shaped start on direct pair, cumulative traffic: " + traffic.Text);
+                    }
                     Console.WriteLine("Windows decoded video and showed the authorized scope and ICE route.");
+                    if (synthetic) Console.WriteLine("Real WebView2 video capabilities: " + await browser.ExecuteScriptAsync(
+                        "RTCRtpReceiver.getCapabilities('video').codecs.map(c => c.mimeType + ' ' + (c.sdpFmtpLine || ''))"));
                     var privacy = Field<Button>(controller, "privacy");
                     if (viewing && privacy.Visibility != Visibility.Collapsed)
                         throw new InvalidOperationException("A view-only controller offered a privacy request.");
+                    if (synthetic && viewing && Field<StackPanel>(controller, "filePanel").Visibility != Visibility.Collapsed)
+                        throw new InvalidOperationException("Viewing exposed unapproved file operations.");
+                    if (synthetic && values.ContainsKey("fileFolder") && (string)values["fileFolder"] != "")
+                        await VerifyFiles(controller, browser, (string)values["fileFolder"], (bool)values["largeFile"]);
+                    if (synthetic && values.ContainsKey("wallPeer"))
+                        await VerifyWall(owner, controller, program, values);
+                    else if (synthetic) await VerifyControlCenter(controller, browser, viewing);
+                    if (synthetic && values.ContainsKey("preview") && (bool)values["preview"])
+                        await VerifyPreview(controller, browser);
+                    bool color = synthetic && values.ContainsKey("color") && (bool)values["color"];
+                    bool av1 = synthetic && values.ContainsKey("av1") && (bool)values["av1"];
+                    if (color || av1) await VerifyColor(controller, browser, true, av1);
+                    if (synthetic && values.ContainsKey("manualRoute") && (bool)values["manualRoute"]) {
+                        await VerifyManualRoute(controller, browser, turn, status, timingRoute,
+                            values.ContainsKey("sequentialSync") && (bool)values["sequentialSync"]);
+                    }
+                    if (synthetic && values.ContainsKey("incumbent") && (bool)values["incumbent"]) {
+                        await VerifyIncumbent(browser, true);
+                        await VerifyIncumbent(browser, false);
+                        await VerifyPictureFeedback(controller, browser);
+                    }
+                    if (color || av1) {
+                        await VerifyColor(controller, browser, false, av1);
+                        if (turn == "") await VerifyColorFallback(controller, browser, av1);
+                        Console.WriteLine((av1 ? "AV1" : "True color") + ", SDR baseline and permission restoration verified.");
+                    }
                     bool testPrivacy = values.ContainsKey("privacy") && (bool)values["privacy"];
                     if (testPrivacy) {
                         settings.IsChecked = true;
@@ -161,7 +314,7 @@ namespace Romate.Desktop
                         Console.WriteLine("The same WebView2 session decoded new frames after the first capture process stalled.");
                     }
                     bool uhd120 = values.ContainsKey("uhd120") && (bool)values["uhd120"];
-                    if (uhd120 || (inputExpected && values.ContainsKey("x"))) {
+                    if (uhd120 || (inputExpected && (synthetic || values.ContainsKey("x")))) {
                         settings.IsChecked = true;
                         var fps = Field<ComboBox>(controller, "fpsChoice");
                         var rate = Field<ComboBox>(controller, "rateChoice");
@@ -228,6 +381,13 @@ namespace Romate.Desktop
                 controller.Close();
             };
             controller.ContentRendered += delegate {
+                if (phone) {
+                    typeof(ControllerWindow).GetMethod("StartConnection", BindingFlags.NonPublic | BindingFlags.Instance)
+                        .Invoke(controller, new object[] { false, false, (string)values["phone"] });
+                    values["phone"] = "";
+                    timer.Start();
+                    return;
+                }
                 code.Text = (string)values["code"];
                 password.Password = values.ContainsKey("password") ? (string)values["password"] : "";
                 bool automatic = values.ContainsKey("automatic") && (bool)values["automatic"];
@@ -254,6 +414,370 @@ namespace Romate.Desktop
             timer.Tick += delegate { if (sample()) timer.Stop(); };
             controller.Closed += delegate { timer.Stop(); };
             timer.Start();
+        }
+
+        private static async Task VerifyWall(Window owner, ControllerWindow first, string program, Dictionary<string, object> values)
+        {
+            var second = new ControllerWindow(owner, program, (string)values["signal"], (string)values["certificate"],
+                (string)values["profile"], null, "", () => false) {
+                ShowActivated = false, ShowInTaskbar = false, Width = 685, Height = 478
+            };
+            var wall = new ViewingWall(owner, () => new[] { first, second }, menu => { }) {
+                ShowActivated = false, ShowInTaskbar = false
+            };
+            try {
+                first.SetCompanions(2, null);
+                second.SetCompanions(2, null);
+                second.AlreadyConnecting = code => first.Connecting((string)values["signal"], code);
+                second.Show();
+                var start = typeof(ControllerWindow).GetMethod("Start", BindingFlags.NonPublic | BindingFlags.Instance);
+                Field<TextBox>(second, "codeInput").Text = (string)values["code"];
+                start.Invoke(second, new object[] { false, true });
+                var status = Field<TextBlock>(second, "status");
+                if (!status.Text.Contains("另一扇窗口")) throw new InvalidOperationException("Duplicate peer was not rejected.");
+                Field<TextBox>(second, "codeInput").Text = (string)values["wallPeer"];
+                start.Invoke(second, new object[] { false, true });
+                for (int i = 0; i < 160 && !status.Text.Contains(" FPS"); ++i) await Task.Delay(100);
+                if (!status.Text.StartsWith("仅观看")) throw new InvalidOperationException("Second peer did not decode: " + status.Text);
+                var primary = Field<WebView2>(first, "browser");
+                var secondary = Field<WebView2>(second, "browser");
+                if (await primary.ExecuteScriptAsync("session.input.active") != "true" ||
+                    await secondary.ExecuteScriptAsync("session.input.active") != "false")
+                    throw new InvalidOperationException("Independent approvals were mixed.");
+                wall.Show();
+                wall.IncludeAll();
+                wall.IncludeAll();
+                await Task.Delay(450);
+                if (wall.Count != 2 || first.IsVisible || second.IsVisible) throw new InvalidOperationException("Incorrect wall membership.");
+                foreach (var peer in new[] { first, second }) {
+                    var view = Field<WebView2>(peer, "browser");
+                    if (!view.IsVisible || view.ActualWidth < 100 || view.IsHitTestVisible || view.Focusable ||
+                        Field<DispatcherTimer>(peer, "clipboard").IsEnabled ||
+                        await view.ExecuteScriptAsync("session.input.active") != "false")
+                        throw new InvalidOperationException("A wall tile leaked input or hid a decoder.");
+                    await view.ExecuteScriptAsync("window.wallPeer = session.peer; window.wallBefore = document.querySelector('video').currentTime");
+                }
+                var patrol = (ComboBox)typeof(ViewingWall).GetField("patrol", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(wall);
+                patrol.SelectedIndex = 1;
+                await Task.Delay(350);
+                if (primary.ActualWidth <= secondary.ActualWidth) throw new InvalidOperationException("Patrol did not pick the first tile.");
+                await Task.Delay(5400);
+                if (primary.ActualWidth >= secondary.ActualWidth) throw new InvalidOperationException("Patrol did not advance.");
+                foreach (var view in new[] { primary, secondary }) {
+                    if (await view.ExecuteScriptAsync("window.wallPeer === session.peer && !session.recovering && " +
+                        "document.querySelector('video').currentTime > window.wallBefore + 1") != "true")
+                        throw new InvalidOperationException("A wall session stopped advancing.");
+                }
+                wall.Restore(first);
+                await Task.Delay(500);
+                if (wall.Count != 1 || !first.IsVisible || !primary.IsHitTestVisible ||
+                    await primary.ExecuteScriptAsync("session.input.active && session.peer === window.wallPeer") != "true" ||
+                    await secondary.ExecuteScriptAsync("session.input.active") != "false")
+                    throw new InvalidOperationException("Restoring one tile changed the wrong authorization.");
+                wall.Include(first);
+                wall.Close();
+                await Task.Delay(500);
+                if (!first.IsVisible || !second.IsVisible || wall.Count != 0 ||
+                    await primary.ExecuteScriptAsync("session.input.active") != "false" ||
+                    await secondary.ExecuteScriptAsync("session.input.active") != "false")
+                    throw new InvalidOperationException("Closing wall resumed input without a selection.");
+                Field<CheckBox>(first, "viewOnly").IsChecked = false;
+                var closed = new TaskCompletionSource<bool>();
+                second.Closed += delegate { closed.TrySetResult(true); };
+                second.Close();
+                if (await Task.WhenAny(closed.Task, Task.Delay(3000)) != closed.Task)
+                    throw new InvalidOperationException("Second window did not close.");
+                first.SetCompanions(1, null);
+                await Task.Delay(350);
+                if (await primary.ExecuteScriptAsync("session.input.active && session.peer === window.wallPeer") != "true")
+                    throw new InvalidOperationException("Closing the viewing peer interrupted the controlling peer.");
+                Console.WriteLine("Both decoders remained live. Patrol, isolation, duplicate prevention and selective resume passed.");
+            } finally {
+                if (wall.IsVisible) wall.Close();
+                if (second.IsVisible) second.Close();
+            }
+        }
+
+        private static async Task VerifyColor(ControllerWindow window, WebView2 browser, bool desired, bool av1)
+        {
+            var color = Field<CheckBox>(window, av1 ? "av1" : "color");
+            var settings = Field<System.Windows.Controls.Primitives.ToggleButton>(window, "settings");
+            settings.IsChecked = true;
+            await Task.Delay(250);
+            if (!color.IsVisible || !color.IsEnabled || (color.IsChecked == true) == desired)
+                throw new InvalidOperationException("No color switch: " + color.Content + " " +
+                    await browser.ExecuteScriptAsync("[session.colorOffered,session.color,session.displayActive,session.av1Level,session.av1]"));
+            await browser.ExecuteScriptAsync("window.colorStart = session; window.colorTime = screenVideo.currentTime");
+            color.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            for (int i = 0; i < 115; ++i) {
+                if (color.IsEnabled && color.IsChecked == desired && await browser.ExecuteScriptAsync(
+                    "session === window.colorStart && !session.displayWaiting && session.input.active && screenVideo.currentTime > window.colorTime") == "true")
+                    break;
+                await Task.Delay(75);
+            }
+            await browser.ExecuteScriptAsync(@"window.colorCodec=null; (async()=>{
+                const stats=await session.peer.getStats();
+                const r=[...stats.values()].find(x => x.kind==='video' && x.type==='inbound-rtp' && x.framesDecoded);
+                if (r) window.colorCodec=[stats.get(r.codecId)?.mimeType, stats.get(r.codecId)?.sdpFmtpLine, r.framesDecoded, screenVideo.videoWidth, session.input.active];
+            })()");
+            await Task.Delay(280);
+            var result = await browser.ExecuteScriptAsync("window.colorCodec");
+            if (!result.Contains(desired ? (av1 ? "video/AV1" : "profile-level-id=f4001f") : "profile-level-id=42e01f") ||
+                !result.EndsWith("true]") || !color.IsEnabled || color.IsChecked != desired ||
+                await browser.ExecuteScriptAsync("session === window.colorStart && !session.displayWaiting && session.input.active") != "true")
+                throw new InvalidOperationException("Wrong color or failed recovery: " + result + " " + color.Content +
+                    await browser.ExecuteScriptAsync("[session?.color,session?.displayWaiting,session?.peer?.connectionState,session?.recovering,session?.av1]"));
+            Console.WriteLine("Format switch confirmed by receiver stats: " + result);
+            if (desired && !av1) {
+                int maximum = Int32.Parse(await browser.ExecuteScriptAsync("session.maximumKbps"));
+                if (maximum > 80000) {
+                    var cap = Field<TextBox>(window, "limitInput");
+                    foreach (int value in new[] { maximum, 0 }) {
+                        cap.Text = value.ToString();
+                        Field<Button>(window, "applyLimit").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        string accepted = "session.limitKbps===" + value + " && !session.pendingLimit && session.input.active";
+                        for (int i = 0; i < 50 && await browser.ExecuteScriptAsync(accepted) != "true"; i++) await Task.Delay(100);
+                        if (await browser.ExecuteScriptAsync(accepted) != "true")
+                            throw new InvalidOperationException("Unable to set or clear the negotiated high bitrate.");
+                    }
+                }
+                Console.WriteLine("True color negotiated user bitrate ceiling in kbps: " + maximum);
+            }
+            settings.IsChecked = false;
+            if (desired) await Task.Delay(2000);
+        }
+
+        private static async Task VerifyColorFallback(ControllerWindow window, WebView2 browser, bool av1)
+        {
+            // Withhold only the presentation marker for the High 4:4:4
+            // trial. Continue to echo health checks and decode both modes.
+            await Task.Delay(2050);
+            await browser.ExecuteScriptAsync(@"window.missingColor = 0; window.savedBoundary = retryDisplaySeen;
+                window.colorHoldUntil = performance.now() + 3150;
+                retryDisplaySeen = r => {
+                    if (r.presentedBoundary && r.displayWaiting && performance.now() < colorHoldUntil) {
+                        missingColor++;
+                        r.presentedBoundary = null;
+                    } else savedBoundary(r);
+                }");
+            var color = Field<CheckBox>(window, av1 ? "av1" : "color");
+            color.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            string recovered = "window.missingColor && window.colorStart === session && session." +
+                (av1 ? "av1" : "color") + " === 'fallback' && " +
+                "!session.displayWaiting && session.input.active && session.peer.connectionState === 'connected'";
+            for (int i = 0; i < 100 && await browser.ExecuteScriptAsync(recovered) != "true"; ++i) await Task.Delay(100);
+            await browser.ExecuteScriptAsync("retryDisplaySeen = savedBoundary;");
+            if (color.IsChecked == true || color.IsEnabled || await browser.ExecuteScriptAsync(recovered) != "true")
+                throw new InvalidOperationException("Unconfirmed color switch did not return to compatible picture: " +
+                    await browser.ExecuteScriptAsync("[window.missingColor,session?.color,session?.displayWaiting,session?.input?.active]"));
+            Console.WriteLine("Lost presentation confirmation rolled back to baseline in the original session.");
+        }
+
+        private static async Task VerifyFiles(ControllerWindow window, WebView2 browser, string folder, bool large)
+        {
+            var settings = Field<System.Windows.Controls.Primitives.ToggleButton>(window, "settings");
+            settings.IsChecked = true;
+            var choose = typeof(ControllerWindow).GetMethod("ChooseControllerFile", BindingFlags.NonPublic | BindingFlags.Instance);
+            var panel = Field<StackPanel>(window, "filePanel");
+            var label = Field<TextBlock>(window, "fileLabel");
+            for (int i = 0; i < 60 && !panel.IsVisible; i++) await Task.Delay(100);
+            if (!panel.IsVisible) throw new InvalidOperationException("Missing file approval.");
+            var begin = typeof(ControllerWindow).GetMethod("BeginControllerBatch", BindingFlags.NonPublic | BindingFlags.Instance);
+            if (Field<int>(window, "fileLimit") != Int32.MaxValue || !panel.AllowDrop)
+                throw new InvalidOperationException("Missing large file support or drop target.");
+            var operationTimes = new List<string>();
+            if (large) await browser.ExecuteScriptAsync("window.filePeer = session.peer; window.fileFrames = session.reportedFrames");
+            Func<int, Task> check = async i => {
+                await Task.Delay(100);
+                if (!large || i % 50 != 49) return;
+                operationTimes.Add(((DateTime.UtcNow.Ticks - 621355968000000000L) / 10000).ToString(CultureInfo.InvariantCulture));
+                if (await browser.ExecuteScriptAsync(@"(() => {
+                    if (!session || session.peer !== filePeer || session.recovering || !session.input.active ||
+                        performance.now() - session.lastProbe > heartbeatDeadline || !(session.reportedFrames > fileFrames)) return false;
+                    window.fileFrames = session.reportedFrames;
+                    return session.input.setMappedKeys([65]) && session.input.setMappedKeys([]);
+                })()") != "true") throw new InvalidOperationException("Input, heartbeat or decoded frames stalled during transfer.");
+            };
+            if (!large) {
+                begin.Invoke(window, new object[] { new[] { Path.Combine(folder, "文件夹") } });
+                Button approve = null;
+                for (int i = 0; i < 80 && approve == null; i++) {
+                    await Task.Delay(100);
+                    foreach (Window dialog in window.OwnedWindows) {
+                        if (dialog.Title != "发送文件夹") continue;
+                        foreach (var content in ((DockPanel)dialog.Content).Children) {
+                            var commands = content as StackPanel;
+                            if (commands == null) continue;
+                            foreach (Button b in commands.Children)
+                                if (b.IsEnabled && b.Content.ToString() == "打包并发送 ZIP") approve = b;
+                        }
+                    }
+                }
+                if (approve == null || Field<FileBatch>(window, "controllerBatch") != null)
+                    throw new InvalidOperationException("A folder must have a preview and an explicit send action.");
+                approve.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                for (int i = 0; i < 120 && !label.Text.StartsWith("对方已接收"); i++) await check(i);
+                if (!label.Text.Contains("文件夹.zip") || !label.Text.StartsWith("对方已接收"))
+                    throw new InvalidOperationException("Folder approval did not finish. " + label.Text);
+                var image = System.Windows.Media.Imaging.BitmapSource.Create(2, 1, 96, 96,
+                    System.Windows.Media.PixelFormats.Bgra32, null, new byte[] { 0, 0, 255, 255, 255, 0, 0, 255 }, 8);
+                var generated = PackageSource.Picture(image).Prepare(ControllerFile.Limit, System.Threading.CancellationToken.None);
+                typeof(ControllerWindow).GetMethod("BeginPreparedBatch", BindingFlags.NonPublic | BindingFlags.Instance)
+                    .Invoke(window, new object[] { FileBatch.Snapshot(generated) });
+                for (int i = 0; i < 120 && Field<FileBatch>(window, "controllerBatch") != null; i++) await check(i);
+                if (!label.Text.StartsWith("对方已接收") || !label.Text.Contains(".png") || File.Exists(generated.PathName))
+                    throw new InvalidOperationException("Generated PNG was not sent and removed. " + label.Text);
+            }
+            begin.Invoke(window, new object[] { new string[] { Path.Combine(folder, "upload.bin"),
+                Path.Combine(folder, "second.bin"), Path.Combine(folder, "decline.bin"), Path.Combine(folder, "discarded.bin") } });
+            for (int i = 0; i < (large ? 12100 : 220) && Field<FileBatch>(window, "controllerBatch") != null; i++) await check(i);
+            if (Field<FileBatch>(window, "controllerBatch") != null || !label.Text.Contains("已取消"))
+                throw new InvalidOperationException("A declined file failed to stop the entire batch. " + label.Text);
+            string[] targets = large ? new[] { "received.bin", "existing.bin" } : new[] { "received.png", "received.bin", "existing.bin" };
+            foreach (string name in targets) {
+                var accept = Field<Button>(window, "acceptFile");
+                for (int i = 0; i < 120 && !accept.IsVisible; i++) await Task.Delay(100);
+                if (!accept.IsVisible) throw new InvalidOperationException("Missing incoming request. " + label.Text);
+                await (Task)choose.Invoke(window, new object[] { Path.Combine(folder, name), true });
+                for (int i = 0; i < (large ? 12100 : 120) && Field<ControllerFile>(window, "transfer") != null; i++) await check(i);
+                if (large && name == "received.bin") File.WriteAllLines(Path.Combine(folder, "key-times"), operationTimes);
+                if (!label.Text.StartsWith(name == "existing.bin" ? "无法新建文件" : "已保存"))
+                    throw new InvalidOperationException("Unexpected controller save status. " + label.Text);
+            }
+            Console.WriteLine("Verified batch send, decline, receive and conflict in the Windows control center.");
+        }
+
+        private static async Task VerifyPreview(ControllerWindow window, WebView2 browser)
+        {
+            string profile = Field<string>(window, "profile");
+            var keys = ControllerKeys.Read(profile);
+            var panel = Field<System.Windows.Controls.Primitives.ToggleButton>(window, "settings");
+            panel.IsChecked = false;
+            if (!keys.Assign("panel", "F7")) throw new InvalidOperationException("Cannot set a local panel shortcut.");
+            window.UpdateControllerKeys(profile, keys);
+            const string command = "document.dispatchEvent(new KeyboardEvent('keydown',{code:'F7',bubbles:true,cancelable:true}))";
+            if (await browser.ExecuteScriptAsync(command) != "false") throw new InvalidOperationException("F7 escaped into remote input.");
+            for (int i=0; i<20 && panel.IsChecked != true; ++i) await Task.Delay(50);
+            if (panel.IsChecked != true) throw new InvalidOperationException("A remapped key did not open the control center.");
+            await browser.ExecuteScriptAsync("document.dispatchEvent(new KeyboardEvent('keydown',{code:'F7',repeat:true,bubbles:true}))");
+            await Task.Delay(150);
+            if (panel.IsChecked != true) throw new InvalidOperationException("Key repeat toggled the panel.");
+            window.UpdateControllerKeys(profile, new ControllerKeys());
+            if (await browser.ExecuteScriptAsync(command) != "true") throw new InvalidOperationException("Removed shortcut still intercepted.");
+            panel.IsChecked = false;
+            Console.WriteLine("WebView2 applied custom function keys, suppressed repeats and restored defaults.");
+            var detach = Field<Button>(window, "separateScreen");
+            var preview = Field<Image>(window, "secondaryImage");
+            var displays = Field<ComboBox>(window, "displayChoice");
+            if (!detach.IsVisible || !detach.IsEnabled) throw new InvalidOperationException("Missing preview button.");
+            detach.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            for (int i = 0; i < 120 && preview.Source == null; ++i) await Task.Delay(100);
+            if (preview.Source == null || preview.Source.Width > 896 || Field<string>(window, "secondaryName") != "DISPLAY1")
+                throw new InvalidOperationException("No secondary preview. " + await browser.ExecuteScriptAsync(
+                    "[session?.secondView?.available,session?.secondView?.channel.readyState, session?.secondView?.pending?.index,session?.displayActive,session?.recovering]"));
+            var first = preview.Source;
+            await browser.ExecuteScriptAsync("document.dispatchEvent(new KeyboardEvent('keydown',{code:'ArrowLeft',ctrlKey:true,altKey:true,bubbles:true}))");
+            for (int i=0; i<140; ++i) {
+                if ((string)displays.SelectedValue == "DISPLAY1" && displays.IsEnabled && preview.Source!=null &&
+                    preview.Source!=first && Field<string>(window, "secondaryName")=="DISPLAY2") break;
+                await Task.Delay(100);
+            }
+            if ((string)displays.SelectedValue != "DISPLAY1" || !displays.IsEnabled || preview.Source==null ||
+                preview.Source==first || Field<string>(window,"secondaryName")!="DISPLAY2")
+                throw new InvalidOperationException("Switching screens did not move the old screen to the detached view.");
+            Field<Window>(window,"secondary").Close();
+            if (preview.Source!=null || Field<DispatcherTimer>(window,"previewTimer").IsEnabled)
+                throw new InvalidOperationException("A closed preview retained a remote image or timer.");
+            var tabs = Field<StackPanel>(window, "screenTabs");
+            ((Button)tabs.Children[1]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            for (int i=0; i<120 && ((string)displays.SelectedValue != "DISPLAY2" || !displays.IsEnabled); ++i)
+                await Task.Delay(100);
+            if ((string)displays.SelectedValue != "DISPLAY2" || !displays.IsEnabled ||
+                await browser.ExecuteScriptAsync("session.input.active && !session.displayWaiting") != "true")
+                throw new InvalidOperationException("Tab selection failed to restore the approved desktop.");
+            Console.WriteLine("Windows detached display, switched by shortcut and tab, and released the preview.");
+        }
+
+        private static async Task VerifyControlCenter(ControllerWindow window, WebView2 browser, bool viewing)
+        {
+            var settings = Field<System.Windows.Controls.Primitives.ToggleButton>(window, "settings");
+            settings.IsChecked = true;
+            window.UpdateLayout();
+            var display = Field<ComboBox>(window, "displayChoice");
+            var mode = Field<CheckBox>(window, "viewOnly");
+            var shortcut = Field<Button>(window, "desktopAction");
+            var full = Field<Button>(window, "fullScreen");
+            if (Field<TextBlock>(window, "details").Text.IndexOf("解码", StringComparison.Ordinal) < 0 ||
+                !full.IsEnabled || (shortcut.IsVisible == viewing) || (mode.IsVisible == viewing))
+                throw new InvalidOperationException("The control center did not reflect the current authorization or stats.");
+            if (Field<StackPanel>(window,"screenTabs").Children.Count != 2 || !Field<DockPanel>(window,"screenBar").IsVisible ||
+                display.Items.Count != 2 || !display.IsEnabled || (string)display.SelectedValue != "DISPLAY1")
+                throw new InvalidOperationException("The synthetic Windows displays were not advertised.");
+            var limit = Field<TextBox>(window, "limitInput");
+            var applyLimit = Field<Button>(window, "applyLimit");
+            if (!limit.IsVisible || !applyLimit.IsVisible) throw new InvalidOperationException("No bitrate limit.");
+            foreach (var cap in new[] { 1750, 0 }) {
+                limit.Text = cap == 0 ? "" : cap.ToString();
+                applyLimit.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                var applied = "session.limitKbps === " + cap + " && !session.pendingLimit";
+                for (int i = 0; i < 50 && await browser.ExecuteScriptAsync(applied) != "true"; i++) await Task.Delay(100);
+                if (await browser.ExecuteScriptAsync(applied) != "true")
+                    throw new InvalidOperationException("Missing host bitrate limit acknowledgement.");
+            }
+            Console.WriteLine("Set and cleared the bitrate limit over the live control channel.");
+            if (!viewing) {
+                mode.IsChecked = true;
+                await Task.Delay(250);
+                if (shortcut.IsVisible || await browser.ExecuteScriptAsync("session.input.active") != "false")
+                    throw new InvalidOperationException("Viewing did not release control.");
+                mode.IsChecked = false;
+                await Task.Delay(250);
+                if (!shortcut.IsVisible || await browser.ExecuteScriptAsync("session.input.active") != "true")
+                    throw new InvalidOperationException("The approved control mode did not resume.");
+            }
+            display.SelectedValue = "DISPLAY2";
+            for (int i = 0; i < 140; i++) {
+                if ((string)display.SelectedValue == "DISPLAY2" && display.IsEnabled &&
+                    await browser.ExecuteScriptAsync("!session.displayWaiting && session.displayActive === 'DISPLAY2'") == "true")
+                    break;
+                await Task.Delay(100);
+            }
+            if (await browser.ExecuteScriptAsync("!session.displayWaiting && session.displayActive === 'DISPLAY2'") != "true" ||
+                (string)display.SelectedValue != "DISPLAY2" || !display.IsEnabled)
+                throw new InvalidOperationException("The display selection did not reach a decoded frame boundary: " +
+                    display.SelectedValue + "/" + display.IsEnabled + " " +
+                    await browser.ExecuteScriptAsync("[session?.displayActive,session?.displayWaiting, session?.displayBoundary,session?.recovering,session?.peer?.connectionState]"));
+            var initialState = window.WindowState;
+            full.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (window.WindowStyle != WindowStyle.None || window.WindowState != WindowState.Maximized)
+                throw new InvalidOperationException("Full screen failed.");
+            full.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (window.WindowStyle == WindowStyle.None || window.WindowState != initialState)
+                throw new InvalidOperationException("Leaving full screen did not restore the window.");
+            var mini = Field<Button>(window, "mini");
+            var restore = Field<Button>(window, "restore");
+            var pin = Field<CheckBox>(window, "pin");
+            var opacity = Field<Slider>(window, "opacity");
+            var normalWidth = window.Width;
+            var normalHeight = window.Height;
+            pin.IsChecked = false;
+            mini.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Task.Delay(250);
+            if (!restore.IsVisible || window.Width >= normalWidth || window.Topmost || browser.IsHitTestVisible ||
+                Field<System.Windows.Threading.DispatcherTimer>(window, "clipboard").IsEnabled ||
+                await browser.ExecuteScriptAsync("session.input.active") != "false")
+                throw new InvalidOperationException("The small window must only display the remote desktop.");
+            opacity.Value = 75;
+            if (!Field<bool>(window, "ownedLayer")) throw new InvalidOperationException("Small window opacity not applied.");
+            restore.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Task.Delay(250);
+            if (restore.IsVisible || window.Width != normalWidth || window.Height != normalHeight || window.Topmost ||
+                Field<bool>(window, "ownedLayer") || !browser.IsHitTestVisible ||
+                await browser.ExecuteScriptAsync("session.input.active") != (viewing ? "false" : "true"))
+                throw new InvalidOperationException("Restoring a small window changed its bounds or permissions.");
+            Console.WriteLine("Windows mini mode isolated input, stopped clipboard polling and restored bounds and permissions.");
+            settings.IsChecked = false;
+            Console.WriteLine("Windows changed synthetic displays, checked control permissions and toggled full screen.");
         }
 
         private static async Task VerifyInput(WebView2 browser, int x, int y, int width, int height, string events, bool measure)
@@ -294,6 +818,414 @@ namespace Romate.Desktop
                 for (const type of ['keydown','keyup']) video.dispatchEvent(new KeyboardEvent(type, { code, key: character, bubbles: true }));
             } ");
             await AwaitEvent(events, "expected-text");
+        }
+
+        private static async Task VerifyManualRoute(ControllerWindow window, WebView2 browser, string turn, TextBlock status,
+            bool timingRoute, bool sequentialSync)
+        {
+            if (sequentialSync) await browser.ExecuteScriptAsync("session.input.handoffSync = undefined");
+            var settings = Field<System.Windows.Controls.Primitives.ToggleButton>(window, "settings");
+            var route = Field<Button>(window, "routeButton");
+            await browser.ExecuteScriptAsync(@"(() => {
+                window.approvedSession = session;
+                window.routeTrace = [];
+                const note = event => routeTrace.push([event, Math.round(performance.now() - window.routeStart)]);
+                const peer = session.peer;
+                peer.addEventListener('iceconnectionstatechange', () => note('ice-' + peer.iceConnectionState));
+                peer.addEventListener('icegatheringstatechange', () => note('gather-' + peer.iceGatheringState));
+                window.samplePairs = async () => {
+                    const stats = await session.peer.getStats();
+                    const summary = [];
+                    for (const [,pair] of stats) {
+                        if (pair.type !== 'candidate-pair' || pair.state !== 'succeeded') continue;
+                        const local = stats.get(pair.localCandidateId), remote = stats.get(pair.remoteCandidateId);
+                        if (!local || !remote) continue;
+                        const transport = stats.get(pair.transportId);
+                        summary.push([transport?.selectedCandidatePairId === pair.id ? '*' : '-',
+                            local.candidateType, remote.candidateType, pair.nominated,
+                            pair.bytesSent > 0, pair.bytesReceived > 0].join('/'));
+                    }
+                    const value = summary.sort().join(',');
+                    if (window.lastRoute !== value) note('pairs:' + value);
+                    window.lastRoute = value;
+                };
+                const send = RTCDataChannel.prototype.send;
+                RTCDataChannel.prototype.send = function(value) {
+                    if (typeof value === 'string') {
+                        if (value.startsWith('sync/')) {
+                            note('input-sync');
+                            if (!this.tracing) {
+                                this.tracing = true;
+                                this.addEventListener('message', event => {
+                                    if (event.data === 'enabled' || event.data === 'paused') note('input-' + event.data);
+                                });
+                            }
+                        }
+                        if (value.startsWith('pause/')) note('pause');
+                        if (value.startsWith('display/seen/')) note('display-seen');
+                        if (value.startsWith('path/')) note(value.split('/').slice(0,2).join('/'));
+                        if (value.startsWith('probe/') && session.recovering) note('heartbeat');
+                    }
+                    return send.call(this, value);
+                };
+                session.control.addEventListener('message', ({data}) => {
+                    if (typeof data === 'string' && data.startsWith('display/')) note(data.split('/').slice(0,2).join('/'));
+                });
+                for (const name of ['sendRestart', 'restartCandidates', 'report']) {
+                    const original = RomateLink[name];
+                    RomateLink[name] = (...args) => {
+                        if (name !== 'report' || ['control', 'connected', 'restart-pending', 'restart-accepted',
+                            'recovering', 'route-changing', 'control-paused'].includes(args[1])) note(name === 'report' ? args[1] : name);
+                        return original(...args);
+                    };
+                }
+            })()");
+            await VerifyInputCongestion(browser);
+            foreach (var relay in new[] { true, false }) {
+                settings.IsChecked = true;
+                for (int i = 0; i < 80 && !route.IsVisible; i++) await Task.Delay(100);
+                if (!route.IsVisible || route.ContextMenu == null || route.ContextMenu.Items.Count != 2)
+                    throw new InvalidOperationException("The route menu did not match the test TURN transports.");
+                var choice = (MenuItem)route.ContextMenu.Items[relay ? 1 : 0];
+                if ((string)choice.Header != (relay ? "中继 " + turn.ToUpperInvariant() : "自动（直连优先）"))
+                    throw new InvalidOperationException("Wrong relay menu item");
+                var expected = relay ? "中继 " + turn.ToUpperInvariant() : "直连 UDP";
+                await browser.ExecuteScriptAsync("routeTrace = []; window.routeStart = performance.now(); window.originalPeer = session.peer; window.lastRoute = ''; samplePairs(); window.routeTimer = setInterval(samplePairs, 120);");
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                choice.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                settings.IsChecked = false;
+                var ready = false;
+                while (timer.ElapsedMilliseconds < 18500) {
+                    if (await browser.ExecuteScriptAsync("session === approvedSession && (!session.recovering || !session.input.active)") != "true")
+                        throw new InvalidOperationException("Route change lost the session or left input active during recovery.");
+                    if (status.Text.Contains(expected) && status.Text.StartsWith("键鼠控制") &&
+                        await browser.ExecuteScriptAsync("!session.recovering && session.input.active && session.nextRound === " + (relay ? "2" : "3")) == "true") {
+                        ready = true;
+                        break;
+                    }
+                    await Task.Delay(100);
+                }
+                Console.WriteLine("Route milestones in ms: " + await browser.ExecuteScriptAsync("clearInterval(routeTimer); routeTrace"));
+                if (!ready) throw new InvalidOperationException("Route change did not recover " + expected + ", status=" + status.Text);
+                if (timingRoute) await ReportRouteTiming(browser, sequentialSync);
+                timer.Stop();
+                for (int i = 0; i < 26 && await browser.ExecuteScriptAsync("!!session.retiring") == "true"; ++i)
+                    await Task.Delay(80);
+                if (await browser.ExecuteScriptAsync("session.handoff && !session.standby && session.peer !== originalPeer && originalPeer.connectionState === 'closed' && document.querySelectorAll('video').length === 1") != "true")
+                    throw new InvalidOperationException("The standby did not replace just the network path.");
+                Console.WriteLine("Manual switch to {0}, same authorized session, observed active at {1} ms.", expected,timer.ElapsedMilliseconds);
+            }
+            await VerifyNetworkChanges(browser, true);
+            await VerifyNetworkChanges(browser, false);
+            if (timingRoute) {
+                await ReportRouteTiming(browser, sequentialSync);
+                return;
+            }
+            await VerifyReturnToDirect(browser, turn);
+            await VerifySlowDirect(browser, turn);
+        }
+
+        private static async Task ReportRouteTiming(WebView2 browser, bool sequential)
+        {
+            var result = await browser.ExecuteScriptAsync(@"(() => {
+                const first = name => routeTrace.findIndex(e => e[0] === name);
+                const commit = first('path/commit'), sync = first('input-sync'), ack = first('path/ack');
+                const granted = first('input-enabled'), active = first('control'), shown = first('connected');
+                if (commit < 0 || sync <= commit || ack <= commit || granted <= sync || active < 0 || shown < 0 ||
+                    (sync > ack) !== " + (sequential ? "true" : "false") + @") return null;
+                const sinceCommit = i => routeTrace[i][1] - routeTrace[commit][1];
+                return [sinceCommit(sync), sinceCommit(granted), Math.max(sinceCommit(active), sinceCommit(shown)),
+                    routeTrace.filter(e => e[0] === 'input-sync').length];
+            })()");
+            if (result == "null") throw new InvalidOperationException("Expected ordered synchronization events. " +
+                await browser.ExecuteScriptAsync("routeTrace"));
+            Console.WriteLine("Route synchronization {0} (echo, grant, usable ms, echoes): {1}",
+                sequential ? "sequential" : "parallel", result);
+        }
+
+        // Only used against the synthetic host and its inert input device.
+        private static async Task VerifyInputCongestion(WebView2 browser)
+        {
+            if (await browser.ExecuteScriptAsync(@"(() => {
+                if (!session.inputRecovery || !session.input.active) return false;
+                window.routeStart = performance.now();
+                window.originalPeer = session.peer;
+                window.routeTrace = [];
+                window.pressureCount = 0;
+                const send = RTCDataChannel.prototype.send;
+                RTCDataChannel.prototype.send = function(value) {
+                    if (this.label === 'romate-input/1' && pressureCount < 2) {
+                        pressureCount++;
+                        if (pressureCount === 2) RTCDataChannel.prototype.send = send;
+                        throw new DOMException('Synthetic queue pressure', 'OperationError');
+                    }
+                    return send.call(this, value);
+                };
+                session.input.release();
+                return !session.input.active && !session.recovering;
+            })()") != "true") throw new InvalidOperationException("Blocked input did not request an input-only recovery.");
+            const string recovered = "session === approvedSession && session.peer === originalPeer && !session.recovering && " +
+                "session.input.active && pressureCount === 2 && routeTrace.some(e => e[0] === 'input-sync') && " +
+                "!routeTrace.some(e => e[0] === 'recovering' || e[0] === 'pause')";
+            for (int i = 0; i < 50 && await browser.ExecuteScriptAsync(recovered) != "true"; i++) await Task.Delay(100);
+            if (await browser.ExecuteScriptAsync(recovered) != "true")
+                throw new InvalidOperationException("Browser pressure ended the session or replayed actions.");
+            Console.WriteLine("Input-only recovery in an active WebView2 session, blocked release and first echo: " +
+                await browser.ExecuteScriptAsync("routeTrace"));
+        }
+
+        private static async Task VerifySlowDirect(WebView2 browser, string relay)
+        {
+            // A high-rate 4K stream intentionally cannot start this trial.
+            // Ask the encoder for the ordinary 4 Mbps desktop ceiling.
+            await browser.ExecuteScriptAsync("window.setReceiverLimit(session.id, 4000)");
+            const string bounded = "session.limitKbps === 4000 && !session.pendingLimit && " +
+                "session.playoutSample?.videoKbps > 0 && session.playoutSample.videoKbps <= 10000";
+            for (int i = 0; i < 85 && await browser.ExecuteScriptAsync(bounded) != "true"; ++i) await Task.Delay(100);
+            if (await browser.ExecuteScriptAsync(bounded) != "true") throw new InvalidOperationException("Missing 4 Mbps test ceiling.");
+            // Supply only the incumbent delay and interaction history. The
+            // alternate path, frame check, SCTP echo and ICE RTT are real.
+            await browser.ExecuteScriptAsync(@"(() => {
+                window.directPeer = session.peer;
+                window.directRound = session.nextRound;
+                window.routeStart = performance.now();
+                window.routeTrace = [];
+                const sample = session.stats.sample;
+                session.stats.sample = function(...args) {
+                    const data = sample.apply(this, args);
+                    if (session.peer === directPeer && data.path === 'direct') {
+                        data.rttMs = 290;
+                        data.recentMinRttMs = 270;
+                    }
+                    return data;
+                };
+                window.action = Object.getOwnPropertyDescriptor(session.input, 'recentOperation');
+                Object.defineProperty(session.input, 'recentOperation', { configurable: true, value: true });
+            })()");
+            const string selected = "session === approvedSession && session.nextRound === directRound + 1 && " +
+                "session.peer !== directPeer && directPeer.connectionState === 'closed' && !session.standby && " +
+                "session.input.active && !session.recovering && session.preferredRoute === 'auto' && " +
+                "session.playoutSample?.path === 'relay' && session.playoutSample.decodedFps > 0";
+            for (int i = 0; i < 180 && await browser.ExecuteScriptAsync(selected) != "true"; ++i) await Task.Delay(100);
+            if (await browser.ExecuteScriptAsync(selected) != "true")
+                throw new InvalidOperationException("Timed comparison did not select verified TURN. " +
+                    await browser.ExecuteScriptAsync("[session?.slowRoute,session?.relayTries,session?.playoutSample,routeTrace]"));
+            await browser.ExecuteScriptAsync(@"Object.defineProperty(session.input, 'recentOperation', action);
+                delete session.stats.sample; session.nextDirectCheck = performance.now() - 1;");
+            Console.WriteLine("Synthetic high direct delay selected live TURN {0} without pinning: {1}", relay,
+                await browser.ExecuteScriptAsync("routeTrace"));
+            const string back = "session === approvedSession && session.nextRound === directRound + 2 && " +
+                "!session.recovering && session.input.active && session.playoutSample?.path === 'direct' && !session.standby";
+            for (int i = 0; i < 140 && await browser.ExecuteScriptAsync(back) != "true"; ++i) await Task.Delay(100);
+            if (await browser.ExecuteScriptAsync(back) != "true")
+                throw new InvalidOperationException("Did not return to direct after a relay comparison.");
+            await browser.ExecuteScriptAsync("window.setReceiverLimit(session.id, 0)");
+        }
+
+        private static async Task VerifyReturnToDirect(WebView2 browser, string relay)
+        {
+            // Use real TURN for the active connection. Expire only the
+            // observation interval after verifying the manual pin.
+            if (await browser.ExecuteScriptAsync("window.requestReceiverRoute(session.id, '" + relay + "')") != "true")
+                throw new InvalidOperationException("Could not prepare an active relay test path.");
+            const string onRelay = "session === approvedSession && !session.restartRound && !session.recovering && " +
+                "session.input.active && session.playoutSample?.path === 'relay' && session.playoutSample.decodedFps > 0";
+            for (int i = 0; i < 130 && await browser.ExecuteScriptAsync(onRelay) != "true"; ++i) await Task.Delay(100);
+            if (await browser.ExecuteScriptAsync(onRelay + " && session.preferredRoute === '" + relay + "' && !session.nextDirectCheck") != "true")
+                throw new InvalidOperationException("A manual relay selection must stay pinned until automatic mode.");
+            await browser.ExecuteScriptAsync(@"window.relayPeer = session.peer; window.returnRound = session.nextRound;
+                session.preferredRoute = 'auto'; session.nextDirectCheck = performance.now() - 1;");
+            const string returned = "session === approvedSession && session.nextRound === returnRound + 1 && session.peer !== relayPeer && " +
+                "relayPeer.connectionState === 'closed' && session.playoutSample?.path === 'direct' && !session.recovering && " +
+                "session.input.active && !session.standby && session.directTries === 0";
+            for (int i = 0; i < 140 && await browser.ExecuteScriptAsync(returned) != "true"; ++i) await Task.Delay(100);
+            if (await browser.ExecuteScriptAsync(returned) != "true")
+                throw new InvalidOperationException("Direct path return did not finish. " +
+                    await browser.ExecuteScriptAsync("[session?.nextRound,returnRound,session?.directTries,session?.playoutSample?.path,session?.playoutSample?.rttMs]"));
+            Console.WriteLine("Automatically returned from TURN {0} to a verified direct path.", relay);
+        }
+
+        private static async Task VerifyNetworkChanges(WebView2 browser, bool reject)
+        {
+            // Inject address notifications into this WebView only. Stop one
+            // real, decoded standby before commit, then exercise cutover.
+            for (int i = 0; i < 70; i++) {
+                if (await browser.ExecuteScriptAsync("performance.now() >= session.tryRestartAfter && !session.displayWaiting") == "true") break;
+                await Task.Delay(100);
+            }
+            var result = await browser.ExecuteScriptAsync(@"(() => {
+                if (session !== approvedSession || !session.input.active || session.restartRound) return false;
+                window.originalPeer = session.peer;
+                window.originalRound = session.nextRound;
+                window.routeStart = performance.now();
+                window.routeTrace = [];
+                window.declinedOnce = false;
+                window.heldOnOriginal = false;
+                window.heldSince = null;
+                window.testKey = type => desktop.dispatchEvent(new KeyboardEvent(type, {
+                    code: 'KeyB', key: 'b', bubbles: true, cancelable: true
+                }));
+                if (" + (reject ? "true" : "false") + @") {
+                    // An address notification can land just after a previous
+                    // negotiation. Hold a real monitor tick behind its cooldown.
+                    session.tryRestartAfter = performance.now() + 700;
+                    const commit = tryStandbyCommit;
+                    tryStandbyCommit = (receiver, path) => {
+                        if (receiver === session && receiver.standby === path && path.ready && path.decoded) {
+                            tryStandbyCommit = commit;
+                            declinedOnce = true;
+                            rejectStandby(receiver, path);
+                            return;
+                        }
+                        commit(receiver, path);
+                    };
+                } else {
+                    testKey('keydown');
+                    if (!session.input.holding) return false;
+                }
+                window.receiverPathChanged(session.id);
+                window.receiverPathChanged(session.id);
+                return true;
+            })()");
+            if (result != "true") throw new InvalidOperationException("Address change preconditions missing.");
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            if (reject) {
+                await Task.Delay(310);
+                if (await browser.ExecuteScriptAsync("session.networkDue > 0 && !session.restartRound && session.peer === originalPeer && session.input.active") != "true")
+                    throw new InvalidOperationException("An address update was lost or interrupted the working route during cooldown.");
+                Console.WriteLine("Deferred the network update during cooldown without pausing input.");
+            }
+            while (timer.ElapsedMilliseconds < 14500) {
+                var state = await browser.ExecuteScriptAsync(@"(() => {
+                    if (session !== approvedSession || (session.recovering && session.input.active)) return 'unsafe';
+                    if (!" + (reject ? "true" : "false") + @" && !heldOnOriginal) {
+                        if (!session.input.active || !session.input.holding || session.peer !== originalPeer ||
+                            session.standby?.committing) return 'premature-release';
+                        if (session.standby?.decoded && session.standby.ready) {
+                            heldSince ??= performance.now();
+                            if (performance.now() - heldSince >= 240) {
+                                testKey('keyup');
+                                if (session.input.holding) return 'key-up-lost';
+                                heldOnOriginal = true;
+                            }
+                        }
+                        return 'waiting';
+                    }
+                    if (session.standby || session.restartRound || session.recovering ||
+                        session.nextRound === originalRound || !session.input.active) return 'waiting';
+                    if (session.nextRound !== originalRound + 1 || document.querySelectorAll('video').length !== 1 ||
+                        routeTrace.filter(e => e[0] === 'restartCandidates').length !== 1) return 'duplicate';
+                    if (declinedOnce && session.peer === originalPeer && originalPeer.connectionState === 'connected' &&
+                        !routeTrace.some(e => e[0] === 'recovering' || e[0] === 'route-changing')) return 'preserved';
+                    if (!declinedOnce && session.peer !== originalPeer && session.retiring) return 'waiting';
+                    if (!declinedOnce && session.peer !== originalPeer && originalPeer.connectionState === 'closed' &&
+                        routeTrace.some(e => e[0] === 'route-changing') && !routeTrace.some(e => e[0] === 'recovering'))
+                        return 'migrated';
+                    return 'unexpected';
+                })()");
+                if (state == (reject ? "\"preserved\"" : "\"migrated\"")) {
+                    Console.WriteLine("Duplicate address updates, connection {0} after {1} ms.", state, timer.ElapsedMilliseconds);
+                    return;
+                }
+                if (state != "\"waiting\"") throw new InvalidOperationException("Address change failed " + state);
+                await Task.Delay(80);
+            }
+            throw new TimeoutException("Address change timed out. " + await browser.ExecuteScriptAsync("routeTrace"));
+        }
+
+        private static async Task VerifyPictureFeedback(ControllerWindow window, WebView2 browser)
+        {
+            // Only the isolated synthetic host, with no OS input device.
+            // Synthetic DOM events have no OS pointer to capture.
+            for (int i = 0; i < 3; ++i) {
+                if (await browser.ExecuteScriptAsync(@"(() => {
+                    if (!session?.input.active || session.recovering) return false;
+                    const rect = desktop.getBoundingClientRect();
+                    desktop.setPointerCapture = () => {};
+                    try {
+                        for (const type of ['pointerdown','pointerup']) {
+                            desktop.dispatchEvent(new PointerEvent(type, {
+                                pointerType: 'mouse', pointerId: 1, button: 0, buttons: type === 'pointerdown' ? 1 : 0,
+                                clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2, cancelable: true
+                            }));
+                        }
+                    } finally { delete desktop.setPointerCapture; }
+                    return true;
+                })()") != "true") throw new InvalidOperationException("Synthetic mouse unavailable");
+                await Task.Delay(820);
+            }
+            for (int i = 0; i < 35; ++i) {
+                if (Field<TextBlock>(window, "details").Text.Contains("P50 / P95 / P99") &&
+                    await browser.ExecuteScriptAsync("session.input.clickStats()?.pictureAcks >= 2") == "true") {
+                    Console.WriteLine("Synthetic click timing measured and visible: " +
+                        await browser.ExecuteScriptAsync("session.input.clickStats()"));
+                    return;
+                }
+                await Task.Delay(110);
+            }
+            throw new InvalidOperationException("Missing post-input frame timing: " +
+                await browser.ExecuteScriptAsync("session.input.clickStats()"));
+        }
+
+        private static async Task VerifyIncumbent(WebView2 browser, bool delayAnswer)
+        {
+            // Stop responding to heartbeat challenges only in the test
+            // WebView. Let the incumbent recover while signaling is pending,
+            // or when a real second peer has a picture and a challenge.
+            var started = await browser.ExecuteScriptAsync(@"(() => {
+                if (!session?.handoff || !session.canRestart || !session.input.active || session.restartRound) return false;
+                const r = session, peer = r.peer, round = r.nextRound;
+                const probe = receiveProbe, answer = window.acceptReceiverRestart, commit = tryStandbyCommit;
+                const early = " + (delayAnswer ? "true" : "false") + @";
+                let pending, blocked, at, resumed, finished;
+                receiveProbe = (s, channel, data) => {
+                    if (!blocked && s === r && typeof data === 'string' && data.startsWith('probe/')) return true;
+                    return probe(s, channel, data);
+                };
+                window.acceptReceiverRestart = (...args) => {
+                    if (!early) return answer(...args);
+                    if (args[1] !== round || args[2] === 'handoff-unavailable/1') return;
+                    pending = args; blocked = r.standby; at = performance.now();
+                };
+                tryStandbyCommit = (s, path) => {
+                    if (s !== r || early) return commit(s, path);
+                    if (!blocked && path.ready && path.decoded) {
+                        blocked = path; at = performance.now();
+                    }
+                };
+                window.checkIncumbent = () => {
+                    if (r !== session || peer !== r.peer || r.standby?.committing || r.recovering && r.input.active) return -1;
+                    if (!blocked || r.recovering || !r.input.active) return 0;
+                    if (!resumed) {
+                        resumed = Math.max(1, Math.round(performance.now() - at));
+                        if (pending) {
+                            if (r.nextRound !== round || r.restartRound !== round) return -2;
+                            answer(...pending);
+                        }
+                    }
+                    if (r.standby || r.restartRound) return 0;
+                    if (blocked.peer.connectionState !== 'closed' || r.nextRound !== round + 1 ||
+                        document.querySelectorAll('video').length !== 1) return -3;
+                    finished ??= performance.now();
+                    if (performance.now() - finished < 200) return 0;
+                    receiveProbe = probe; tryStandbyCommit = commit; window.acceptReceiverRestart = answer;
+                    delete window.checkIncumbent;
+                    return resumed;
+                };
+                return true;
+            })()");
+            if (started != "true") throw new InvalidOperationException("Original path preconditions missing");
+            for (int i = 0; i < 145; ++i) {
+                var result = Int32.Parse(await browser.ExecuteScriptAsync("window.checkIncumbent()"));
+                if (result < 0) throw new InvalidOperationException("Unsafe incumbent recovery step " + result);
+                if (result > 0) {
+                    Console.WriteLine("Original path recovered in {0} ms after allowing fresh probes, {1}.",
+                        result, delayAnswer ? "standby answer delayed" : "standby already decoded");
+                    return;
+                }
+                await Task.Delay(100);
+            }
+            throw new InvalidOperationException("The incumbent waited for a parked standby");
         }
 
         private static async Task VerifyRestart(WebView2 browser, bool requireRelay)

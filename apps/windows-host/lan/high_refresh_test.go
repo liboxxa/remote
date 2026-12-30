@@ -139,6 +139,47 @@ func TestNVENCQuadHD60WebRTC(t *testing.T) {
 	testNVENCWebRTC(t, quality60, "e033", "4", "a=x-romate-qhd:1\r\n")
 }
 
+func Test144HzRequiresExplicitFormatCapability(t *testing.T) {
+	const offer = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n" +
+		"a=x-romate-quality:4\r\na=x-romate-video-settings:1\r\na=x-romate-high-refresh:1\r\na=x-romate-hz144:1\r\n" +
+		"a=x-romate-qhd:1\r\na=x-romate-qhd1600:1\r\na=x-romate-qhd120:1600\r\na=x-romate-qhd144:1600\r\n" +
+		"a=x-romate-uhd:1\r\na=x-romate-uhd60:1\r\na=x-romate-uhd120:1\r\na=x-romate-uhd144:1\r\n" +
+		"m=video 9 UDP/TLS/RTP/SAVPF 102\r\na=recvonly\r\na=rtpmap:102 H264/90000\r\n" +
+		"a=fmtp:102 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f;max-recv-level=e03d\r\n"
+	const tall = video144 | videoQuadHD144 | videoQHD1600At144
+	const all = tall | videoUltraHD144
+	for _, tc := range []struct {
+		from, to string
+		want     videoModes
+	}{
+		{"", "", all}, {"e03d", "e03c", tall}, {"e03d", "e034", video144}, {"e03d", "e033", 0},
+		{"qhd144:1600", "qhd144:1440", all &^ videoQHD1600At144},
+		{"qhd120:1600", "qhd120:1440", video144 | videoUltraHD144},
+		{"uhd120:1", "absent", tall}, {"uhd144:1", "absent", tall},
+		{"hz144:1", "absent", 0}, {"high-refresh:1", "absent", 0}, {"video-settings:1", "absent", 0},
+	} {
+		if got := receiverVideoModes(strings.Replace(offer, tc.from, tc.to, 1)) & all; got != tc.want {
+			t.Errorf("replace %s with %s: modes %v want %v", tc.from, tc.to, got, tc.want)
+		}
+	}
+}
+
+func Test144FPSIsAnIndependentCadence(t *testing.T) {
+	q := newVideoQuality()
+	modes := videoIndependent | videoHighRefresh | videoFullHD | video144
+	q.settingsFrame(2, 2, modes)
+	q.command("settings/3/5", time.Now())
+	q.command("settings/5/3", time.Now())
+	status, r, f, _, automatic := q.settingsFrame(5, 3, modes)
+	if status != "quality/settings/3/5/3/5/345" || r != 3 || f != 5 || automatic {
+		t.Fatal("144 Hz should not unlock a new bitrate", status, r, f)
+	}
+	status, _, f, _, automatic = q.settingsFrame(2, 3, modes&^video144)
+	if status != "quality/settings/3/a/3/2/34" || f != 2 || !automatic {
+		t.Fatal("retained a cadence after losing support", status)
+	}
+}
+
 func TestQuadHD120RequiresExplicitLevelRefreshAndSize(t *testing.T) {
 	const offer = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n" +
 		"a=x-romate-video-settings:1\r\na=x-romate-high-refresh:1\r\na=x-romate-qhd:1\r\n" +
@@ -167,6 +208,20 @@ func TestNVENCQuadHD120WebRTC(t *testing.T) {
 				extra += "a=x-romate-qhd1600:1\r\n"
 			}
 			testNVENCWebRTC(t, quality120, "e034", "34", extra)
+		})
+	}
+}
+
+func TestNVENC144WebRTC(t *testing.T) {
+	const common = "a=x-romate-quality:4\r\na=x-romate-high-refresh:1\r\na=x-romate-hz144:1\r\n"
+	for _, tc := range []struct{ name, level, extra string }{
+		{"1080p", "e034", ""},
+		{"1440p", "e034", "a=x-romate-qhd:1\r\na=x-romate-qhd120:1440\r\na=x-romate-qhd144:1440\r\n"},
+		{"1600p", "e03c", "a=x-romate-qhd:1\r\na=x-romate-qhd1600:1\r\na=x-romate-qhd120:1600\r\na=x-romate-qhd144:1600\r\n"},
+		{"2160p", "e03d", "a=x-romate-uhd:1\r\na=x-romate-uhd60:1\r\na=x-romate-uhd120:1\r\na=x-romate-uhd144:1\r\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testNVENCWebRTC(t, quality144, tc.level, "345", common+tc.extra)
 		})
 	}
 }
@@ -305,10 +360,12 @@ func testNVENCWebRTC(t *testing.T, tier int, level, ceiling, highResolution stri
 		case <-ctx.Done():
 			t.Fatalf("the negotiated stream contained no SPS with level_idc %d", spsLevel)
 		}
-		if tier == quality60 || tier == quality120 {
+		if tier == quality60 || tier == quality120 || tier == quality144 {
 			fps := strconv.Itoa(tier)
 			rate := "2"
-			if strings.Contains(highResolution, "x-romate-qhd120:") {
+			if tier == quality144 {
+				rate = "3"
+			} else if strings.Contains(highResolution, "x-romate-qhd120:") {
 				rate = fps // exercise the full 48 Mbps/120 FPS preset
 			}
 			if err := control.SendText("quality/settings/" + rate + "/" + fps); err != nil {
@@ -348,7 +405,7 @@ func testNVENCWebRTC(t *testing.T, tier int, level, ceiling, highResolution stri
 	t.Logf("WebRTC received %.1f access units/sec, RTP timestamp rate %.2f FPS", arrivalRate, rtpRate)
 	want := float64(qualityFPS[tier])
 	minimumClock := want - 0.1
-	if level == "e03c" {
+	if level == "e03c" || level == "e03d" || tier == quality144 {
 		// A temporarily late encoder advances RTP time by the actual missing interval.
 		minimumClock = want * 0.92
 	}

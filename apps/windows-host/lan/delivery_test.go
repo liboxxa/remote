@@ -122,6 +122,390 @@ func TestDeliveryRejectsSparseOrUnmatchedPackets(t *testing.T) {
 	}
 }
 
+func TestEncoderHonorsLongPathFlightCredit(t *testing.T) {
+	now := time.Unix(123000, 0)
+	for _, tc := range []struct {
+		name                   string
+		rtt, bytes, kbps, want int
+		age                    time.Duration
+	}{
+		{"distant", 180, 67000, 8000, 2500, time.Second},
+		{"cursor", 180, 2700, 8000, 6250, time.Second},
+		{"short", 25, 65000, 8000, 6250, time.Second},
+		{"expired", 180, 65000, 8000, 6250, 4 * time.Second},
+		{"narrow", 180, 65000, 1000, 750, time.Second},
+		{"distant-floor", 500, 70000, 8000, 1500, time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := newVideoQuality()
+			q.delivery = &deliveryMeter{kbps: tc.kbps, updated: now}
+			q.modes = videoIndependent | videoFullHD
+			q.lastFeedback = now.Add(-tc.age)
+			q.delay.queued(tc.rtt, 50)
+			limit := q.encoderLimit(videoFrameInfo{encoderTimed: true, resolution: 2}, tc.bytes, now)
+			if limit != limitCode(tc.want) {
+				t.Fatalf("ceiling = %d want %d", q.budget.limitKbps(), tc.want)
+			}
+			q.rateChoice = '2'
+			if limit = q.encoderLimit(videoFrameInfo{encoderTimed: true, resolution: 2}, tc.bytes, now); limit != 0 {
+				t.Fatal("flight budget changed manual rate")
+			}
+		})
+	}
+}
+
+func TestFrameFlightDoesNotSpendOldCreditTwice(t *testing.T) {
+	now := time.Now()
+	m := &deliveryMeter{sequence: 65530}
+	for range 5 {
+		m.observe(15000, now)
+	}
+	first := burstReport(m, now, 7, 0, 600)
+	stale := burstReport(m, now, 3, 0, 600)
+	second := burstReport(m, now, 2, 0, 600)
+	if m.waitForReport(now) != nil {
+		t.Fatal("startup blocked before receiving any transport feedback")
+	}
+	m.feedback(first, now)
+	later := burstReport(m, now, 96, 0, 600)
+	wait := m.waitForReport(now)
+	if wait == nil {
+		t.Fatal("unconfirmed video train did not wait")
+	}
+	m.feedback(second, now)
+	select {
+	case <-wait:
+	default:
+		t.Fatal("short valid report did not wake video")
+	}
+	wait = m.waitForReport(now)
+	before := m.seenBytes
+	m.feedback(stale, now)
+	if wait == nil || m.seenBytes != before || m.waitForReport(now) != wait {
+		t.Fatal("stale TWCC moved the acknowledged position")
+	}
+	p := newFramePacer(m, now, time.Second/30, 300)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if p.boundFlight(ctx) != context.Canceled {
+		t.Fatal("disconnect did not cancel the flight guard")
+	}
+	if m.waitForReport(now.Add(500*time.Millisecond)) != nil {
+		t.Fatal("stopped feedback held the video indefinitely")
+	}
+	m.feedback(later, now)
+	if m.waitForReport(now) != nil {
+		t.Fatal("a fully received frame should unblock the writer")
+	}
+	burstReport(m, now, 96, 0, 600)
+	wait = m.waitForReport(now)
+	m.reset()
+	select {
+	case <-wait:
+	default:
+		t.Fatal("changing paths did not wake the sender")
+	}
+	if m.waitForReport(now) != nil || m.seenBytes != 0 || m.sentBytes != 0 {
+		t.Fatal("carried flight state across paths")
+	}
+}
+
+func TestDrainHighRateTailAfterCollapse(t *testing.T) {
+	now := time.Now()
+	newMeter := func() *deliveryMeter {
+		m := &deliveryMeter{seenAt: now, fastReport: now, sentBytes: 40 * 1024}
+		for range 5 {
+			m.observe(15000, now.Add(-200*time.Millisecond))
+		}
+		m.observe(570, now.Add(-100*time.Millisecond))
+		if m.waitForReport(now) != nil || m.kbps != 15000 {
+			t.Fatal("one slow train consumed the whole flight allowance")
+		}
+		m.observe(610, now)
+		return m
+	}
+	m := newMeter()
+	wait := m.waitForReport(now)
+	if wait == nil || m.flightWindow(now) != 610*32 || m.fileHeadroom(now, 1024) {
+		t.Fatal("old fast allowance survived a confirmed collapse")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	p := newFramePacer(m, now, time.Second/30, 10)
+	if p.boundFlight(ctx) != context.Canceled {
+		t.Fatal("a small refresh failed to wait behind old data or ignored disconnect")
+	}
+	p.packets = 2
+	if p.boundFlight(ctx) != nil {
+		t.Fatal("a cursor-sized update waited on the video queue")
+	}
+	if m.waitForReport(now.Add(480*time.Millisecond)) != nil {
+		t.Fatal("stale feedback stalled the sender")
+	}
+	m.seenAt = now.Add(1500 * time.Millisecond)
+	if m.waitForReport(m.seenAt) != nil || !m.fileHeadroom(m.seenAt, 1024) {
+		t.Fatal("temporary drain persisted on a steady slow path")
+	}
+	m.reset()
+	select {
+	case <-wait:
+	default:
+		t.Fatal("route reset did not release the old frame")
+	}
+	if !m.drainUntil.IsZero() {
+		t.Fatal("new path inherited the old drain")
+	}
+	m = newMeter()
+	for i := range 5 {
+		m.observe(9000, now.Add(time.Duration(i+1)*30*time.Millisecond))
+	}
+	if !m.drainUntil.IsZero() || m.waitForReport(now.Add(150*time.Millisecond)) != nil {
+		t.Fatal("confirmed recovery remained throttled")
+	}
+	m = newMeter()
+	m.seenBytes = 34 * 1024
+	if m.waitForReport(now) != nil {
+		t.Fatal("video did not resume as the old tail drained")
+	}
+}
+
+func TestFlightProgressWithHolesDoesNotUpgradeLink(t *testing.T) {
+	now := time.Now()
+	m := &deliveryMeter{sequence: 65530, kbps: 15_000, updated: now}
+	fb := burstReport(m, now, 8, 0, 500)
+	fb.PacketChunks = []rtcp.PacketStatusChunk{&rtcp.StatusVectorChunk{SymbolList: []uint16{1, 1, 0, 1, 1, 1, 0, 1}}}
+	fb.RecvDeltas = fb.RecvDeltas[:6]
+	m.feedback(fb, now)
+	if m.seenBytes != 6*1064 || m.count != 0 || !m.fastReport.IsZero() {
+		t.Fatal("wrong sparse credit")
+	}
+	seen := m.seenAt
+	m.feedback(fb, now.Add(time.Millisecond))
+	if m.seenAt != seen {
+		t.Fatal("duplicate receipt prolonged credit")
+	}
+	fb = burstReport(m, now, 100, 0, 500)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	pacer := newFramePacer(m, now, time.Second/30, 14)
+	if pacer.boundFlight(ctx) != context.Canceled {
+		t.Fatal("medium frames bypassed flight control")
+	}
+	fb.PacketChunks = []rtcp.PacketStatusChunk{&rtcp.RunLengthChunk{RunLength: 100, PacketStatusSymbol: 2}}
+	fb.RecvDeltas[1].Delta = -6000
+	m.feedback(fb, now.Add(time.Millisecond))
+	if m.waitForReport(now.Add(time.Millisecond)) != nil || m.count != 0 || !m.fastReport.IsZero() {
+		t.Fatal("reordered feedback blocked progress or upgraded capacity")
+	}
+	m.reset()
+	m.feedback(fb, now)
+	if m.seenBytes != 0 {
+		t.Fatal("partial report crossed reset")
+	}
+}
+
+func TestFlightInteractiveBudgetExpires(t *testing.T) {
+	now := time.Now()
+	q := newVideoQuality()
+	m := &deliveryMeter{updated: now, kbps: 15000, seenAt: now, sentBytes: 59 * 1024}
+	q.delivery = m
+	q.modes = videoIndependent | videoFullHD
+	q.lastInteraction.Store(now.UnixMilli())
+	q.delay.queued(110, 7)
+	q.lastFeedback = now
+	frame := videoFrameInfo{resolution: 1, encoderTimed: true}
+	if q.encoderLimit(frame, 45000, now) != limitCode(2500) || m.waitForReport(now) == nil {
+		t.Fatal("interactive path let too many bytes through")
+	}
+	if m.waitForReport(now.Add(1100*time.Millisecond)) != nil {
+		t.Fatal("stale pressure")
+	}
+	q.detailUntil = now.Add(time.Second)
+	if q.controlFlight(now) != longFlightBytes || m.waitForReport(now) != nil {
+		t.Fatal("zoom cannot request ordinary detail")
+	}
+	q.detailUntil = time.Time{}
+	q.fpsChoice = '1'
+	if q.controlFlight(now) != longFlightBytes {
+		t.Fatal("manual fps should override user action")
+	}
+	q.fpsChoice = 'a'
+	m.reset()
+	if m.controlBytes != 0 || !m.controlUntil.IsZero() {
+		t.Fatal("window crossed restart")
+	}
+}
+
+func TestFlightHeadroomRequiresRecentShortDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		rate    int
+		delay   time.Duration
+		size    int
+		blocked bool
+	}{
+		{15000, 110 * time.Millisecond, 75, true},
+		{15000, 15 * time.Millisecond, 75, false},
+		{55000, 65 * time.Millisecond, 75, true},
+		{55000, 10 * time.Millisecond, 95, false},
+	} {
+		m := &deliveryMeter{}
+		at := time.Now()
+		fb := burstReport(m, at, 2, 0, 1000)
+		now := at.Add(tc.delay)
+		m.feedback(fb, now)
+		m.observe(tc.rate, now)
+		m.observe(tc.rate, now)
+		burstReport(m, now, tc.size, 0, 1000)
+		if (m.waitForReport(now) != nil) != tc.blocked {
+			t.Errorf("unexpected credit on %d kbps, delay %s", tc.rate, tc.delay)
+		}
+	}
+}
+
+func TestFlightFollowsCompleteBatchesOnly(t *testing.T) {
+	for _, kind := range []string{"short", "rounded", "reordered", "holes", "queue", "gap", "slow", "long", "reset", "expired"} {
+		t.Run(kind, func(t *testing.T) {
+			m := &deliveryMeter{sequence: 65400}
+			now := time.Unix(1230, 0)
+			for range 5 {
+				m.observe(120000, now)
+			}
+			makeBatch := func() *rtcp.TransportLayerCC {
+				fb := burstReport(m, now.Add(-90*time.Millisecond), 240, 350*time.Microsecond, 250)
+				fb.PacketChunks = []rtcp.PacketStatusChunk{&rtcp.RunLengthChunk{RunLength: 240, PacketStatusSymbol: 2}}
+				now = now.Add(100 * time.Millisecond)
+				return fb
+			}
+			first := makeBatch()
+			m.feedback(first, now.Add(-100*time.Millisecond))
+			if m.flightWindow(now) != 144*1024 {
+				t.Fatal("a single large frame earned credit")
+			}
+			second := makeBatch()
+			at := now.Add(-100 * time.Millisecond)
+			before := m.count
+			switch kind {
+			case "rounded":
+				for i := 4; i <= 28; i += 2 {
+					second.RecvDeltas[i].Delta = -250
+				}
+			case "reordered":
+				second.RecvDeltas[3].Delta, second.RecvDeltas[4].Delta = -250, -250
+			case "holes":
+				second.RecvDeltas = second.RecvDeltas[1:]
+			case "queue":
+				second.RecvDeltas[4].Delta = 42000
+			case "gap":
+				m.batch.next++
+			case "slow":
+				for range 5 {
+					m.observe(15000, at)
+				}
+			case "long":
+				at = at.Add(48 * time.Millisecond)
+			}
+			m.feedback(second, at)
+			if (kind == "rounded" || kind == "reordered" || kind == "holes") && (m.count != before || !m.tail.prev.at.IsZero()) {
+				t.Fatal("unreliable timing updated capacity")
+			}
+			switch kind {
+			case "reset":
+				m.reset()
+				if m.batch != (receiptBatch{}) {
+					t.Fatal("batch crossed a route change")
+				}
+			case "expired":
+				at = at.Add(210 * time.Millisecond)
+			}
+			want := kind == "short" || kind == "rounded"
+			if got := m.flightWindow(at); (got >= 300*1024) != want {
+				t.Fatalf("unexpected flight window %d", got)
+			}
+		})
+	}
+}
+
+func TestFlightAtHighRefreshRemainsBounded(t *testing.T) {
+	now := time.Unix(1250, 0)
+	m := &deliveryMeter{sequence: 65200}
+	for range 5 {
+		m.observe(120000, now)
+	}
+	for range 2 {
+		// 15 pictures of 39 packets at 144 Hz, with a 100 ms report.
+		fb := burstReport(m, now, 585, 0, 0)
+		fb.PacketChunks = []rtcp.PacketStatusChunk{&rtcp.RunLengthChunk{RunLength: 585, PacketStatusSymbol: 1}}
+		for i := range 585 {
+			p := &m.sent[int(fb.BaseSequenceNumber+uint16(i))%len(m.sent)]
+			p.at = now.Add(time.Duration(i/39*7) * time.Millisecond)
+			p.stamp = uint32(i / 39)
+			if i%39 == 0 {
+				fb.RecvDeltas[i].Delta = 7000
+			}
+		}
+		now = now.Add(100 * time.Millisecond)
+		m.feedback(fb, now)
+	}
+	if m.flightWindow(now) != 832*1024 || m.seenBytes != m.sentBytes {
+		t.Fatal("high-refresh feedback was discarded or uncapped")
+	}
+	before := m.seenBytes
+	oversized := burstReport(m, now, maxFeedbackPackets+1, 0, 0)
+	oversized.PacketChunks = []rtcp.PacketStatusChunk{&rtcp.RunLengthChunk{RunLength: maxFeedbackPackets + 1, PacketStatusSymbol: 1}}
+	m.feedback(oversized, now)
+	if before != m.seenBytes || m.waitForReport(now) == nil {
+		t.Fatal("oversized receipt credited a new burst")
+	}
+}
+
+func TestShortTransportFeedbackAfterCliff(t *testing.T) {
+	for _, kind := range []string{"consecutive", "missing", "clock", "reordered", "loss", "image", "reset"} {
+		t.Run(kind, func(t *testing.T) {
+			now := time.Unix(120, 0)
+			m := &deliveryMeter{sequence: 65534}
+			for range 5 {
+				m.observe(15000, now)
+			}
+			for i := range 4 {
+				// Only three packets fit in a 50 ms TWCC report. Cross both
+				// the 24-bit arrival reference and 16-bit transport index wrap.
+				fb := burstReport(m, now.Add(time.Duration(i/2)*80*time.Millisecond), 3, 0, 16000)
+				us := int64(60000 + i*48000)
+				fb.ReferenceTime = uint32(0xffffff+us/64000) & 0xffffff
+				fb.RecvDeltas[0].Delta = us % 64000
+				fb.FbPktCount = byte(i + 255)
+				if i%2 == 1 {
+					switch kind {
+					case "missing":
+						fb.FbPktCount++
+					case "clock":
+						fb.ReferenceTime += 3
+					case "reordered":
+						fb.ReferenceTime = (fb.ReferenceTime - 1) & 0xffffff
+					case "loss":
+						fb.PacketStatusCount++
+					case "image":
+						m.sent[int(fb.BaseSequenceNumber)%len(m.sent)].stamp++
+					case "reset":
+						m.reset()
+					}
+				}
+				m.feedback(fb, now.Add(time.Duration(i+1)*50*time.Millisecond))
+				if i < 3 && m.estimate(now.Add(time.Second)) == 500 {
+					t.Fatal("committed a resize on a single small report or train")
+				}
+			}
+			if kind == "consecutive" {
+				if m.estimate(now.Add(time.Second)) != 500 || m.count != 2 {
+					t.Fatal("split feedback did not protect the remaining picture", m.kbps, m.count)
+				}
+			} else if m.count != 5 && kind != "reset" || kind == "reset" && m.count != 0 {
+				t.Fatal("joined unrelated or missing packets", m.count)
+			}
+		})
+	}
+}
+
 func TestDeliveryDistinguishesSchedulingGapsFromRealSlowdowns(t *testing.T) {
 	now := time.Unix(110, 0)
 	m := &deliveryMeter{}
@@ -171,7 +555,7 @@ func TestFramePacingBounds(t *testing.T) {
 		want          time.Duration
 	}{
 		{3, 1500, 0}, {20, 0, 0}, {120, 0, 8 * time.Millisecond}, {120, 80000, 8 * time.Millisecond},
-		{40, 2000, 176 * time.Millisecond}, {800, 250, 320 * time.Millisecond},
+		{40, 2000, 204 * time.Millisecond}, {800, 250, 1200 * time.Millisecond},
 	} {
 		_, window := framePacing(time.Second/30, tc.packets, tc.kbps)
 		if window != tc.want {
@@ -198,6 +582,332 @@ func TestFramePacingBounds(t *testing.T) {
 	cancel()
 	if _, err := v.write(media.Sample{Data: payload, Duration: time.Second / 30}); err != context.Canceled {
 		t.Fatal("pending picture was not interrupted by disconnect", err)
+	}
+}
+
+func TestProvisionalPacingDoesNotLowerPictureSettings(t *testing.T) {
+	now := time.Unix(200, 0)
+	m := &deliveryMeter{}
+	for range 5 {
+		m.observe(15000, now)
+	}
+	m.observe(550, now)
+	if m.pacingRate(now) != 550 || m.estimate(now) != 15000 {
+		t.Fatal("a likely bandwidth drop should protect the next train without committing a resize")
+	}
+	if m.pacingRate(now.Add(time.Second)) != 15000 {
+		t.Fatal("an unconfirmed transport hint persisted")
+	}
+	m.observe(15000, now.Add(200*time.Millisecond))
+	if m.pacingRate(now.Add(200*time.Millisecond)) != 15000 {
+		t.Fatal("normal delivery did not clear a provisional slowdown")
+	}
+	m.reset()
+	if m.pacingRate(now) != 0 {
+		t.Fatal("pacing hint survived the route change")
+	}
+}
+
+func TestLargeRefreshRechecksDeliveryBetweenTrains(t *testing.T) {
+	now := time.Unix(200, 0)
+	m := &deliveryMeter{}
+	for range 5 {
+		m.observe(15000, now.Add(-time.Second))
+	}
+	p := newFramePacer(m, now, time.Second/30, 164)
+	if p.batch != 6 || p.wait(6, now) < 35*time.Millisecond {
+		t.Fatalf("stale capacity dumped the frame: %+v", p)
+	}
+	// Feedback for an earlier picture cannot release this one.
+	m.feedback(burstReport(m, now.Add(-100*time.Millisecond), 8, 0, 500), now.Add(20*time.Millisecond))
+	if wait := p.wait(12, now.Add(50*time.Millisecond)); wait < 20*time.Millisecond {
+		t.Fatalf("late report bypassed warmup: %v", wait)
+	}
+	m.feedback(burstReport(m, now, 6, 0, 15500), now.Add(185*time.Millisecond))
+	if wait := p.wait(30, now.Add(190*time.Millisecond)); wait < 85*time.Millisecond {
+		t.Fatalf("still paced at the old rate: %v", wait)
+	}
+	if p.deadline.Sub(now) > 3600*time.Millisecond {
+		t.Fatal("unbounded frame blocking")
+	}
+	// A fast link must not pay for the full trial on every picture.
+	m.feedback(burstReport(m, now.Add(210*time.Millisecond), 8, 0, 500), now.Add(300*time.Millisecond))
+	fast := newFramePacer(m, now.Add(311*time.Millisecond), time.Second/30, 164)
+	if fast.batch != 12 || fast.wait(12, now.Add(311*time.Millisecond)) > 10*time.Millisecond {
+		t.Fatal("fresh delivery throttled")
+	}
+	for _, tc := range []struct{ rate, packets int }{{15000, 5}, {55000, 164}, {0, 164}} {
+		m := &deliveryMeter{kbps: tc.rate, updated: now.Add(-time.Second)}
+		p := newFramePacer(m, now, time.Second/30, tc.packets)
+		if p.probing || p.wait(6, now) > 10*time.Millisecond {
+			t.Fatal("guarded small or unmeasured picture", tc)
+		}
+	}
+}
+
+func TestInterruptedRefreshRequiresIndependentPicture(t *testing.T) {
+	now := time.Unix(100, 0)
+	m := &deliveryMeter{kbps: 530, updated: now}
+	v, err := newVideoTrack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := newVideoQuality()
+	q.delivery = m
+	v.delivery, v.quality = m, q
+	q.settingsFrame(2, 2, videoIndependent|videoResize|videoUltraHD|videoCompact)
+	frame := videoFrameInfo{width: 3840, height: 2160, resolution: 2, encoderTimed: true}
+	q.command("resolution/2", now)
+	if v.retireLargeFrame(frame, 240, now) {
+		t.Fatal("overrode an explicit resolution")
+	}
+	q.command("resolution/a", now)
+	if v.retireLargeFrame(frame, 8, now) || v.retireLargeFrame(frame, 240, now.Add(2*time.Second)) {
+		t.Fatal("replaced a small frame or used a stale measurement")
+	}
+	if !v.retireLargeFrame(frame, 240, now) || !q.takeKeyframe(now) || !q.compact || v.omitted != 240 {
+		t.Fatal("did not preempt a multi-second 4K picture")
+	}
+	inter := []*rtp.Packet{{Payload: []byte{0x41, 2, 3}}}
+	if v.acceptRefresh(inter, frame, now) || v.omitted != 241 {
+		t.Fatal("sent a dependent picture after preemption")
+	}
+	oldIDR := []*rtp.Packet{{Payload: []byte{0x7c, 0x85}}}
+	if v.acceptRefresh(oldIDR, frame, now.Add(100*time.Millisecond)) {
+		t.Fatal("accepted a queued, stale IDR before the encoder changed size")
+	}
+	frame.width, frame.height, frame.resolution = 960, 540, 3
+	if !v.acceptRefresh(oldIDR, frame, now.Add(150*time.Millisecond)) || !v.acceptRefresh(inter, frame, now) {
+		t.Fatal("did not resume at the fragmented IDR")
+	}
+	if v.retireLargeFrame(frame, 400, now) {
+		t.Fatal("the emergency tier must be delivered")
+	}
+	v.awaitingIDR = true
+	v.retiredAt = time.Now().Add(-3 * time.Second)
+	if _, err := v.write(media.Sample{Data: []byte{0, 0, 1, 0x41, 9}, Duration: time.Second / 30, Metadata: frame}); err != errCaptureUnavailable {
+		t.Fatal("missing IDR did not trigger capture recovery", err)
+	}
+	if !v.awaitingIDR || !v.acceptRefresh(oldIDR, frame, time.Now()) {
+		t.Fatal("capture recovery skipped the independence check")
+	}
+}
+
+func observeRecoveryTrain(q *videoQuality, kbps int, now time.Time) {
+	for i := range 5 {
+		q.delivery.observe(kbps, now.Add(time.Duration(i-4)*10*time.Millisecond))
+	}
+	q.encoderLimit(videoFrameInfo{resolution: uint32(q.spatial.tier), encoderTimed: true}, 5000, now)
+}
+
+func TestRecoveryOfTextDetailAfterSteppedRise(t *testing.T) {
+	for _, tc := range []struct {
+		name                      string
+		delay                     time.Duration
+		reset, manual, full, hold bool
+	}{
+		{name: "two-steps", delay: 4 * time.Second, hold: true},
+		{name: "stale", delay: 7 * time.Second},
+		{name: "new-route", delay: 3 * time.Second, reset: true},
+		{name: "manual", delay: 3 * time.Second, manual: true},
+		{name: "ready", delay: 3 * time.Second, full: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := newVideoQuality()
+			q.delivery = &deliveryMeter{}
+			q.settingsFrame(2, 2, videoIndependent|videoResize|videoFullHD|videoHighRefresh)
+			q.spatial = autoVideoTier{tier: 1}
+			now := time.Unix(300, 0)
+			observeRecoveryTrain(q, 550, now)
+			if tc.reset {
+				q.resetPathFeedback()
+			}
+			observeRecoveryTrain(q, 4800, now.Add(time.Second))
+			now = now.Add(tc.delay)
+			observeRecoveryTrain(q, 15000, now)
+			if tc.manual {
+				q.rateChoice = '2'
+			}
+			if tc.full {
+				q.spatial.tier = qualityHigh
+			}
+			// One clean report short of a cadence upgrade. Long feedback
+			// gaps intentionally clear the good-window counter.
+			q.lastFeedback = now.Add(-time.Second)
+			q.fpsTarget = autoVideoTier{tier: qualityHigh, good: 7}
+			q.command("net/0/120/24/0/0/120", now)
+			if (q.fpsTarget.tier == qualityHigh) != tc.hold {
+				t.Fatalf("automatic cadence after stepped recovery: got %d, hold=%v", q.fpsTarget.tier, tc.hold)
+			}
+			if tc.hold {
+				if q.budget.recoveredAt != now {
+					t.Fatal("failed to recognize a recent narrow link")
+				}
+				q.lastFeedback = now.Add(16 * time.Second)
+				q.fpsTarget.good = 7
+				q.command("net/0/120/24/0/0/120", now.Add(17*time.Second))
+				if q.fpsTarget.tier != quality60 {
+					t.Fatal("recovery preference did not expire")
+				}
+			}
+		})
+	}
+}
+
+func TestRecoveryOfTextDetailNeedsCapacityAndHealthyDecodes(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		kbps     int
+		feedback string
+		want     int
+	}{
+		{"recovered", 15000, "net/0/120/24/0/0/120", 2},
+		{"still-narrow", 550, "net/0/120/24/0/0/120", 0},
+		{"pressure", 15000, "net/85/320/200/3/0/120", 0},
+		{"decoder", 15000, "net/0/120/24/0/0/950", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := newVideoQuality()
+			q.delivery = &deliveryMeter{}
+			q.settingsFrame(2, 2, videoIndependent|videoResize|videoQuadHD)
+			q.spatial = autoVideoTier{}
+			now := time.Unix(300, 0)
+			observeRecoveryTrain(q, 550, now.Add(-time.Second))
+			observeRecoveryTrain(q, tc.kbps, now.Add(-100*time.Millisecond))
+			for i := range 7 {
+				q.delivery.observe(tc.kbps, now)
+				q.encoderLimit(videoFrameInfo{resolution: uint32(q.spatial.tier), encoderTimed: true}, 68000, now)
+				q.command(tc.feedback, now)
+				if i < 2 && q.spatial.tier != 0 {
+					t.Fatal("a single fast observation triggered a resize")
+				}
+				now = now.Add(time.Second)
+			}
+			if q.spatial.tier != tc.want {
+				t.Fatalf("got text tier %d, want %d", q.spatial.tier, tc.want)
+			}
+		})
+	}
+}
+
+func TestNarrowPacingKeepsSpaceForControl(t *testing.T) {
+	// 48 kB was the measured size of an actual half-size text refresh.
+	// At 550 kbps the old 320 ms cap deposited another 380 ms in the
+	// router before audio, repairs and the following motion frame.
+	for _, tc := range []struct{ packets, kbps, minimumMS int }{
+		{42, 520, 700}, {73, 950, 675}, {164, 1800, 800},
+	} {
+		batch, duration := framePacing(time.Second/15, tc.packets, tc.kbps)
+		if batch < 4 || batch > 6 || duration.Milliseconds() < int64(tc.minimumMS) || duration > 1200*time.Millisecond {
+			t.Fatalf("%d packets at %d kbps drain in batches of %d over %v", tc.packets, tc.kbps, batch, duration)
+		}
+	}
+}
+
+func TestPacedDesktopCanDetectRecovery(t *testing.T) {
+	now := time.Unix(1600, 0)
+	m := &deliveryMeter{}
+	for range 5 {
+		m.observe(550, now)
+	}
+	// When fast Wi-Fi returns, a 4-packet train at 16 Mbps lasts
+	// 1.5 ms. This is below the meter's timestamp-confidence floor.
+	for range 5 {
+		batch, _ := framePacing(time.Second/15, 42, m.estimate(now))
+		now = now.Add(time.Second)
+		m.feedback(burstReport(m, now, batch, 0, 500), now.Add(100*time.Millisecond))
+	}
+	if got := m.estimate(now.Add(time.Second)); got != 16_000 {
+		t.Fatalf("recovered connection stuck at %d kbps", got)
+	}
+}
+
+func TestRepairBudgetUsesCurrentPath(t *testing.T) {
+	m := &deliveryMeter{}
+	b := repairBudget{m}
+	for _, tc := range []struct{ kbps, want int }{
+		{250, 96_000}, {650, 130_000}, {1800, 360_000}, {55_000, 120_000_000},
+	} {
+		m.kbps, m.updated = tc.kbps, time.Now()
+		if got := b.GetTargetBitrate(); got != tc.want {
+			t.Fatalf("repair budget at %d kbps = %d bps", tc.kbps, got)
+		}
+	}
+	m.reset()
+	if b.GetTargetBitrate() != 120_000_000 {
+		t.Fatal("repair budget crossed an ICE restart")
+	}
+}
+
+func TestAutomaticCompactPictureOnConstrainedPath(t *testing.T) {
+	now := time.Unix(100, 0)
+	q := newVideoQuality()
+	q.delivery = &deliveryMeter{kbps: 530, updated: now}
+	q.settingsFrame(2, 2, videoIndependent|videoResize|videoUltraHD|videoCompact)
+	frame := videoFrameInfo{resolution: 2, width: 3840, height: 2160, encoderTimed: true}
+	q.encoderLimit(frame, 380000, now)
+	if _, tier := q.resolutionFrame(frame, frameDuration); tier != 3 {
+		t.Fatal("4K refresh would fill the uplink")
+	}
+	frame = videoFrameInfo{resolution: 3, width: 960, height: 540, encoderTimed: true}
+	now = now.Add(2 * time.Second)
+	q.encoderLimit(frame, 22000, now)
+	if status, tier := q.resolutionFrame(frame, frameDuration); tier != 3 || status != "quality/resolution/a/0/960/540" {
+		t.Fatalf("unexpected compact status %q tier %d", status, tier)
+	}
+	q.delivery.kbps, q.delivery.updated = 850, now
+	q.encoderLimit(frame, 500, now)
+	if _, tier := q.resolutionFrame(frame, frameDuration); tier != 3 {
+		t.Fatal("oscillating link should not cause a second resize")
+	}
+	q.command("resolution/0", now)
+	if _, tier := q.resolutionFrame(frame, frameDuration); tier != 0 {
+		t.Fatal("manual half-size was replaced by the automatic rescue size")
+	}
+	q.command("resolution/a", now)
+	now = now.Add(6 * time.Second)
+	q.delivery.kbps, q.delivery.updated = 15000, now
+	q.encoderLimit(frame, 900, now)
+	if _, tier := q.resolutionFrame(frame, frameDuration); tier != 0 {
+		t.Fatal("should first restore half size on fresh evidence")
+	}
+}
+
+func TestCustomLimitSurvivesRestartAndStillYieldsToCongestion(t *testing.T) {
+	q := newVideoQuality()
+	now := time.Unix(400, 0)
+	q.delivery = &deliveryMeter{kbps: 30000, updated: now}
+	modes := videoIndependent | videoResize | videoQuadHD | videoQuadHD120
+	q.settingsFrame(2, 2, modes)
+	q.command("limit/17500", now)
+	if got := q.limitStatus(); got != "quality/limit/0/48000" {
+		t.Fatalf("accepted a value that cannot be represented by the pipe: %q", got)
+	}
+	q.command("limit/17000", now)
+	for _, v := range []string{"-1", "+1", "01000", "125", "17001", "49000", "500000", "1/2", ""} {
+		q.command("limit/"+v, now)
+	}
+	frame := videoFrameInfo{}
+	if q.limitStatus() != "quality/limit/17000/48000" || q.encoderLimit(frame, 100, now) != 65 {
+		t.Fatal("invalid control changed a valid manual cap")
+	}
+	q.delivery.kbps = 3400
+	if q.encoderLimit(frame, 100, now) != 10 {
+		t.Fatal("the manual cap raised the automatic network budget")
+	}
+	q.resetPathFeedback()
+	q.startConservatively()
+	q.command("settings/3/4", now)
+	if q.encoderLimit(frame, 100, now) != 65 {
+		t.Fatal("lost the cap on a fresh path or pinned rate")
+	}
+	q.command("limit/750", now)
+	if q.encoderLimit(frame, 100, now) != 3 {
+		t.Fatal("fractional Mbps on a slow link")
+	}
+	q.command("limit/0", now)
+	if q.encoderLimit(frame, 100, now) != 0 {
+		t.Fatal("cap did not reset")
 	}
 }
 
@@ -247,6 +957,20 @@ func TestBudgetPreservesManualRateAndRejectsLargeResize(t *testing.T) {
 	q.resetPathFeedback()
 	if q.encoderLimit(f, 1000, now.Add(time.Second)) != 0 || !q.budget.canResize(1) {
 		t.Fatal("stale route survived reset")
+	}
+}
+
+func TestAutomaticRateFollowsEncodedSize(t *testing.T) {
+	m := videoIndependent | videoUltraHD | videoResize
+	q := newVideoQuality()
+	if q.scaledLimit(0, m, 2, 0) != limitCode(11000) || q.scaledLimit(0, m, 2, 1) != limitCode(22000) ||
+		q.scaledLimit(0, m, 2, 2) != 0 || q.scaledLimit(limitCode(9000), m, 2, 0) != limitCode(9000) ||
+		q.scaledLimit(0, m, 0, 3) != 0 || q.scaledLimit(0, m, 1, 3) != limitCode(500) {
+		t.Fatal("unexpected auto budget for scaled UHD")
+	}
+	q.rateChoice = '2'
+	if q.scaledLimit(0, m, 2, 0) != 0 || q.scaledLimit(limitCode(4500), m, 2, 0) != limitCode(4500) {
+		t.Fatal("scaled ceiling changed an explicit rate")
 	}
 }
 
@@ -404,6 +1128,63 @@ func TestEstablishedStreamNeedsNewCapacityEvidenceToReduceDetail(t *testing.T) {
 				if !q.narrow.resizeAfter.IsZero() || q.resizeHold != 0 {
 					t.Fatal("a previous route blocked detail recovery on a new path")
 				}
+			}
+		})
+	}
+}
+
+// Reproduce a desktop scroll just after the uplink falls from 15 Mbps to
+// 550 kbps. Complete-frame reports stopped entirely in the Android trace.
+func TestBandwidthCliffDoesNotWaitForDecodedPictures(t *testing.T) {
+	const modes = videoIndependent | videoResize | videoQuadHD
+	for _, tc := range []struct {
+		name, setting               string
+		wantSize, wantRate, wantFPS int
+	}{
+		{"automatic", "", 0, 0, 0},
+		{"fixed-size", "resolution/2", 2, 0, 0},
+		{"fixed-rate", "settings/2/a", 0, 2, 0},
+		{"fixed-fps", "settings/a/4", 0, 0, 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Unix(600, 0)
+			q := newVideoQuality()
+			q.delivery = &deliveryMeter{}
+			q.settingsFrame(2, 2, modes)
+			q.command(tc.setting, now)
+			frame := videoFrameInfo{resolution: 2, width: 2560, height: 1600, encoderTimed: true}
+			for range 5 {
+				q.delivery.feedback(burstReport(q.delivery, now, 10, 0, 525), now.Add(120*time.Millisecond))
+				now = now.Add(time.Second)
+			}
+			q.encoderLimit(frame, 191051, now)
+			for range 4 {
+				q.delivery.feedback(burstReport(q.delivery, now, 7, 0, 15300), now.Add(210*time.Millisecond))
+				now = now.Add(250 * time.Millisecond)
+				q.encoderLimit(frame, 900, now)
+			}
+			_, rate, fps, _, _ := q.settingsFrame(2, 2, modes)
+			_, size := q.resolutionFrame(frame, time.Second/30)
+			if size != tc.wantSize || rate != tc.wantRate || fps != tc.wantFPS {
+				t.Fatalf("sending size/rate/fps %d/%d/%d at %d kbps without decoder feedback", size, rate, fps, q.budget.kbps)
+			}
+			if tc.setting != "" {
+				return
+			}
+			frame.resolution = 0
+			q.encoderLimit(frame, 48077, now)
+			for i := range 30 {
+				now = now.Add(time.Second)
+				q.delivery.feedback(burstReport(q.delivery, now.Add(-180*time.Millisecond), 10, 0, 525), now)
+				q.encoderLimit(frame, 1000, now)
+				q.command("net/0/110/20/0/0/90", now)
+				frame.resolution = uint32(q.spatial.tier)
+				if i < 5 && q.spatial.tier != 0 {
+					t.Fatal("a single clean report reopened the congested path")
+				}
+			}
+			if q.spatial.tier != 2 || q.target < 2 {
+				t.Fatal("clean path never regained desktop detail")
 			}
 		})
 	}

@@ -11,7 +11,7 @@ import java.util.concurrent.Executor;
 interface SessionOffer {
     static SessionOffer from(String invitation, SharedPreferences bindings) {
         String value = invitation.trim();
-        return value.matches("(?s)^romate[23]\\s.*") ? new WanOffer(value, bindings) : new LanOffer(value);
+        return value.matches("(?s)^romate(?:[23]|-view)\\s.*") ? new WanOffer(value, bindings) : new LanOffer(value);
     }
 
     static String confirmation(String sdp) {
@@ -37,6 +37,10 @@ interface SessionOffer {
     }
 
     default boolean pairing() {
+        return false;
+    }
+
+    default boolean phoneView() {
         return false;
     }
 

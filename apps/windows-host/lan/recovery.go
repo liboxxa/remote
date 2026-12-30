@@ -33,21 +33,23 @@ type sessionRecovery struct {
 	quality      *videoQuality
 	video        *videoTrack
 	display      *displayState
+	preview      *displayPreview
 	clipboard    *sessionClipboard
 	files        *sessionFiles
 	restart      chan<- restartRequest
 	report       hostEvents
 	peerRelay    atomic.Uint64
 	videoBlocked atomic.Bool
-	cursorShape  atomic.Pointer[webrtc.DataChannel]
+	cursorShape  atomic.Pointer[routeStream]
+	routes       *sessionRoutes
 
 	mu            sync.Mutex
 	connected     bool
 	supported     bool
 	cursorEpochs  bool
-	pulse         *webrtc.DataChannel
-	healthControl *webrtc.DataChannel
-	controls      *webrtc.DataChannel
+	pulse         *routeStream
+	healthControl *routeStream
+	controls      controlStream
 	lastReply     time.Time
 	suspended     time.Time
 	probes        [3]heartbeatProbe
@@ -55,7 +57,10 @@ type sessionRecovery struct {
 	resumedProbe  uint64
 	inputEpoch    uint32
 	pendingSync   string
+	handoffEcho   bool
 	lastFocus     time.Time
+	lastDrain     time.Time
+	lastRefusal   time.Time
 	restarting    bool
 	pickerUntil   time.Time
 }
@@ -65,7 +70,7 @@ type heartbeatProbe struct {
 	sent  time.Time
 }
 
-func (s *sessionRecovery) attachPulse(channel *webrtc.DataChannel) {
+func (s *sessionRecovery) attachPulse(channel *routeStream) {
 	s.mu.Lock()
 	s.pulse = channel
 	s.mu.Unlock()
@@ -117,7 +122,7 @@ func (s *sessionRecovery) state(state webrtc.PeerConnectionState) {
 	}
 }
 
-func (s *sessionRecovery) message(channel *webrtc.DataChannel, message string, now time.Time) {
+func (s *sessionRecovery) message(channel *routeStream, message string, now time.Time) {
 	if value, ok := strings.CutPrefix(message, "traffic/relay/"); ok {
 		if bytes, err := strconv.ParseUint(value, 10, 53); err == nil {
 			s.peerRelay.Store(bytes)
@@ -161,12 +166,25 @@ func (s *sessionRecovery) message(channel *webrtc.DataChannel, message string, n
 			s.healthControl = channel
 			s.send(channel, recoveryHello)
 			s.send(channel, "recover/pause")
+			s.send(channel, "recover/input")
 			if s.quality != nil {
 				s.send(channel, "quality/decode/1")
+				s.send(channel, "quality/viewport/1")
+				s.send(channel, "quality/repair/1")
 			}
+		}
+	case message == "input/resync" && s.supported && s.controls != nil && s.pendingSync == "":
+		// The receiver could not enqueue a press or release. Use the
+		// independent session stream to fence the backlog on the input
+		// stream, without tearing down audio, clipboard or file transfers.
+		if !s.fenceInputLocked() {
+			s.stop()
 		}
 	case message == "cursor/2":
 		s.cursorEpochs = true
+	case message == "handoff/1" && s.supported && s.routes != nil && s.routes.available:
+		s.routes.negotiated.Store(true)
+		s.send(channel, "handoff/1")
 	case message == "restart/1" && s.restart != nil:
 		s.restart <- restartRequest{channel: channel, recovery: s}
 		s.restart = nil
@@ -200,7 +218,7 @@ func (s *sessionRecovery) pulseReply(message string, now time.Time) {
 		return
 	}
 	for index, probe := range s.probes {
-		if probe.value == message && now.Sub(probe.sent) <= heartbeatMiss && !probe.sent.Before(s.suspended) {
+		if probe.value == message && !now.Before(probe.sent) && now.Sub(probe.sent) <= heartbeatMiss && !probe.sent.Before(s.suspended) {
 			s.probes[index] = heartbeatProbe{}
 			s.lastReply = now
 			s.resume(probe.value)
@@ -212,6 +230,10 @@ func (s *sessionRecovery) pulseReply(message string, now time.Time) {
 func (s *sessionRecovery) tick(now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.display != nil && (!s.checkScale(now) || !s.checkColor(now)) {
+		s.stop()
+		return
+	}
 	if s.display != nil && !s.display.started.IsZero() && now.Sub(s.display.started) >= displaySwitchLimit {
 		s.report.send(hostEvent{Type: "error", Text: "The selected display did not render before the switch timeout."})
 		s.stop()
@@ -241,31 +263,55 @@ func (s *sessionRecovery) tick(now time.Time) {
 		return
 	}
 	if !s.restarting {
-		s.sequence++
-		probe := heartbeatProbe{value: "probe/" + strconv.FormatUint(s.sequence, 16), sent: now}
-		sent := sendHeartbeat(s.pulse, probe.value)
-		if !sent || now.Sub(s.lastReply) >= heartbeatMiss-heartbeatEvery {
-			sent = sendHeartbeat(s.healthControl, probe.value) || sent
-		}
-		if sent {
-			s.probes[s.sequence%uint64(len(s.probes))] = probe
-		}
+		s.challenge(now)
 	}
 }
 
-func sendHeartbeat(channel *webrtc.DataChannel, probe string) bool {
+func (s *sessionRecovery) nextProbe(now time.Time) heartbeatProbe {
+	s.sequence++
+	return heartbeatProbe{value: "probe/" + strconv.FormatUint(s.sequence, 16), sent: now}
+}
+
+// The session channel is ordered in each direction. Queue a fresh probe
+// behind path/active so its echo can return directly behind path/ack.
+// A missing ACK still leaves restarting set. Never let the unordered
+// pulse outrun the receiver's switch to the new channel bindings.
+func (s *sessionRecovery) challengeHandoff(now time.Time) {
+	probe := s.nextProbe(now)
+	if sendHeartbeat(s.healthControl, probe.value) {
+		s.probes[s.sequence%uint64(len(s.probes))] = probe
+	}
+}
+
+func (s *sessionRecovery) challenge(now time.Time) {
+	probe := s.nextProbe(now)
+	sent := sendHeartbeat(s.pulse, probe.value)
+	if !sent || !s.suspended.IsZero() || now.Sub(s.lastReply) >= heartbeatMiss-heartbeatEvery {
+		sent = sendHeartbeat(s.healthControl, probe.value) || sent
+	}
+	if sent {
+		s.probes[s.sequence%uint64(len(s.probes))] = probe
+	}
+}
+
+func sendHeartbeat(channel *routeStream, probe string) bool {
 	return channel != nil && channel.ReadyState() == webrtc.DataChannelStateOpen &&
 		channel.BufferedAmount() < 256 && channel.SendText(probe) == nil
 }
 
 // pause and resume run under s.mu. The input receiver uses an independent lock.
 func (s *sessionRecovery) pause(now time.Time, reason string) {
+	// A further interruption invalidates even a matching early receipt.
+	s.handoffEcho = false
+	s.pendingSync = ""
 	if !s.suspended.IsZero() {
 		return
 	}
 	s.suspended = now
+	// Revoke every outstanding challenge under the session lock. A new
+	// exchange can complete within the same Windows clock tick as pause.
+	s.probes = [3]heartbeatProbe{}
 	s.pickerUntil = time.Time{}
-	s.pendingSync = ""
 	if s.clipboard != nil {
 		s.clipboard.setSuspended(true)
 	}
@@ -311,7 +357,7 @@ func (s *sessionRecovery) videoResult(err error, now time.Time) error {
 }
 
 func (s *sessionRecovery) resume(probe string) {
-	if s.suspended.IsZero() || s.restarting || s.videoBlocked.Load() || !s.connected || !s.lastReply.After(s.suspended) {
+	if s.suspended.IsZero() || s.restarting || s.videoBlocked.Load() || !s.connected || s.lastReply.Before(s.suspended) {
 		return
 	}
 	// This is a previously issued, matched challenge, never an unsolicited ID.
@@ -332,22 +378,32 @@ func (s *sessionRecovery) resume(probe string) {
 		s.files.suspend(false)
 	}
 	if s.display == nil || s.display.started.IsZero() {
-		s.syncInput()
+		if s.handoffEcho && s.pendingSync != "" {
+			s.confirmInputSync()
+		} else {
+			// The heartbeat can overtake the ordered input reply. Fall
+			// back to a new barrier rather than waiting on two channels.
+			s.syncInput()
+		}
 	}
 }
 
 func (s *sessionRecovery) syncInput() {
-	if s.controls == nil {
-		return
+	if s.controls != nil && s.prepareInputSync() {
+		s.send(s.controls, s.pendingSync)
 	}
+}
+
+func (s *sessionRecovery) prepareInputSync() bool {
 	var bytes [4]byte
 	if _, err := rand.Read(bytes[:]); err != nil {
 		s.stop()
-		return
+		return false
 	}
+	s.handoffEcho = false
 	s.inputEpoch = binary.LittleEndian.Uint32(bytes[:])
 	s.pendingSync = fmt.Sprintf("sync/%08x", s.inputEpoch)
-	s.send(s.controls, s.pendingSync)
+	return true
 }
 
 func (s *sessionRecovery) beginRestart() {
@@ -365,11 +421,15 @@ func (s *sessionRecovery) finishRestart() {
 	s.restarting = false
 	if s.quality != nil {
 		s.quality.resetPathFeedback()
+		s.quality.startConservatively()
+	}
+	if s.supported {
+		s.challenge(time.Now())
 	}
 	s.report.send(hostEvent{Type: "ice-restart-answer"})
 }
 
-func (s *sessionRecovery) grant(channel *webrtc.DataChannel) {
+func (s *sessionRecovery) grant(channel *routeStream) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.controls = channel
@@ -378,9 +438,64 @@ func (s *sessionRecovery) grant(channel *webrtc.DataChannel) {
 	}
 }
 
+// SCTP may deliver a backlog of valid events together after a lost packet.
+// Dropping just one event can strand a key or skip an epoch. Fence the whole
+// backlog on the same ordered channel, keeping media and heartbeats live.
+func (s *sessionRecovery) resyncInput(err error) bool {
+	// Only the exact zero-delivery sentinel is recoverable here. A joined
+	// error can also contain a partial press or failed cleanup.
+	if err != errInputBurst && err != errInputRefused {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.fenceInputLocked() {
+		return false
+	}
+	if err == errInputRefused && time.Since(s.lastRefusal) >= 5*time.Second {
+		s.lastRefusal = time.Now()
+		s.send(s.controls, "input/refused")
+	}
+	return true
+}
+
+func (s *sessionRecovery) fenceInputLocked() bool {
+	if !s.supported || s.controls == nil || s.ctx.Err() != nil {
+		return false
+	}
+	if err := s.input.suspend(); err != nil {
+		return false
+	}
+	// An ongoing route or display transition owns the next sync.
+	if s.suspended.IsZero() && s.pendingSync == "" && (s.display == nil || s.display.started.IsZero()) {
+		s.syncInput()
+	}
+	return true
+}
+
 func (s *sessionRecovery) inputMessage(message string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// This callback follows every earlier input on the same ordered
+	// stream, under the live route gate. A receipt carries no user data
+	// and does not mean a target application accepted an injected event.
+	if id, ok := strings.CutPrefix(message, "drain/"); ok {
+		if len(id) != 8 || !s.supported || s.routes == nil || !s.routes.negotiated.Load() ||
+			s.controls == nil || !s.connected || !s.suspended.IsZero() || s.pendingSync != "" ||
+			(s.display != nil && !s.display.started.IsZero()) || time.Since(s.lastDrain) < 100*time.Millisecond {
+			return
+		}
+		if _, err := strconv.ParseUint(id, 16, 32); err != nil {
+			return
+		}
+		s.lastDrain = time.Now()
+		if s.controls.BufferedAmount() < 8192 {
+			// The old route may disappear while a new one is warming.
+			// Losing this hint must not stop the session.
+			_ = s.controls.SendText(message)
+		}
+		return
+	}
 	if strings.HasPrefix(message, "privacy/") {
 		if s.controls == nil || !s.connected || !s.suspended.IsZero() || s.pendingSync != "" {
 			return
@@ -405,9 +520,20 @@ func (s *sessionRecovery) inputMessage(message string) {
 		s.stop()
 		return
 	}
-	if s.pendingSync == "" || message != s.pendingSync || !s.suspended.IsZero() || !s.connected {
+	if s.pendingSync == "" || message != s.pendingSync || !s.connected {
 		return
 	}
+	if !s.suspended.IsZero() {
+		// Only promote sets an input challenge during suspension.
+		// Save the proof, but leave the input device disabled.
+		s.handoffEcho = true
+		return
+	}
+	s.confirmInputSync()
+}
+
+func (s *sessionRecovery) confirmInputSync() {
+	s.handoffEcho = false
 	s.pendingSync = ""
 	if s.input.resumeAt(s.inputEpoch) && s.controls != nil {
 		s.announceInput()
@@ -416,6 +542,17 @@ func (s *sessionRecovery) inputMessage(message string) {
 
 func (s *sessionRecovery) announceInput() {
 	s.send(s.controls, "motion-end/1")
+	s.send(s.controls, "ack-probe/1")
+	s.send(s.controls, "tap/1")
+	if s.input.captureClock != nil {
+		s.send(s.controls, "picture/1")
+	}
+	if s.routes != nil && s.routes.available {
+		s.send(s.controls, "drain/1")
+	}
+	if s.input.shortcuts() {
+		s.send(s.controls, "shortcuts/1")
+	}
 	if probe, _ := s.input.focusProbe(); probe != nil {
 		s.send(s.controls, "focus/1")
 	}
@@ -467,7 +604,7 @@ func (s *sessionRecovery) inRecovery() bool {
 	return !s.suspended.IsZero()
 }
 
-func (s *sessionRecovery) send(channel *webrtc.DataChannel, message string) {
+func (s *sessionRecovery) send(channel controlStream, message string) {
 	if err := channel.SendText(message); err != nil {
 		s.stop()
 	}

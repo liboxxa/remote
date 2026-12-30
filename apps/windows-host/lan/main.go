@@ -23,6 +23,7 @@ import (
 func main() {
 	desktop := flag.Bool("desktop-ui", false, "read graphical host settings and commands from standard input")
 	controller := flag.Bool("controller-ui", false, "read Windows controller commands from standard input")
+	checkNetwork := flag.Bool("network-check", false, "test the configured signaling HTTPS path without a session")
 	address := flag.String("listen", "", "explicit LAN IPv4 address and port, e.g. 192.168.1.30:8443")
 	encoder := flag.String("encoder", "", "local path to romate-nvenc-probe.exe")
 	audio := flag.String("audio-capture", "", "local path to romate-audio-capture.exe for optional system audio approval")
@@ -36,6 +37,12 @@ func main() {
 	listDevices := flag.Bool("list-devices", false, "list trusted controller IDs without starting a session")
 	forgetDevice := flag.String("forget-device", "", "revoke a controller ID without starting a session")
 	flag.Parse()
+	if *checkNetwork {
+		if !desktopNetworkCheck(os.Stdin, os.Stdout) {
+			os.Exit(1)
+		}
+		return
+	}
 	if *controller {
 		runController(os.Stdin, os.Stdout)
 		return
@@ -66,13 +73,13 @@ func main() {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
-	if err := run(ctx, *address, *signaling, *signalCA, *encoder, *audio, *pattern, *control, *directory, device, os.Stdin, nil, false, false); err != nil {
+	if err := run(ctx, *address, *signaling, *signalCA, "", *encoder, *audio, *pattern, *control, *directory, device, os.Stdin, nil, false, false); err != nil {
 		log.Print(err)
 		os.Exit(1)
 	}
 }
 
-func run(parent context.Context, address, signaling, ca, encoder, audioCapture string, pattern, enableControl, directory bool,
+func run(parent context.Context, address, signaling, ca, proxy, encoder, audioCapture string, pattern, enableControl, directory bool,
 	device *hostDevice, console io.Reader, report hostEvents, enableClipboard, enableFiles bool) error {
 	if pattern && enableControl {
 		return errors.New("keyboard and mouse require live desktop capture")
@@ -95,6 +102,7 @@ func run(parent context.Context, address, signaling, ca, encoder, audioCapture s
 	sources := sessionSources{encoder: processEncoder(executable, os.Stderr, option)}
 	if !pattern {
 		sources.displays = func(ctx context.Context) []captureDisplay { return enumerateDisplays(ctx, executable) }
+		sources.preview = previewScreen
 		sources.displayEncoder = func(name string) videoEncoder { return processEncoder(executable, os.Stderr, option, name) }
 	}
 	if enableClipboard {
@@ -128,6 +136,7 @@ func run(parent context.Context, address, signaling, ca, encoder, audioCapture s
 		if directory && report != nil {
 			sources.maintenance = new(updateMaintenance)
 		}
+		sources.proxy = proxy
 		return runWAN(ctx, signaling, ca, sources, pattern, enableControl, directory, device, readConsole(ctx, stop, console, sources, report), report)
 	}
 	if directory {

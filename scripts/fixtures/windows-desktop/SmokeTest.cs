@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
@@ -60,6 +61,17 @@ namespace Romate.Desktop
                 var controller = new DesktopHost(window, false);
                 TestLocalDeviceCard(arguments[0]);
                 TestDeviceAliases(arguments[0]);
+                TestPrivacyPreferences(arguments[0]);
+                TestWakePacket();
+                TestControllerKeys(arguments[0]);
+                TestSessionPackage(arguments[0]);
+                if (!FileBatch.ValidPaste(new [] { @"C:\folder\文档.txt" }) ||
+                    FileBatch.ValidPaste(new [] { @"\\remote\share\a.bin" }) ||
+                    FileBatch.ValidPaste(new [] { @"C:\temp\..\other.txt" }) ||
+                    FileBatch.ValidPaste(new [] { @"C:\temp\a.bin:hidden" }) ||
+                    FileBatch.ValidPaste(new [] { @"C:\a", @"C:\A" }) ||
+                    FileBatch.ValidPaste(new [] { @"C:relative.txt" }))
+                    throw new InvalidOperationException("The clipboard file list did not stay within the expected local path format.");
                 TestDiagnostics(arguments[0]);
                 ((TextBlock)window.FindName("HostName")).Text = "测试电脑";
                 var address = (ComboBox)window.FindName("LanAddress");
@@ -170,13 +182,18 @@ namespace Romate.Desktop
                         } }
                     } }
                 });
-                if (((TextBlock)window.FindName("DeviceId")).Text != "123456789" ||
-                    ((TextBlock)window.FindName("TemporaryPassword")).Text != "928374650123" ||
+                if (((TextBlock)window.FindName("DeviceId")).Text != "123 456 789" ||
+                    ((TextBlock)window.FindName("TemporaryPassword")).Text != "•••• •••• ••••" ||
                     !copyLink.IsEnabled || !copyTemporary.IsEnabled ||
                     ((TextBlock)window.FindName("FixedPasswordState")).Text != "已设置" ||
                     ((StackPanel)window.FindName("DeviceRows")).Children.Count != 1 ||
-                    ((ScrollViewer)window.FindName("SavedDevices")).Visibility != Visibility.Visible)
+                    ((Button)window.FindName("AllDevices")).ActualWidth <= 0)
                     throw new InvalidOperationException("The online home must display the current credentials and device list.");
+                var showCode = (Button)window.FindName("ShowCode");
+                showCode.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                if (((TextBlock)window.FindName("TemporaryPassword")).Text != "9283 7465 0123")
+                    throw new InvalidOperationException("The temporary code was not shown in the expected groups.");
+                showCode.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 if (liveClipboard)
                 {
                     CheckPrivateCopy(copyLink, "romate://connect/123456789");
@@ -207,6 +224,142 @@ namespace Romate.Desktop
                 return 0;
             }
             finally { window.Close(); app.Shutdown(); }
+        }
+
+        private static void TestControllerKeys(string output)
+        {
+            string directory = Path.Combine(output, "keys-" + Guid.NewGuid().ToString("N"));
+            var keys = ControllerKeys.Read(directory);
+            var both = ModifierKeys.Control | ModifierKeys.Alt;
+            if (keys.Bindings()[ControllerKeys.Chord(Key.Left, both)] != "previous-screen" ||
+                keys.Bindings()[ControllerKeys.Chord(Key.F, both)] != "fullscreen" ||
+                ControllerKeys.Chord(Key.D4, ModifierKeys.Control) != "Ctrl+Digit4" ||
+                ControllerKeys.Chord(Key.A, ModifierKeys.None) != "" || ControllerKeys.Chord(Key.Delete, both) != "" ||
+                ControllerKeys.Chord(Key.F4, ModifierKeys.Alt) != "" || ControllerKeys.Chord(Key.Tab, both) != "" ||
+                ControllerKeys.Chord(Key.L, ModifierKeys.Windows) != "" || ControllerKeys.Chord(Key.F12, ModifierKeys.None) != "F12")
+                throw new InvalidOperationException("Invalid functional key name or a reserved shortcut was accepted.");
+            if (keys.Assign("audio", "Ctrl+Alt+KeyU") || keys.Assign("audio", "Alt+F4") || keys.Assign("desktop", "KeyQ") ||
+                keys.Assign("unknown", "F1") || !keys.Assign("mini", "") || !keys.Assign("audio", "Ctrl+Alt+KeyU") ||
+                !keys.Assign("panel", "F7") || keys.Assign("files", "F7"))
+                throw new InvalidOperationException("Shortcut conflict, clear or remap failed.");
+            keys.Save(directory);
+            keys = ControllerKeys.Read(directory);
+            if (keys.Label("panel") != "F7" || keys.Label("mini") != "未设置" || keys.Label("audio") != "Ctrl+Alt+U")
+                throw new InvalidOperationException("Shortcut persistence failed.");
+            File.AppendAllText(Path.Combine(directory,"controller-keys.txt"), "panel=F3\n");
+            if (ControllerKeys.Read(directory).Label("mini") != "Ctrl+Alt+U")
+                throw new InvalidOperationException("Malformed shortcut configuration was used.");
+            Console.WriteLine("Checked local keyboard commands, conflicts and safe defaults.");
+        }
+
+        private static void TestNetwork(Window owner, string profile, string output)
+        {
+            const string endpoint = "https://127.0.0.1";
+            string socks = NetworkPreferences.Address("socks5", "::1", "1080");
+            if (socks != "socks5://[::1]:1080" || NetworkPreferences.Checked(socks).Port != 1080 ||
+                NetworkPreferences.Checked("http://local.test:80").Host != "local.test")
+                throw new InvalidOperationException("Network proxy normalization changed.");
+            foreach (string text in new[] { "http://user@localhost:80", "http://localhost:0", "socks5://lan/path",
+                "https://localhost:443", "http://localhost:9000#fragment" }) {
+                try { NetworkPreferences.Checked(text); }
+                catch (FormatException) { continue; }
+                throw new InvalidOperationException("Unvalidated network path.");
+            }
+            NetworkPreferences.Save(profile, endpoint, socks);
+            if (NetworkPreferences.Load(profile, endpoint) != socks ||
+                NetworkPreferences.Load(profile, "https://localhost") != "")
+                throw new InvalidOperationException("Network preference crossed services.");
+            var open = (Button)owner.FindName("TestNetwork");
+            open.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            open.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var dialog = Application.Current.Windows.OfType<Window>().Single(w => w.Title == "网络与连接检测");
+            if (!owner.IsEnabled || dialog.Owner != owner) throw new InvalidOperationException("Network settings blocked approvals.");
+            dialog.UpdateLayout();
+            Capture((FrameworkElement)dialog.Content, Path.Combine(output, "network.png"),
+                (int)Math.Ceiling(((FrameworkElement)dialog.Content).ActualWidth), (int)Math.Ceiling(((FrameworkElement)dialog.Content).ActualHeight));
+            dialog.Close();
+            NetworkPreferences.Save(profile, endpoint, "");
+            if (NetworkPreferences.Load(profile, endpoint) != "") throw new InvalidOperationException("Cannot restore direct path.");
+            Console.WriteLine("Network dialog, service-specific proxy and restore-to-direct verified.");
+        }
+
+        private static void TestSessionPackage(string scratch)
+        {
+            var folder = Path.Combine(Path.GetFullPath(scratch), "测试文件夹-" + Guid.NewGuid().ToString("N"));
+            var child = Directory.CreateDirectory(Path.Combine(folder, "子目录")).FullName;
+            File.WriteAllText(Path.Combine(child, "正文.txt"), "远程文件测试");
+            File.WriteAllText(Path.Combine(child, ".private"), "do not send");
+            File.WriteAllText(Path.Combine(folder, "隐藏.txt"), "do not send");
+            File.SetAttributes(Path.Combine(folder, "隐藏.txt"), FileAttributes.Hidden);
+            var token = System.Threading.CancellationToken.None;
+            var source = PackageSource.Folder(folder, ControllerFile.Limit, token);
+            if (source.Skipped != 2 || source.Count != 1) throw new InvalidOperationException("Unexpected folder preview.");
+            string temporary;
+            using (var archive = source.Prepare(ControllerFile.Limit, token))
+            {
+                temporary = archive.PathName;
+                using (var file = new ControllerFile("0011223344556677", Path.GetFileName(temporary), 0, false)) {
+                    file.Prepare(temporary, ControllerFile.Limit, true);
+                    if (file.Size <= 0 || file.Digest.Length != 64) throw new InvalidOperationException("Archive transfer not ready.");
+                }
+                using (var input = new FileStream(temporary, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var zip = new System.IO.Compression.ZipArchive(input, System.IO.Compression.ZipArchiveMode.Read)) {
+                    if (zip.Entries.Count != 2) throw new InvalidOperationException("Hidden or unexpected ZIP entry.");
+                    using (var reader = new StreamReader(zip.GetEntry("子目录/正文.txt").Open())) {
+                        if (reader.ReadToEnd() != "远程文件测试") throw new InvalidOperationException("ZIP content changed.");
+                    }
+                }
+            }
+            if (File.Exists(temporary)) throw new InvalidOperationException("Temporary ZIP survived disposal.");
+            File.AppendAllText(Path.Combine(child, "正文.txt"), "changed after approval");
+            try {
+                using (source.Prepare(ControllerFile.Limit, token)) throw new InvalidOperationException("Changed folder was packed.");
+            } catch (IOException) { }
+            try {
+                PackageSource.Folder(folder, 2, token);
+                throw new InvalidOperationException("Ignored negotiated size limit.");
+            } catch (IOException) { }
+            try {
+                PackageSource.Folder(folder, ControllerFile.Limit, new System.Threading.CancellationToken(true));
+                throw new InvalidOperationException("Ignored cancellation.");
+            } catch (OperationCanceledException) { }
+            var image = BitmapSource.Create(2, 1, 96, 96, PixelFormats.Bgra32, null,
+                new byte[] { 0, 0, 255, 255, 255, 0, 0, 255 }, 8);
+            using (var png = PackageSource.Picture(image).Prepare(ControllerFile.Limit, token))
+            {
+                temporary = png.PathName;
+                using (var input = new FileStream(temporary, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    var decoded = new PngBitmapDecoder(input, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
+                    if (decoded.Frames.Count != 1 || decoded.Frames[0].PixelWidth != 2) throw new InvalidOperationException("Bad clipboard image.");
+                }
+            }
+            if (File.Exists(temporary)) throw new InvalidOperationException("Temporary PNG survived disposal.");
+            Console.WriteLine("Verified immutable folder and PNG offers, metadata limits, cancellation and scratch cleanup.");
+        }
+
+        private static void TestWakePacket()
+        {
+            const string code = "123456789";
+            var mac = new byte[] { 2,18,52,86,120,154 };
+            var card = WakeAdapter.Format(code, mac);
+            var packet = WakeAdapter.Packet(code, card);
+            if (card != "RW1-123456789-02123456789A-1028" || packet == null || packet.Length != 102 ||
+                packet.Take(6).Any(b => b != 255) || WakeAdapter.Packet("123456788", card) != null ||
+                WakeAdapter.Packet(code, card.Substring(0, 30) + "9") != null ||
+                WakeAdapter.Format(code, new byte[6]) != null ||
+                WakeAdapter.Format(code, new byte[] { 255,255,255,255,255,255 }) != null)
+                throw new InvalidOperationException("Unexpected device wake card or payload.");
+            for (int i = 0; i < 16; ++i)
+                if (!packet.Skip(6 + 6*i).Take(6).SequenceEqual(mac)) throw new InvalidOperationException("Changed wake address.");
+            if (WakeAdapter.LocalBroadcast(IPAddress.Parse("192.168.3.17"), IPAddress.Parse("255.255.254.0")).ToString() != "192.168.3.255" ||
+                WakeAdapter.LocalBroadcast(IPAddress.Parse("172.24.3.17"), IPAddress.Parse("255.255.255.240")).ToString() != "172.24.3.31" ||
+                WakeAdapter.LocalBroadcast(IPAddress.Parse("198.51.100.10"), IPAddress.Parse("255.255.255.0")) != null ||
+                WakeAdapter.LocalBroadcast(IPAddress.Parse("192.168.0.10"), IPAddress.Parse("255.254.0.0")) != null ||
+                WakeAdapter.LocalBroadcast(IPAddress.Parse("10.0.0.10"), IPAddress.Parse("255.0.255.0")) != null ||
+                WakeAdapter.LocalBroadcast(IPAddress.Parse("10.0.0.10"), IPAddress.Parse("255.255.255.254")) != null)
+                throw new InvalidOperationException("Unsafe broadcast destination.");
+            Console.WriteLine("Local wake packet and private broadcast checks passed without sending packets.");
         }
 
         private static void TestReleaseFeed(string output, string expectedVersion)
@@ -427,13 +580,23 @@ namespace Romate.Desktop
                     if (setting == null) {
                         ((TextBox)view.FindName("SignalAddress")).Text = "https://127.0.0.1";
                         view.Show();
-                        ((Button)view.FindName("ConnectWindows")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                        if (view.OwnedWindows.Count != 1 || !(view.OwnedWindows[0] is ControllerWindow))
-                            throw new InvalidOperationException("The home action did not open the Windows connection form.");
-                        view.OwnedWindows[0].Close();
+                        TestNetwork(view,profile,output);
+                        var launch = (Button)view.FindName("ConnectWindows");
+                        launch.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        launch.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        var form = Application.Current.Windows.OfType<ControllerWindow>().Single();
+                        var openWall = (Button)view.FindName("OpenWall");
+                        openWall.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        var wall = Application.Current.Windows.OfType<ViewingWall>().Single();
+                        view.Hide();
+                        if (form.Owner != null || !form.IsVisible || !wall.IsVisible || wall.Count != 0)
+                            throw new InvalidOperationException("The tray must not hide independent windows or add unapproved sessions.");
+                        controller.Exit();
+                        if (form.IsVisible || wall.IsVisible || Application.Current.Windows.OfType<ViewingWall>().Any())
+                            throw new InvalidOperationException("Application exit kept an independent controller or wall open.");
                     }
                 }
-                finally { controller.Exit(); }
+                finally { if (setting != null || view.IsLoaded) controller.Exit(); }
             }
             Console.WriteLine("Local-device scrolling, default control and explicit view-only preference verified.");
         }
@@ -453,13 +616,26 @@ namespace Romate.Desktop
             var host = new DesktopHost(original, true, profile);
             try
             {
+                ((TextBox)original.FindName("SignalAddress")).Text = "https://127.0.0.1";
+                ((TextBlock)original.FindName("LocalDeviceName")).Text = "工作电脑";
                 host.Receive(dashboard);
                 if (!host.SaveDeviceAlias("879123456", "测试别名") || host.SaveDeviceAlias("579123456", "多行\n名称"))
                     throw new InvalidOperationException("The device alias cannot be saved or accepted invalid input.");
                 CheckDeviceAliasRow(original, "测试别名");
                 host.Receive(dashboard);
                 CheckDeviceAliasRow(original, "测试别名");
-                Capture((FrameworkElement)original.Content, Path.Combine(output, "home-devices.png"));
+                var content = (FrameworkElement)original.Content;
+                Capture(content, Path.Combine(output, "home-assist.png"), 980, 720);
+                ((Button)original.FindName("AllDevices")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Capture(content, Path.Combine(output, "home-devices.png"));
+                if (((ScrollViewer)original.FindName("SavedDevices")).Visibility != Visibility.Visible)
+                    throw new InvalidOperationException("All devices did not open.");
+                ((Button)((StackPanel)original.FindName("NavDevices")).Children[0]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                ((Button)original.FindName("PeerFavorite")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Capture(content, Path.Combine(output, "home-detail.png"), 980, 720);
+                if (((TextBlock)original.FindName("PeerID")).Text != "879 123 456" ||
+                    !File.Exists(Path.Combine(profile, "controller-favorites.dpapi")) || File.Exists(Path.Combine(profile, "controller-devices.dpapi")))
+                    throw new InvalidOperationException("A favorite changed connection history.");
             }
             finally { host.Exit(); }
 
@@ -467,8 +643,14 @@ namespace Romate.Desktop
             var restarted = new DesktopHost(reopened, true, profile);
             try
             {
+                ((TextBox)reopened.FindName("SignalAddress")).Text = "https://127.0.0.1";
                 restarted.Receive(dashboard);
                 CheckDeviceAliasRow(reopened, "测试别名");
+                ((Button)reopened.FindName("FavoriteDevices")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                if (((StackPanel)reopened.FindName("DeviceRows")).Children.Count != 1)
+                    throw new InvalidOperationException("A favorite did not persist across restarts.");
+                Capture((FrameworkElement)reopened.Content, Path.Combine(output, "home-favorites.png"), 980, 720);
+                ((Button)reopened.FindName("AllDevices")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 if (!restarted.SaveDeviceAlias("879123456", "")) throw new InvalidOperationException("Could not restore the server-provided device name.");
                 CheckDeviceAliasRow(reopened, "原始设备");
             }
@@ -488,6 +670,42 @@ namespace Romate.Desktop
                 !((TextBlock)content.Children[1]).Text.StartsWith("879123456", StringComparison.Ordinal) ||
                 ((TextBlock)other.Children[0]).Text != "其他设备")
                 throw new InvalidOperationException("A device rename changed another row or its device ID.");
+        }
+
+        private static void TestPrivacyPreferences(string output)
+        {
+            string profile = Path.Combine(output, "privacy-" + Guid.NewGuid().ToString("N"));
+            var options = PrivacyPreferences.Read(profile);
+            if (options.Background != null || options.LockAfter)
+                throw new InvalidOperationException("Lock and background must be opt-in.");
+            options.Background = PrivacyPreferences.Thumbnail(Path.Combine(output, "home-assist.png"));
+            options.LockAfter = true;
+            options.Save(profile);
+            var restored = PrivacyPreferences.Read(profile);
+            if (!restored.LockAfter || restored.Background == null || restored.Background.PixelWidth != 980 ||
+                restored.Background.PixelHeight != 720 || !restored.Background.IsFrozen)
+                throw new InvalidOperationException("Did not restore the protected thumbnail and local preference.");
+            var host = new DesktopHost(DesktopHost.LoadWindow(), true, profile, false);
+            int locks = 0;
+            host.RequestLocalLock = delegate { locks++; return true; };
+            try
+            {
+                host.Receive(new Dictionary<string, object> { { "type", "sharing" }, { "control", false } });
+                host.Receive(new Dictionary<string, object> { { "type", "online" } });
+                host.Receive(new Dictionary<string, object> { { "type", "sharing" }, { "control", true } });
+                host.Receive(new Dictionary<string, object> { { "type", "recovering" } });
+                host.Receive(new Dictionary<string, object> { { "type", "recovered" } });
+                if (locks != 0) throw new InvalidOperationException("Viewing or network recovery locked the host.");
+                host.Receive(new Dictionary<string, object> { { "type", "online" } });
+                host.Receive(new Dictionary<string, object> { { "type", "online" } });
+                if (locks != 1) throw new InvalidOperationException("Control termination must request one lock.");
+            }
+            finally { host.Exit(); }
+            new PrivacyPreferences().Save(profile);
+            restored = PrivacyPreferences.Read(profile);
+            if (restored.Background != null || restored.LockAfter)
+                throw new InvalidOperationException("Reset did not remove the local preference.");
+            Console.WriteLine("Protected privacy thumbnail and post-control lock with an inert lock target verified.");
         }
 
         private static void TestDiagnostics(string output)
@@ -788,8 +1006,8 @@ namespace Romate.Desktop
                 {
                     view.Show();
                     WaitForState(view, "在线");
-                    if (((TextBlock)view.FindName("DeviceId")).Text.Length != 9 ||
-                        ((TextBlock)view.FindName("TemporaryPassword")).Text.Length != 12 ||
+                    if (((TextBlock)view.FindName("DeviceId")).Text.Replace(" ", "").Length != 9 ||
+                        ((TextBlock)view.FindName("TemporaryPassword")).Text != "•••• •••• ••••" ||
                         ((Button)view.FindName("StartShare")).Visibility != Visibility.Collapsed ||
                         ((Border)view.FindName("SetupPanel")).Visibility != Visibility.Collapsed)
                         throw new InvalidOperationException("The registered Windows home did not automatically open online.");
