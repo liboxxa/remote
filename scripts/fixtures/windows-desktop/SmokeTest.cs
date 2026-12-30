@@ -93,11 +93,13 @@ namespace Romate.Desktop
                 controller.ShowRunning(true);
                 controller.Receive(request);
                 var control = (CheckBox)window.FindName("GrantControl");
+                var admin = (CheckBox)window.FindName("GrantAdmin");
                 var audio = (CheckBox)window.FindName("GrantAudio");
                 var clipboard = (CheckBox)window.FindName("GrantClipboard");
                 var files = (CheckBox)window.FindName("GrantFiles");
                 var code = (TextBlock)window.FindName("ApprovalCode");
-                if (code.Text != "cafe1234" || control.IsChecked != false || audio.IsChecked != false ||
+                if (code.Text != "cafe1234" || control.IsChecked != false || admin.IsChecked != false || admin.IsEnabled ||
+                    audio.IsChecked != false ||
                     clipboard.IsChecked != false || files.IsChecked != false || control.Visibility != Visibility.Visible ||
                     audio.Visibility != Visibility.Visible || clipboard.Visibility != Visibility.Visible ||
                     files.Visibility != Visibility.Visible)
@@ -116,6 +118,24 @@ namespace Romate.Desktop
                 files.IsChecked = true;
                 if (controller.TakeDecision(true) != "control-audio-clipboard-files cafe1234")
                     throw new InvalidOperationException("Selected permissions were missing from the request.");
+                controller.Receive(request);
+                control.IsChecked = true;
+                admin.IsChecked = true;
+                control.IsChecked = false;
+                if (admin.IsChecked == true || admin.IsEnabled) throw new InvalidOperationException("Admin must follow control.");
+                control.IsChecked = true;
+                admin.IsChecked = true;
+                if (!admin.IsEnabled || controller.TakeDecision(true) != "control-admin cafe1234")
+                    throw new InvalidOperationException("Explicit one-time Windows assistance was dropped.");
+                controller.Receive(request);
+                control.IsChecked = true;
+                if (admin.IsChecked == true || controller.TakeDecision(true) != "control cafe1234")
+                    throw new InvalidOperationException("Administrator approval was reused.");
+                request["control"] = false;
+                controller.Receive(request);
+                if (admin.Visibility != Visibility.Collapsed || controller.TakeDecision(true) != "allow cafe1234")
+                    throw new InvalidOperationException("Viewing-only request exposed assistance.");
+                request["control"] = true;
                 controller.Receive(request);
                 if (controller.TakeDecision(false) != "deny") throw new InvalidOperationException("Missing deny command.");
 
@@ -719,6 +739,15 @@ namespace Romate.Desktop
                     { "type", "request" }, { "text", "private-fixture-client" }, { "code", "cafe1234" }
                 });
                 host.Receive(new Dictionary<string, object> { { "type", "connecting" } });
+                host.Receive(new Dictionary<string, object> {
+                    { "type", "video-prepared" }, { "text", "ready" }, { "prepareMs", 3874 }
+                });
+                host.Receive(new Dictionary<string, object> {
+                    { "type", "video-prepared" }, { "text", "private-fixture-client" }, { "prepareMs", 777 }
+                });
+                host.Receive(new Dictionary<string, object> {
+                    { "type", "video-prepared" }, { "text", "fallback" }, { "prepareMs", 60001 }
+                });
                 host.Receive(new Dictionary<string, object> { { "type", "sharing" }, { "control", true } });
                 host.Receive(new Dictionary<string, object> { { "type", "recovering" } });
                 host.Receive(new Dictionary<string, object> { { "type", "recovered" } });
@@ -727,6 +756,7 @@ namespace Romate.Desktop
                 });
                 string active = host.DiagnosticReport();
                 if (!active.Contains("已授权  桌面和键鼠控制") || !active.Contains("网络已恢复") ||
+                    !active.Contains("图形设备已就绪，准备耗时 3874 毫秒") || active.Contains("60001") || active.Contains("777 毫秒") ||
                     active.Contains("cafe1234") || active.Contains("private-fixture-client") || active.Contains("192.0.2.10"))
                     throw new InvalidOperationException("The host diagnostics omitted events or leaked request details.");
                 if (File.Exists(Path.Combine(profile, "last-session.txt")))

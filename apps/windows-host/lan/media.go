@@ -44,9 +44,11 @@ type sessionSources struct {
 	video, audio, routedAudio mediaSource
 	encoder                   videoEncoder
 	displayEncoder            func(string) videoEncoder
+	prepareEncoder            func(context.Context, context.Context, *videoQuality, videoModes, string)
 	preview                   previewSource
 	displays                  func(context.Context) []captureDisplay
 	rememberedAccess          string
+	adminCode                 string
 }
 
 func processSource(executable string, diagnostics io.Writer, read func(io.Reader, func(media.Sample) error) error,
@@ -205,109 +207,156 @@ func watchCapture(ctx context.Context, stop context.CancelCauseFunc, write func(
 	return deliver, func() { timer.Stop() }
 }
 
+type mediaProcess struct {
+	ctx     context.Context
+	stop    context.CancelCauseFunc
+	process *exec.Cmd
+	stream  io.ReadCloser
+	input   io.WriteCloser
+}
+
+func (p *mediaProcess) close() {
+	p.stop(nil)
+	if p.input != nil {
+		p.input.Close()
+	}
+	p.stream.Close()
+	if p.process.Process != nil && p.process.ProcessState == nil {
+		_ = p.process.Wait()
+	}
+}
+
+func launchMedia(ctx context.Context, executable string, diagnostics io.Writer, quality *videoQuality,
+	modes videoModes, args ...string) (*mediaProcess, error) {
+	childCtx, stop := context.WithCancelCause(ctx)
+	process := exec.CommandContext(childCtx, executable, args...)
+	process.Stderr = diagnostics
+	stream, err := process.StdoutPipe()
+	if err != nil {
+		stop(nil)
+		return nil, err
+	}
+	child := &mediaProcess{ctx: childCtx, stop: stop, process: process, stream: stream}
+	var input io.WriteCloser
+	commands := quality != nil
+	if commands {
+		highRefresh, fullHD := "0", "0"
+		if modes&videoHighRefresh != 0 {
+			highRefresh = "1"
+		}
+		if modes&videoFullHD != 0 {
+			fullHD = "1"
+		}
+		process.Env = append(process.Environ(), "ROMATE_VIDEO_HFR="+highRefresh, "ROMATE_VIDEO_FHD="+fullHD, "ROMATE_VIDEO_IDLE=1")
+		switch {
+		case quality.forceGDI:
+			process.Env = append(process.Env, "ROMATE_VIDEO_GDI=1")
+		case quality.failedBackend == nvencFailureExit:
+			process.Env = append(process.Env, "ROMATE_VIDEO_MF=1")
+		case quality.failedBackend == mfHardwareFailureExit:
+			process.Env = append(process.Env, "ROMATE_VIDEO_SOFTWARE=1")
+		}
+		if modes&videoEmbeddedCursor != 0 {
+			process.Env = append(process.Env, "ROMATE_VIDEO_CURSOR=1")
+		} else {
+			process.Env = append(process.Env, "ROMATE_VIDEO_CURSOR=0")
+		}
+		if modes&videoIndependent != 0 {
+			process.Env = append(process.Env, "ROMATE_VIDEO_SETTINGS=1")
+		} else {
+			process.Env = append(process.Env, "ROMATE_VIDEO_SETTINGS=0")
+		}
+		uhd := "0"
+		if modes&videoUltraHD != 0 {
+			uhd = "1"
+		}
+		process.Env = append(process.Env, "ROMATE_VIDEO_UHD="+uhd)
+		quadHD, ultraHD60 := "0", "0"
+		if modes&videoQuadHD != 0 {
+			quadHD = "1"
+		}
+		if modes&videoUltraHD60 != 0 {
+			ultraHD60 = "1"
+		}
+		process.Env = append(process.Env, "ROMATE_VIDEO_QHD="+quadHD, "ROMATE_VIDEO_UHD60="+ultraHD60)
+		uhd120 := "0"
+		if modes&videoUltraHD120 != 0 {
+			uhd120 = "1"
+		}
+		process.Env = append(process.Env, "ROMATE_VIDEO_UHD120="+uhd120)
+		qhd1600 := "0"
+		if modes&videoQHD1600 != 0 {
+			qhd1600 = "1"
+		}
+		process.Env = append(process.Env, "ROMATE_VIDEO_QHD1600="+qhd1600)
+		qhd120, qhd1600At120 := "0", "0"
+		if modes&videoQuadHD120 != 0 {
+			qhd120 = "1"
+		}
+		if modes&videoQHD1600At120 != 0 {
+			qhd1600At120 = "1"
+		}
+		process.Env = append(process.Env, "ROMATE_VIDEO_QHD120="+qhd120, "ROMATE_VIDEO_QHD1600_120="+qhd1600At120)
+		for _, mode := range []struct {
+			name string
+			flag videoModes
+		}{
+			{"HFR144", video144}, {"QHD144", videoQuadHD144}, {"QHD1600_144", videoQHD1600At144}, {"UHD144", videoUltraHD144},
+			{"COLOR_CAP", videoColorCap}, {"COLOR", videoColorActive},
+			{"AV1_CAP", videoAV1Cap}, {"AV1", videoAV1Active}, {"AV1_LARGE", videoAV1Large},
+			{"HEVC_CAP", videoHEVCCap}, {"HEVC", videoHEVCActive}, {"HEVC_LARGE", videoHEVCLarge},
+			{"WIDE_RATE", videoWideRate},
+			{"CAPTURE_CLOCK", videoCaptureClock},
+		} {
+			value := "0"
+			if modes&mode.flag != 0 {
+				value = "1"
+			}
+			process.Env = append(process.Env, "ROMATE_VIDEO_"+mode.name+"="+value)
+		}
+		if modes&videoResize != 0 {
+			process.Env = append(process.Env, "ROMATE_VIDEO_RESOLUTION=1", "ROMATE_VIDEO_COMPACT=1")
+		} else {
+			process.Env = append(process.Env, "ROMATE_VIDEO_RESOLUTION=0", "ROMATE_VIDEO_COMPACT=0")
+		}
+		input, err = process.StdinPipe()
+		if err != nil {
+			child.close()
+			return nil, err
+		}
+		child.input = input
+	}
+	if err := process.Start(); err != nil {
+		child.close()
+		return nil, err
+	}
+	return child, nil
+}
+
 func processMedia(executable string, diagnostics io.Writer, quality *videoQuality, modes videoModes,
 	read func(io.Reader, io.Writer, func(media.Sample) error) error, args ...string) mediaSource {
 	return func(ctx context.Context, write func(media.Sample) error) error {
-		childCtx, stop := context.WithCancelCause(ctx)
-		defer stop(nil)
-		process := exec.CommandContext(childCtx, executable, args...)
-		process.Stderr = diagnostics
-		stream, err := process.StdoutPipe()
-		if err != nil {
-			return err
-		}
-		defer stream.Close()
-		var input io.WriteCloser
 		commands := quality != nil
-		if commands {
-			highRefresh, fullHD := "0", "0"
-			if modes&videoHighRefresh != 0 {
-				highRefresh = "1"
-			}
-			if modes&videoFullHD != 0 {
-				fullHD = "1"
-			}
-			process.Env = append(process.Environ(), "ROMATE_VIDEO_HFR="+highRefresh, "ROMATE_VIDEO_FHD="+fullHD, "ROMATE_VIDEO_IDLE=1")
-			switch {
-			case quality.forceGDI:
-				process.Env = append(process.Env, "ROMATE_VIDEO_GDI=1")
-			case quality.failedBackend == nvencFailureExit:
-				process.Env = append(process.Env, "ROMATE_VIDEO_MF=1")
-			case quality.failedBackend == mfHardwareFailureExit:
-				process.Env = append(process.Env, "ROMATE_VIDEO_SOFTWARE=1")
-			}
-			if modes&videoEmbeddedCursor != 0 {
-				process.Env = append(process.Env, "ROMATE_VIDEO_CURSOR=1")
-			} else {
-				process.Env = append(process.Env, "ROMATE_VIDEO_CURSOR=0")
-			}
-			if modes&videoIndependent != 0 {
-				process.Env = append(process.Env, "ROMATE_VIDEO_SETTINGS=1")
-			} else {
-				process.Env = append(process.Env, "ROMATE_VIDEO_SETTINGS=0")
-			}
-			uhd := "0"
-			if modes&videoUltraHD != 0 {
-				uhd = "1"
-			}
-			process.Env = append(process.Env, "ROMATE_VIDEO_UHD="+uhd)
-			quadHD, ultraHD60 := "0", "0"
-			if modes&videoQuadHD != 0 {
-				quadHD = "1"
-			}
-			if modes&videoUltraHD60 != 0 {
-				ultraHD60 = "1"
-			}
-			process.Env = append(process.Env, "ROMATE_VIDEO_QHD="+quadHD, "ROMATE_VIDEO_UHD60="+ultraHD60)
-			uhd120 := "0"
-			if modes&videoUltraHD120 != 0 {
-				uhd120 = "1"
-			}
-			process.Env = append(process.Env, "ROMATE_VIDEO_UHD120="+uhd120)
-			qhd1600 := "0"
-			if modes&videoQHD1600 != 0 {
-				qhd1600 = "1"
-			}
-			process.Env = append(process.Env, "ROMATE_VIDEO_QHD1600="+qhd1600)
-			qhd120, qhd1600At120 := "0", "0"
-			if modes&videoQuadHD120 != 0 {
-				qhd120 = "1"
-			}
-			if modes&videoQHD1600At120 != 0 {
-				qhd1600At120 = "1"
-			}
-			process.Env = append(process.Env, "ROMATE_VIDEO_QHD120="+qhd120, "ROMATE_VIDEO_QHD1600_120="+qhd1600At120)
-			for _, mode := range []struct {
-				name string
-				flag videoModes
-			}{
-				{"HFR144", video144}, {"QHD144", videoQuadHD144}, {"QHD1600_144", videoQHD1600At144}, {"UHD144", videoUltraHD144},
-				{"COLOR_CAP", videoColorCap}, {"COLOR", videoColorActive},
-				{"AV1_CAP", videoAV1Cap}, {"AV1", videoAV1Active}, {"AV1_LARGE", videoAV1Large},
-				{"HEVC_CAP", videoHEVCCap}, {"HEVC", videoHEVCActive}, {"HEVC_LARGE", videoHEVCLarge},
-				{"WIDE_RATE", videoWideRate},
-				{"CAPTURE_CLOCK", videoCaptureClock},
-			} {
-				value := "0"
-				if modes&mode.flag != 0 {
-					value = "1"
-				}
-				process.Env = append(process.Env, "ROMATE_VIDEO_"+mode.name+"="+value)
-			}
-			if modes&videoResize != 0 {
-				process.Env = append(process.Env, "ROMATE_VIDEO_RESOLUTION=1", "ROMATE_VIDEO_COMPACT=1")
-			} else {
-				process.Env = append(process.Env, "ROMATE_VIDEO_RESOLUTION=0", "ROMATE_VIDEO_COMPACT=0")
-			}
-			input, err = process.StdinPipe()
+		child := quality.takePrepared(executable, modes, args)
+		if child == nil {
+			var err error
+			child, err = launchMedia(ctx, executable, diagnostics, quality, modes, args...)
 			if err != nil {
 				return err
 			}
-			defer input.Close()
+		} else {
+			// The prepared child's original parent covers the whole session.
+			// The selected display has its own, shorter capture lifetime.
+			cancel := context.AfterFunc(ctx, func() { child.stop(nil) })
+			defer cancel()
+			if ctx.Err() != nil || !child.startCapture(modes) {
+				child.close()
+				return errCaptureUnavailable
+			}
 		}
-		if err := process.Start(); err != nil {
-			return err
-		}
+		defer child.close()
+		childCtx, stop := child.ctx, child.stop
+		process, stream, input := child.process, child.stream, child.input
 		deliver := write
 		started := false
 		if commands {

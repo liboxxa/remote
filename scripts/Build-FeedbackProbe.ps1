@@ -9,12 +9,14 @@ param(
     [switch]$ColorPatch,
     [switch]$PixelReadback,
     [switch]$FullViewport,
+    [switch]$TouchMarkers,
     [switch]$RouteTiming,
     [switch]$EncoderOnly,
     [switch]$AndroidOnly
 )
 $ErrorActionPreference = 'Stop'
 if ($EncoderOnly -and $AndroidOnly) { throw 'Select at least one test component.' }
+if ($EncoderOnly -and $TouchMarkers) { throw 'Touch markers require the test APK.' }
 if ($ColorPatch -and ($AndroidOnly -or $Scene -ne 'Native')) { throw 'Color patch requires an encoder with -Scene Native.' }
 $root = (Resolve-Path -LiteralPath $Source).Path
 $fixture = Join-Path $PSScriptRoot 'fixtures/weak-link'
@@ -70,6 +72,14 @@ if (!$EncoderOnly) {
     $staging = New-Item -Type Directory -Path (Join-Path $lab.FullName 'apps/android-controller')
     Copy-Item -LiteralPath "$root/apps/android-controller/src" -Destination $staging.FullName -Recurse
     $bridge = Join-Path $staging.FullName 'src/main/java/org/romate/probe/ControllerActivity.java'
+    $testVersion = '0.1-feedback-test'
+    if ($TouchMarkers) {
+        # Select absolute touch before the first frame in the test APK only.
+        # UIAutomator can take longer than the entire first bandwidth drop.
+        $connect = 'receiver.evaluateJavascript("window.connectReceiver('
+        Set-FixtureText $bridge $connect ('mouseMode = false; ' + $connect)
+        $testVersion = '0.1-touch-feedback'
+    }
     Set-FixtureText $bridge 'private final class ReceiverBridge {' @'
 private final class ReceiverBridge {
     @JavascriptInterface public void testRouteTiming(String data) {
@@ -156,6 +166,6 @@ function testRouteTime(stage) {
     $builder = Join-Path $tools.FullName 'Build-AndroidProbe.ps1'
     Copy-Item -LiteralPath "$PSScriptRoot/Build-AndroidProbe.ps1" -Destination $builder
     Set-FixtureText $builder '$keystore = Join-Path $output.Parent.FullName' '$keystore = Join-Path "$PSScriptRoot/../../android"'
-    $apk = & $builder -VersionCode $VersionCode -VersionName '0.1-feedback-test'
+    $apk = & $builder -VersionCode $VersionCode -VersionName $testVersion
 }
 [pscustomobject]@{ Encoder = $encoder; Apk = $apk }

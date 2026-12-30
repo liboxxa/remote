@@ -23,6 +23,8 @@ Phase 0 的 Windows 和 Android 验证程序独立运行。Phase 1 用本机可�
 - [连接路径](NETWORK_DESIGN.md)
 - [权限和密钥](SECURITY_DESIGN.md)
 
+0.1.56 在用户当次明确批准后可以单独启动[管理员窗口输入辅助进程](SECURITY_DESIGN.md#单次管理员窗口协助)。它仅与本机的普通主机交换受限输入、确认和心跳。WebRTC、设备身份、文件、剪贴板、采集与编码仍在普通权限下运行。普通模式不创建此进程。
+
 Windows 本地 NVENC 编码进程和 Go/Pion 端点提供媒体链路。Android WebView 与 Windows WebView2 共用包内的 WebRTC 接收代码。控制端原生层负责 HTTPS 信令、加解密和设备签名。Windows 通过标准输入输出驱动独立的 Go 控制进程，WebView2 只加载包内资源。关闭控制窗口时先发送会话停止消息，随后关闭渲染器。被控端仍按设备密码或本机批准授予键鼠权限。
 
 跨网控制平面支持一次性邀请和可选账号目录。操作员从 Android 注册 Windows 设备，主机用独立凭证发布在线状态并创建会合。设备端身份和登录会话之间保持独立的权限检查。 [账号存储决策](adr/0002-account-directory-storage.md)

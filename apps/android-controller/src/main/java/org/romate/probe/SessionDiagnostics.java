@@ -94,7 +94,7 @@ final class SessionDiagnostics {
             text.append("\n帧率设置 ").append(target).append("，编码档位 ").append(cadence).append(" FPS");
         if (values.optInt("rescue") == 1) text.append("\n停帧保护中，稳定后逐步恢复");
         if (values.optInt("rescue") == 2) text.append("\n解码保护中，暂降帧率");
-        if (values.optBoolean("constrained")) text.append("\n弱网保护中，暂时限制分辨率或帧率");
+        if (values.optBoolean("constrained")) text.append("\n弱网保护中，主机临时降档，已保留你的设置");
         int budget = values.optInt("budgetKbps");
         if (budget > 0 && budget < 80000) {
             metric(text, values, "budgetKbps", "主机网络预算", " kbps", 80000, 0);

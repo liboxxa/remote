@@ -549,7 +549,10 @@
                                     </Border>
                                     <TextBlock x:Name="ApprovalPeer" Foreground="{StaticResource Muted}" TextTrimming="CharacterEllipsis" MaxHeight="38" />
                                     <TextBlock Text="请核对两端代码，再选择权限" Style="{StaticResource FieldLabel}" Margin="0,9,0,0" />
-                                    <CheckBox x:Name="GrantControl" Content="允许键鼠控制和隐私屏" />
+                                    <CheckBox x:Name="GrantControl" Content="允许键鼠控制" />
+                                    <CheckBox x:Name="GrantAdmin" Margin="18,0,0,0" Content="本次允许操作管理员窗口"
+                                              IsEnabled="{Binding IsChecked, ElementName=GrantControl}"
+                                              ToolTip="仅本次申请有效。需要本机通过 Windows 提权提示并核对本次请求。此模式不提供隐私屏，不能操作 UAC 或锁屏。" />
                                     <CheckBox x:Name="GrantAudio" Content="分享系统声音（控制时本机静音）" />
                                     <CheckBox x:Name="GrantClipboard" Content="允许交换剪贴板文字" />
                                     <CheckBox x:Name="GrantFiles" Content="允许双向文件传输" />

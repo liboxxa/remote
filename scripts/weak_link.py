@@ -17,6 +17,8 @@ import time
 # Unconstrained rate, constrained rate (Kbit/s), added outbound delay, queue cap (ms).
 PROFILES = {
     "lan": (55000, 55000, 7, 110),
+    "slowstart": (8000, 8000, 39, 1200),
+    "startgap": (8000, 8000, 39, 1200),
     "cliff": (15000, 650, 120, 360),
     "deep": (15000, 550, 110, 3900),
     "scale": (15000, 650, 120, 1200),
@@ -28,6 +30,8 @@ PROFILES = {
     "random": (8000, 8000, 55, 420),
     "loss1": (15000, 1000, 42, 1200),
     "loss8": (15000, 8000, 42, 1200),
+    "bucket": (8000, 1050, 39, 1200),
+    "cleanbucket": (8000, 1200, 39, 1200),
     "sparse": (14000, 14000, 105, 420),
     "parity": (14000, 14000, 75, 420),
     "burst": (8000, 8000, 55, 420),
@@ -70,6 +74,7 @@ class WeakLink:
         self.folder = tempfile.TemporaryDirectory(prefix="romate-weak-link-")
         self.environment = os.environ.copy()
         self.environment.pop("ROMATE_TEST_MARKER", None)
+        self.environment.pop("ROMATE_TEST_PLAYOUT", None)
         self.marker = None
         if feedback:
             tag = "Local\\RomateTest-" + secrets.token_hex(16)
@@ -113,11 +118,23 @@ class WeakLink:
                    ('approval.input = openDesktopInput', 'approval.input = labInput'),
                    ('return enumerateDisplays(ctx, executable)', 'return labDisplays()'),
                    ('processEncoder(executable, os.Stderr, option, name)', 'processEncoder(executable, os.Stderr, option)')]
-        if "sources.preview = previewScreen" in (source / "main.go").read_text(encoding="utf-8"):
+        main_source = (source / "main.go").read_text(encoding="utf-8")
+        if "approval.adminCode = confirmation" in main_source:
+            # Synthetic control never requests UAC or opens a real input device.
+            changes.append(("approval.adminCode = confirmation", "return sessionApproval{}, false"))
+        if "sources.preview = previewScreen" in main_source:
             changes.append(("sources.preview = previewScreen", "sources.preview = labPreview"))
         replace("directory.go", ("preapproved.input = openDesktopInput", "preapproved.input = labInput"))
         if desktop_encoder:
             shutil.copyfile(desktop_encoder, folder / "romate-nvenc-probe.exe")
+            if self.environment.get("ROMATE_TEST_PLAYOUT") == "1":
+                # Keep the synthetic source fixed at Full HD on machines
+                # that advertise larger displays. Never change OS resolution.
+                replace("media.go", ("input, err = process.StdinPipe()", """
+                    process.Env = append(process.Env, "ROMATE_VIDEO_UHD=0", "ROMATE_VIDEO_UHD60=0",
+                        "ROMATE_VIDEO_UHD120=0", "ROMATE_VIDEO_QHD=0", "ROMATE_VIDEO_QHD120=0",
+                        "ROMATE_VIDEO_QHD1600=0", "ROMATE_VIDEO_QHD1600_120=0")
+                    input, err = process.StdinPipe()"""))
             if shape_desktop:
                 replace("peer.go", ("settings.SetRemoteIPFilter(peer.allowRemote)",
                         "labTransport(&settings)\n settings.SetRemoteIPFilter(peer.allowRemote)"))
@@ -145,9 +162,14 @@ class WeakLink:
                     ('d.presented = true', 'labRoute("presented")\n d.presented = true'))
         else:
             changes.append(('func main() {', 'func main() {\n fmt.Println("Romate synthetic link fixture")'))
+            changes.append(('allowed := approval.sources(sources)',
+                            'labStart("approved")\n allowed := approval.sources(sources)'))
             replace("peer.go", ('settings.SetIncludeLoopbackCandidate', 'labTransport(&settings)\n settings.SetIncludeLoopbackCandidate'))
             replace("media.go", ('\t\t\t\tif err := write(sample); err != nil {',
                                  '\t\t\t\tlabFrame(len(sample.Data),sample.Metadata)\n\t\t\t\tif err := write(sample); err != nil {'),
+                    ('if err := process.Start(); err != nil {',
+                     'if commands { labStart("encoder-launch") }\n if err := process.Start(); err != nil {'),
+                    ('deliver := write', 'if commands { labStart("stream-open") }\n deliver := write'),
                     ('if len(command) > 0 {', 'labQuality(quality,command)\n if len(command) > 0 {'),
                     ('size := binary.LittleEndian.Uint32(fields[:4])',
                      'size := binary.LittleEndian.Uint32(fields[:4]); frameCode.Store(size>>28); size &= 0x0fffffff'))
@@ -157,8 +179,17 @@ class WeakLink:
             for line, label in [('negotiated = true', 'answer'), ('case session = <-ready:', 'session-open'),
                                 ('case channel = <-controls:', 'input-open'), ('input.start(device)', 'input-start')]:
                 if content.count(line) == 1:
-                    steps.append((line, line + f'\n labStart("{label}")'))
+                    mark = f'\n labStart("{label}")'
+                    if self.profile in ("slowstart", "startgap") and label == "input-start":
+                        # Only the synthetic source waits. Heartbeats and the
+                        # normal first-frame authorization gate stay live.
+                        mark += '\n select {case <-lifetime.Done(): return; case <-time.After(4500*time.Millisecond):}'
+                    steps.append((line, line + mark))
             replace("session.go", *steps)
+            if (source / "prepare_video.go").exists():
+                replace("media.go", ('return child, nil', 'if commands { labStart("encoder-started") }\n return child, nil'))
+                replace("prepare_video.go", ('q.prepared = &preparedVideo{', 'labStart("device-ready")\n q.prepared = &preparedVideo{'),
+                        ('n, err := p.input.Write(', 'labStart("stream-release")\n n, err := p.input.Write('))
             timing = [("n := len(fb.RecvDeltas)",
                        "n := len(fb.RecvDeltas)\n defer labTrain(m,now,n,int(fb.PacketStatusCount))")]
             if "repair := negotiatedRepair(info)" in (source / "delivery.go").read_text(encoding="utf-8"):
@@ -206,7 +237,29 @@ class WeakLink:
                 replace("quality.go", (feedback, feedback + "\n defer labReceiver(q,loss,rtt,buffer,nacks,dropped,load)"),
                         ("q.lastKeyframe = now", 'q.lastKeyframe = now\n labRefresh(now)'))
             replace("recovery.go", ('s.probes[index] = heartbeatProbe{}',
-                                    'fmt.Println("lab-heartbeat", now.UnixMilli(), now.Sub(probe.sent).Milliseconds())\n s.probes[index] = heartbeatProbe{}'))
+                                    'fmt.Println("lab-heartbeat", now.UnixMilli(), now.Sub(probe.sent).Milliseconds())\n s.probes[index] = heartbeatProbe{}'),
+                    ('s.suspended = now', 's.suspended = now\n fmt.Println("lab-pause", now.UnixMilli(), reason)'),
+                    ('s.suspended = time.Time{}', 's.suspended = time.Time{}\n fmt.Println("lab-resume", s.lastReply.UnixMilli())'),
+                    ('s.controls = channel', 's.controls = channel\n fmt.Println("lab-grant", time.Now().UnixMilli())'),
+                    ('s.healthControl = channel', 's.healthControl = channel\n fmt.Println("lab-hello", now.UnixMilli())'),
+                    ('s.send(s.controls, "enabled")',
+                     'fmt.Println("lab-enabled", time.Now().UnixMilli())\n s.send(s.controls, "enabled")'),
+                    ('func (s *sessionRecovery) challenge(now time.Time) {', '''func (s *sessionRecovery) challenge(now time.Time) {
+                        if s.sequence < 10 {
+                            fmt.Println("lab-probe", now.UnixMilli(), time.Since(now).Milliseconds(), now.Sub(s.lastReply).Milliseconds())
+                        }'''))
+            if "case <-tick.C:" in (source / "recovery.go").read_text(encoding="utf-8"):
+                replace("recovery.go", ("case <-tick.C:", """case scheduled := <-tick.C:
+                        fmt.Println("lab-tick", scheduled.UnixMilli(), time.Since(scheduled).Milliseconds())"""))
+            if self.profile == "startgap":
+                # Discard the first three heartbeat replies, including
+                # duplicates on the reliable channel. Keep ICE available.
+                replace("recovery.go", ('for index, probe := range s.probes {', '''
+                    if message == "probe/1" || message == "probe/2" || message == "probe/3" {
+                        fmt.Println("lab-missed", now.UnixMilli(), message[len(message)-1:])
+                        return
+                    }
+                    for index, probe := range s.probes {'''))
             pause = 'func (s *sessionRecovery) pauseDisplay(message string, now time.Time) bool {'
             display = [(pause, pause + '\n fmt.Println("lab-gate", time.Now().UnixMilli(), message)')]
             if 'func (d *displayState) trackScale(' in (source / "displays.go").read_text(encoding="utf-8"):
@@ -230,7 +283,10 @@ class WeakLink:
             self.trace.append(line.strip().split())
             return True
         if "Network interrupted" in line or "recovery window expired" in line:
-            self.trace.append(["interrupted", time.time_ns() // 1000000])
+            match = re.search(r"Reason: (heartbeat-timeout|receiver-paused|ice-restart|ice-disconnected|"
+                              r"video-transport|route-handoff)\s*$", line)
+            reason = match[1] if match else "expired" if "recovery window expired" in line else "unknown"
+            self.trace.append(["interrupted", time.time_ns() // 1000000, reason])
         if "Network recovered" in line:
             self.trace.append(["resumed", time.time_ns() // 1000000])
         return False
@@ -413,6 +469,35 @@ class WeakLink:
         during = [row for row in decoded if start + 16000 <= row[0] < start + 42000]
         after = [row for row in decoded if row[0] >= start + 42000]
         interruptions = len(rows("interrupted"))
+        heartbeats = sorted(int(row[1]) - start for row in rows("lab-heartbeat"))
+        if trace or interruptions:
+            print("Host recovery events (elapsed ms, reason):",
+                  [(row[0], int(row[1]) - start, *row[2:]) for row in events if row[0] in
+                   ("lab-hello", "lab-grant", "lab-enabled", "lab-pause", "lab-resume", "interrupted", "resumed")], flush=True)
+            print("Host timer ticks (scheduled ms, wakeup delay):",
+                  [(int(row[1]) - start, int(row[2])) for row in rows("lab-tick")[:10]], flush=True)
+            print("Host probes (ms, delay to challenge, time since reply):",
+                  [(int(row[1]) - start, int(row[2]), int(row[3])) for row in rows("lab-probe")], flush=True)
+            print("Host early heartbeat replies (ms), gaps > 1500 ms (from, to):",
+                  [ms for ms in heartbeats if ms < 3500],
+                  [(a, b) for a, b in zip(heartbeats, heartbeats[1:]) if b - a > 1500], flush=True)
+        if self.profile in ("slowstart", "startgap"):
+            began = [int(row[2]) - start for row in rows("lab-start") if row[1] == "input-start"]
+            grants, enabled = rows("lab-grant"), rows("lab-enabled")
+            if (len(began) != 1 or began[0] > -4450 or len(grants) != 1 or len(enabled) != 1
+                    or not start <= int(grants[0][1]) <= int(enabled[0][1])):
+                raise RuntimeError("missing startup delay or first-frame grant")
+            steps = [row[1] for row in rows("lab-start")]
+            if steps != ["approved", "encoder-launch", "encoder-started", "device-ready", "answer",
+                         "session-open", "input-open", "input-start", "stream-release", "stream-open"]:
+                raise RuntimeError("expected a single prepared device, released only after the channels opened")
+            if self.profile == "slowstart" and sum(ms < 0 for ms in heartbeats) < 3:
+                raise RuntimeError("missing early heartbeats")
+        if self.profile in ("bucket", "cleanbucket"):
+            exhausted = rows("lab-bucket")
+            if not exhausted or not drops:
+                raise RuntimeError("the synthetic burst allowance was never exhausted")
+            print(f"Policer dropped media during {len(exhausted)} one-second windows.", flush=True)
         if self.profile in ("loss1", "loss8"):
             losses = {int(r[1]): int(r[2]) for r in rows("lab-loss")}
             peaks = sorted(s for s, loss in losses.items() if loss == 179)
@@ -504,6 +589,13 @@ class WeakLink:
             print(f"Host recovery after the simulated outage: {recovery} ms.", flush=True)
             if recovery < 0 or recovery > 10000 or not downs or downs[-1] < start + 42000:
                 raise RuntimeError("input failed to resume on the recovered path")
+        elif self.profile == "startgap":
+            pauses, resumes = rows("lab-pause"), rows("lab-resume")
+            if (interruptions != 1 or len(rows("resumed")) != 1 or len(pauses) != 1 or len(resumes) != 1
+                    or pauses[0][2] != "heartbeat-timeout" or {row[2] for row in rows("lab-missed")} != {"1", "2", "3"}
+                    or not int(pauses[0][1]) < int(resumes[0][1]) < start
+                    or not heartbeats or heartbeats[0] != int(resumes[0][1]) - start):
+                raise RuntimeError("expected one startup timeout and a fresh reply before the first frame")
         elif interruptions:
             raise RuntimeError("input or weak transport interrupted sharing")
         if host.poll() is not None:

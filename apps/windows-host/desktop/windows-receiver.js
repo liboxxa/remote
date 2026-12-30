@@ -126,7 +126,7 @@
             '\n帧率设置 ' + value('fpsRequest', '') + '，编码档位 ' + value('fpsApplied', ' FPS') : '';
         const rescue = stats.rescue === 1 ? '\n停帧保护中，稳定后逐步恢复' :
             stats.rescue === 2 ? '\n解码保护中，暂降帧率' : '';
-        const ceiling = (stats.constrained ? '\n弱网保护中，暂时限制分辨率或帧率' : '') +
+        const ceiling = (stats.constrained ? '\n弱网保护中，主机临时降档，已保留你的设置' : '') +
             (stats.budgetKbps > 0 ? '\n主机网络预算  ' + value('budgetKbps', ' Kbps') : '');
         return '视频' + codec + '  ' + value('videoKbps', ' Kbps') + '     丢包  ' + value('lossPercent', '%', 1) +
             '\n抖动  ' + value('jitterMs', ' ms') + '     缓冲  ' + value('bufferMs', ' ms') +

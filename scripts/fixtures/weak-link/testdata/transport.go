@@ -33,20 +33,21 @@ type receivedDatagram struct {
 }
 type limitedSocket struct {
 	transport.UDPConn
-	mu            sync.Mutex
-	once          sync.Once
-	next          time.Time
-	pending       chan limitedDatagram
-	incoming      chan receivedDatagram
-	received      atomic.Uint64
-	lost          atomic.Uint64
-	backlog       atomic.Int64
-	done          chan struct{}
-	dropped, sent uint64
-	largeVideo    uint64
-	lossSecond    int64
-	random        *rand.Rand
-	deferred      atomic.Int32
+	mu                 sync.Mutex
+	once               sync.Once
+	next               time.Time
+	pending            chan limitedDatagram
+	incoming           chan receivedDatagram
+	received           atomic.Uint64
+	lost               atomic.Uint64
+	backlog            atomic.Int64
+	done               chan struct{}
+	dropped, sent      uint64
+	largeVideo         uint64
+	lossSecond         int64
+	tokens, budgetTime int64
+	random             *rand.Rand
+	deferred           atomic.Int32
 }
 
 func labInt(key string, low, high int) int {
@@ -69,6 +70,7 @@ var (
 	videoPT    atomic.Uint32
 	omitDrain  atomic.Bool
 	condition  = os.Getenv("ROMATE_TEST_CONDITION")
+	playout    = os.Getenv("ROMATE_TEST_PLAYOUT") == "1"
 )
 
 func labProtection(clock, pt uint32, enabled bool) {
@@ -316,8 +318,39 @@ func (s *limitedSocket) WriteTo(data []byte, a net.Addr) (int, error) {
 	kbps := normal
 	var jitter time.Duration
 	if elapsed := labElapsed(now); elapsed >= 0 {
-		if elapsed >= 16000 && elapsed < 42000 {
+		constrained := elapsed >= 16000 && elapsed < 42000
+		if playout {
+			// The Windows trial first sets 720p, then verifies a full-size
+			// picture before reducing sustained throughput.
+			constrained = elapsed >= 28500 && elapsed < 64500
+		}
+		if constrained {
 			kbps = limited
+			// A short train can arrive at 8 Mbps while sustained media is
+			// limited to a fraction of that. No OS-level shaping is used.
+			if condition == "bucket" || condition == "cleanbucket" {
+				kbps = normal
+				stamp := now.UnixMicro()
+				s.tokens = min(int64(12500), s.tokens+(stamp-s.budgetTime)*int64(limited)/8000)
+				s.budgetTime = stamp
+				cost := int64(len(data) + 28)
+				if len(data) > 300 && s.tokens < cost {
+					if second := elapsed / 1000; second != s.lossSecond {
+						s.lossSecond = second
+						fmt.Fprintln(os.Stderr, "lab-bucket", second)
+						if playout {
+							labRoute("policed", second)
+						}
+					}
+					s.dropped++
+					return len(data), nil
+				}
+				s.tokens -= cost
+				if condition == "bucket" && s.random.IntN(1000) < 8 {
+					s.dropped++
+					return len(data), nil
+				}
+			}
 			// Drop datagrams on the synthetic host's outgoing socket only.
 			// The rate applies before retransmission, including to replies.
 			if condition == "loss1" || condition == "loss8" {
@@ -331,6 +364,9 @@ func (s *limitedSocket) WriteTo(data []byte, a net.Addr) (int, error) {
 					if second := elapsed / 1000; second != s.lossSecond {
 						s.lossSecond = second
 						fmt.Fprintln(os.Stderr, "lab-loss", second, loss)
+						if playout {
+							labRoute("random", second, loss)
+						}
 					}
 					s.dropped++
 					return len(data), nil
@@ -506,6 +542,9 @@ func (inertInput) key(code byte, down bool) (bool, error) {
 	return true, nil
 }
 func (inertInput) button(button byte, down bool, at *inputPoint) (bool, error) {
+	if playout {
+		labRoute("tap", button, down)
+	}
 	if at != nil && button == 0 && down && os.Getenv("ROMATE_TEST_MARKER") != "" {
 		fmt.Fprintln(os.Stderr, "lab-marker", at.x>>12)
 	}

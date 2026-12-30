@@ -69,7 +69,7 @@ func (q *videoQuality) guardStatus() string {
 			reason = 2
 		}
 	}
-	if q.budget.guard.active {
+	if q.budget.guard.active || q.budget.playout.ceiling() != 0 {
 		limited = 1
 	}
 	if kbps >= q.modes.tierKbps() || q.limitKbps != 0 && kbps >= q.limitKbps {
@@ -101,6 +101,7 @@ type videoBudget struct {
 	recoveredAt, narrowAt           time.Time
 	narrowKbps                      int
 	guard                           detailGuard
+	playout                         playoutPressure
 }
 
 // A large picture can overshoot a narrow ceiling
@@ -208,7 +209,7 @@ func (q *videoQuality) advanceWideRate(now time.Time, loss, rtt, buffer, nacks, 
 	b, m := &q.budget, q.delivery
 	previous := b.wideKbps
 	b.wideKbps = 0
-	if q.modes&videoWideRate == 0 || q.limitKbps <= q.modes.tierKbps() || m == nil ||
+	if q.modes&videoWideRate == 0 || q.limitKbps <= q.modes.tierKbps() || m == nil || b.playout.ceiling() != 0 ||
 		q.stallCap != nil || q.stableWindows < 2 || rtt < 0 || rtt > 45 || loss > 1 || buffer < 0 ||
 		buffer > 75 || nacks < 0 || nacks > 1 || dropped < 0 || dropped > 5 || load < 0 || load > 700 {
 		return
@@ -227,7 +228,7 @@ func (q *videoQuality) advanceWideRate(now time.Time, loss, rtt, buffer, nacks, 
 func (q *videoQuality) wideRate(modes videoModes, rate, fps, resolution int, now time.Time) int {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if modes&videoWideRate == 0 || q.stallCap != nil || q.stableWindows < 2 || resolution != 2 ||
+	if modes&videoWideRate == 0 || q.stallCap != nil || q.budget.playout.ceiling() != 0 || q.stableWindows < 2 || resolution != 2 ||
 		q.budget.wideKbps == 0 || now.Sub(q.lastFeedback) >= 2400*time.Millisecond ||
 		pictureRate(modes, rate, resolution) != modes.tierKbps() {
 		return 0
@@ -260,6 +261,9 @@ func (q *videoQuality) encoderLimit(frame videoFrameInfo, bytes int, now time.Ti
 	b.peak = max(b.peak, bytes)
 	previousRate := b.kbps
 	b.kbps, b.measured = q.delivery.latest(now)
+	if q.modes&videoIndependent != 0 {
+		b.playout.checkTransport(q.delivery, now)
+	}
 	q.protectDetail(now, previousRate)
 	// Packet-train estimates can climb through several intermediate
 	// values. Keep one fresh low observation across that short ramp.
@@ -304,13 +308,17 @@ func (q *videoQuality) encoderLimit(frame videoFrameInfo, bytes int, now time.Ti
 		b.slowSince = b.measured
 	}
 	flight := q.controlFlight(now)
-	if b.kbps == 0 {
+	playout := b.playout.ceiling()
+	if b.kbps == 0 && playout == 0 {
 		b.limit = 0
 		return limitCode(q.limitKbps)
 	}
 	// Leave capacity for repairs, the audio track and data channels. Use
 	// the same compact units as the private encoder pipe, never network input.
 	kbps := b.kbps * 4 / 5
+	if playout > 0 && (kbps == 0 || playout < kbps) {
+		kbps = playout
+	}
 	// A path can drain an individual train quickly and still take a long
 	// time to return its receipt. Budget large moving pictures against
 	// usable flight credit as well. Without this, the serial writer stalls
@@ -329,7 +337,7 @@ func (q *videoQuality) encoderLimit(frame videoFrameInfo, bytes int, now time.Ti
 	if b.guard.active && !b.guard.exit.IsZero() && old > 0 {
 		kbps = min(kbps, old)
 	}
-	if old == 0 || kbps*10 <= old*7 ||
+	if old == 0 || playout != 0 && old > playout || kbps*10 <= old*7 ||
 		now.Sub(b.changed) >= 2*time.Second && (kbps*10 <= old*9 || kbps*10 >= old*12) {
 		b.limit = limitCode(kbps)
 		b.changed = now

@@ -114,7 +114,11 @@ func (p tapPress) remaining(at *inputPoint, now time.Time) time.Duration {
 }
 
 func openDesktopInput(ctx context.Context, stop context.CancelFunc) (inputDevice, error) {
-	if windows.GetCurrentProcessToken().IsElevated() {
+	return openLocalInput(ctx, stop, false)
+}
+
+func openLocalInput(ctx context.Context, stop context.CancelFunc, attended bool) (inputDevice, error) {
+	if windows.GetCurrentProcessToken().IsElevated() != attended {
 		return nil, errors.New("start Romate without administrator elevation for remote input")
 	}
 
@@ -124,7 +128,7 @@ func openDesktopInput(ctx context.Context, stop context.CancelFunc) (inputDevice
 	}
 	ready := make(chan opened, 1)
 	done := make(chan struct{})
-	screen := newPrivacyControl(privacyAvailable())
+	screen := newPrivacyControl(!attended && privacyAvailable())
 	go func() {
 		defer close(done)
 		// This window owns an OS message queue. Retire the thread with the window.
@@ -133,19 +137,23 @@ func openDesktopInput(ctx context.Context, stop context.CancelFunc) (inputDevice
 			ready <- opened{err: errors.New("the normal interactive Windows desktop is unavailable")}
 			return
 		}
-		window, err := showInputStatus()
+		window, err := showInputStatus(attended)
 		ready <- opened{window, err}
 		if err != nil {
 			return
 		}
 		defer stop()
-		runInputStatus(ctx, window, screen)
+		runInputStatus(ctx, window, screen, attended)
 	}()
 	result := <-ready
 	if result.err != nil {
 		return nil, result.err
 	}
 	device := &windowsInput{window: result.window, done: done, cancelled: ctx.Done(), screen: screen}
+	if attended {
+		// No process launches, focus probes or privacy screen in the helper.
+		return device, nil
+	}
 	if executable, err := os.Executable(); err == nil {
 		probe := filepath.Join(filepath.Dir(executable), "Romate.exe")
 		if file, err := os.Stat(probe); err == nil && file.Mode().IsRegular() {
@@ -458,9 +466,13 @@ var inputWindowProc = windows.NewCallback(func(window, message, wparam, lparam u
 	}
 })
 
-func showInputStatus() (uintptr, error) {
+func showInputStatus(attended bool) (uintptr, error) {
 	name, _ := windows.UTF16PtrFromString("RomateActiveControl")
-	title, _ := windows.UTF16PtrFromString("Romate: Remote control active - close to stop")
+	label := "Romate: Remote control active - close to stop"
+	if attended {
+		label = "Romate · 管理员窗口协助中 · 关闭即断开"
+	}
+	title, _ := windows.UTF16PtrFromString(label)
 	instance, _, _ := moduleHandle.Call(0)
 	class := inputWindowClass{
 		size: uint32(unsafe.Sizeof(inputWindowClass{})), proc: inputWindowProc,
@@ -500,7 +512,7 @@ func showInputStatus() (uintptr, error) {
 	return hwnd, nil
 }
 
-func runInputStatus(ctx context.Context, window uintptr, control *privacyControl) {
+func runInputStatus(ctx context.Context, window uintptr, control *privacyControl, attended bool) {
 	defer destroyWindow.Call(window)
 	screen := privacyLayer{status: window, control: control}
 	defer screen.close()
@@ -513,6 +525,13 @@ func runInputStatus(ctx context.Context, window uintptr, control *privacyControl
 		if message.hwnd == window {
 			switch message.message {
 			case wmTimer:
+				if attended {
+					visible, _, _ := privacyVisible.Call(window)
+					iconic, _, _ := privacyMinimized.Call(window)
+					if visible == 0 || iconic != 0 {
+						return
+					}
+				}
 				screen.tick()
 			case wmPrivacyExit, 0x312: // WM_HOTKEY
 				if message.message == wmPrivacyExit || message.wparam == privacyHotkey {

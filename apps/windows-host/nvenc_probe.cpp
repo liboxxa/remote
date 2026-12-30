@@ -824,7 +824,43 @@ void drawTextPattern(ID3D11DeviceContext* context, const EncodeSurface& surface,
     context->UpdateSubresource(surface.texture.Get(), 0, nullptr, pixels.data(), width * sizeof(pixels[0]), 0);
 }
 
-void runProbe(Mode mode, std::string_view displayName, bool software, bool& wroteHeader) {
+// Device creation can wake a sleeping adapter and stall the entire
+// machine. An approved session can do this before starting ICE. Do not
+// acquire desktop duplication, capture pixels or emit video while waiting.
+// "RMG1" and the codec mask arrive only on this child's inherited pipe.
+unsigned awaitStreamStart(HANDLE input, const std::optional<CaptureDisplay>& display) {
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    DWORD written = 0;
+    if (!input || GetFileType(out) != FILE_TYPE_PIPE ||
+        !WriteFile(out, "RDP1", 4, &written, nullptr) || written != 4) {
+        throw CaptureUnavailable("Device preparation pipe unavailable");
+    }
+    const auto deadline = Clock::now() + std::chrono::seconds(45);
+    std::array<unsigned char, 5> command{};
+    for (;;) {
+        DWORD available = 0;
+        if (!PeekNamedPipe(input, nullptr, 0, nullptr, &available, nullptr) || Clock::now() >= deadline)
+            throw CaptureUnavailable("Device preparation cancelled");
+        if (available >= command.size()) break;
+        Sleep(10);
+    }
+    DWORD received = 0;
+    if (!ReadFile(input, command.data(), static_cast<DWORD>(command.size()), &received, nullptr) ||
+        received != command.size() || command[0] != 'R' || command[1] != 'M' ||
+        command[2] != 'G' || command[3] != '1' || command[4] > 15) {
+        throw CaptureUnavailable("Invalid device start command");
+    }
+    if (display) {
+        const auto active = captureDisplays();
+        if (std::none_of(active.begin(), active.end(), [&](const auto& item) {
+                return item.name == display->name && item.description.Monitor == display->description.Monitor &&
+                    EqualRect(&item.description.DesktopCoordinates, &display->description.DesktopCoordinates);
+            })) throw CaptureUnavailable("Display changed during device preparation");
+    }
+    return command[4];
+}
+
+void runProbe(Mode mode, std::string_view displayName, bool software, bool& wroteHeader, bool& preparing) {
     const bool desktop = mode == Mode::desktopProbe || mode == Mode::desktopStream;
     const bool idlePattern = mode == Mode::idlePatternStream;
     const bool motionText = mode == Mode::motionTextStream;
@@ -852,6 +888,11 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
             checkCapture(status, "create D3D11 device");
     }
 
+    unsigned permitted = 15;
+    if (preparing) {
+        permitted = awaitStreamStart(commands, display);
+        preparing = false;
+    }
     ComPtr<IDXGIOutputDuplication> duplication;
     DWORD desktopRefresh = 0;
     bool gdi = false;
@@ -1042,11 +1083,11 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
     const bool color = colorCap && enabled(L"ROMATE_VIDEO_COLOR");
     const bool large = (modes & (quadHDMode | ultraHDMode)) != 0;
     const bool probeMain = !software && resize && (modes & (fullHDMode | quadHDMode | ultraHDMode));
-    const bool av1Cap = probeMain &&
-        enabled(L"ROMATE_VIDEO_AV1_CAP") && (!large || enabled(L"ROMATE_VIDEO_AV1_LARGE")) &&
+    const bool av1Cap = probeMain && (permitted & 1) &&
+        enabled(L"ROMATE_VIDEO_AV1_CAP") && (!large || ((permitted & 2) && enabled(L"ROMATE_VIDEO_AV1_LARGE"))) &&
         supportsMain(session, size, smallest, NV_ENC_CODEC_AV1_GUID, large ? NV_ENC_LEVEL_AV1_52 : NV_ENC_LEVEL_AV1_41);
-    const bool hevcCap = probeMain &&
-        enabled(L"ROMATE_VIDEO_HEVC_CAP") && (!large || enabled(L"ROMATE_VIDEO_HEVC_LARGE")) &&
+    const bool hevcCap = probeMain && (permitted & 4) &&
+        enabled(L"ROMATE_VIDEO_HEVC_CAP") && (!large || ((permitted & 8) && enabled(L"ROMATE_VIDEO_HEVC_LARGE"))) &&
         supportsMain(session, size, smallest, NV_ENC_CODEC_HEVC_GUID, large ? NV_ENC_LEVEL_HEVC_51 : NV_ENC_LEVEL_HEVC_41);
     const bool av1 = av1Cap && !color && enabled(L"ROMATE_VIDEO_AV1");
     const bool hevc = hevcCap && !color && !av1 && enabled(L"ROMATE_VIDEO_HEVC");
@@ -1297,6 +1338,7 @@ int main(int argc, char* argv[]) {
     Mode mode = Mode::patternProbe;
     std::string_view display;
     bool list = false;
+    bool preparing = false;
     bool valid = argc <= 3;
     if (argc >= 2 && valid) {
         const std::string_view argument = argv[1];
@@ -1305,14 +1347,20 @@ int main(int argc, char* argv[]) {
         } else if (argument == "--stream") {
             mode = Mode::desktopStream;
             if (argc == 3) display = argv[2];
+        } else if (argument == "--prepare-stream" && argc == 3 && std::string_view(argv[2]).starts_with("DISPLAY")) {
+            mode = Mode::desktopStream;
+            display = argv[2];
+            preparing = true;
         } else if (argc == 2 && argument == "--stream-test-pattern") {
             mode = Mode::patternStream;
         } else if (argc == 2 && argument == "--stream-test-idle") {
             mode = Mode::idlePatternStream;
         } else if (argc == 2 && argument == "--stream-test-text") {
             mode = Mode::textPatternStream;
-        } else if (argc == 2 && argument == "--stream-test-motion-text") {
+        } else if (argument == "--stream-test-motion-text" &&
+                   (argc == 2 || (argc == 3 && std::string_view(argv[2]) == "--prepare"))) {
             mode = Mode::motionTextStream;
+            preparing = argc == 3;
         } else if (argc == 2 && argument == "--list-displays") {
             list = true;
         } else {
@@ -1333,13 +1381,13 @@ int main(int argc, char* argv[]) {
                 mode == Mode::idlePatternStream) && (enabled(L"ROMATE_VIDEO_SOFTWARE") || enabled(L"ROMATE_VIDEO_MF") ||
                     (mode == Mode::desktopStream && enabled(L"ROMATE_VIDEO_GDI")));
             try {
-                runProbe(mode, display, software, wroteHeader);
+                runProbe(mode, display, software, wroteHeader, preparing);
             } catch (const CaptureUnavailable&) {
                 throw;
             } catch (const std::exception& error) {
                 if (mode != Mode::desktopStream || software || wroteHeader) throw;
                 std::cerr << "NVENC unavailable, trying Media Foundation H.264: " << error.what() << '\n';
-                runProbe(mode, display, true, wroteHeader);
+                runProbe(mode, display, true, wroteHeader, preparing);
             }
         }
     } catch (const CaptureUnavailable& error) {

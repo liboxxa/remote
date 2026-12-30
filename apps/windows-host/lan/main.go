@@ -21,6 +21,12 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--attended-input" {
+		if runAttendedInput(os.Args[2:]) != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	desktop := flag.Bool("desktop-ui", false, "read graphical host settings and commands from standard input")
 	controller := flag.Bool("controller-ui", false, "read Windows controller commands from standard input")
 	checkNetwork := flag.Bool("network-check", false, "test the configured signaling HTTPS path without a session")
@@ -102,6 +108,9 @@ func run(parent context.Context, address, signaling, ca, proxy, encoder, audioCa
 	sources := sessionSources{encoder: processEncoder(executable, os.Stderr, option)}
 	if !pattern {
 		sources.displays = func(ctx context.Context) []captureDisplay { return enumerateDisplays(ctx, executable) }
+		sources.prepareEncoder = func(request, lifetime context.Context, quality *videoQuality, modes videoModes, name string) {
+			quality.prepareVideo(request, lifetime, executable, option, modes, name)
+		}
 		sources.preview = previewScreen
 		sources.displayEncoder = func(name string) videoEncoder { return processEncoder(executable, os.Stderr, option, name) }
 	}
@@ -309,6 +318,7 @@ func announce(pattern bool) {
 
 type sessionApproval struct {
 	input            inputFactory
+	adminCode        string
 	audio            bool
 	clipboard        bool
 	files            bool
@@ -317,6 +327,7 @@ type sessionApproval struct {
 
 func (approval sessionApproval) sources(sources sessionSources) sessionSources {
 	sources.rememberedAccess = approval.rememberedAccess
+	sources.adminCode = approval.adminCode
 	if !approval.audio {
 		sources.audio = nil
 		sources.routedAudio = nil
@@ -349,7 +360,7 @@ func approveSession(ctx context.Context, peer, confirmation string, enableContro
 	report.send(hostEvent{Type: "request", Text: peer, Code: confirmation, Control: enableControl, Audio: enableAudio, Clipboard: enableClipboard, Files: enableFiles})
 	defer func() {
 		if allowed {
-			report.send(hostEvent{Type: "connecting"})
+			report.send(hostEvent{Type: "connecting", Admin: approval.adminCode != ""})
 		} else {
 			report.send(hostEvent{Type: "declined"})
 		}
@@ -380,7 +391,14 @@ func approveSession(ctx context.Context, peer, confirmation string, enableContro
 		switch {
 		case scope == "allow":
 			return approval, true
-		case scope == "control" && enableControl:
+		case enableControl && (scope == "control" || scope == "control-admin"):
+			if scope == "control-admin" {
+				// Only a fresh approval in the local UI can select this scope.
+				if report == nil || !validAssistanceCode(confirmation) {
+					return sessionApproval{}, false
+				}
+				approval.adminCode = confirmation
+			}
 			approval.input = openDesktopInput
 			return approval, true
 		default:

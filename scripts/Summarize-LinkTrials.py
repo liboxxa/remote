@@ -44,7 +44,7 @@ def trial(path):
     if len(host) > min(int(count), int(down), int(up)) or any(d > u for _, d, u in host):
         raise ValueError("inconsistent input observations")
     good = (count == down == up and len(host) == int(count) and
-            int(stops) == int(name in ("blackout", "outage")) and
+            int(stops) == int(name in ("blackout", "outage", "startgap")) and
             "Android disconnect ended the session." in text and "Traceback (" not in text)
     return name, int(count), int(down), int(up), int(stops), startup, host, view, good
 

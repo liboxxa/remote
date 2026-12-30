@@ -16,6 +16,56 @@ def valid_pattern_gap(tier, gap):
     return tier < len(fps) and (gap == 0 or 2_000_000 // fps[tier] <= gap <= 10_000_000)
 
 
+def verify_preparation(encoder):
+    """A pending graphics device emits a greeting only. Use synthetic text."""
+    import msvcrt
+    from ctypes import wintypes
+
+    peek = ctypes.WinDLL("kernel32", use_last_error=True).PeekNamedPipe
+    peek.argtypes = [wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD, wintypes.LPVOID,
+                     ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID]
+    peek.restype = wintypes.BOOL
+    env = {k: v for k, v in os.environ.items() if not k.startswith("ROMATE_VIDEO_")}
+    env.update(ROMATE_VIDEO_FHD="1", ROMATE_VIDEO_SETTINGS="1", ROMATE_VIDEO_RESOLUTION="1",
+               ROMATE_VIDEO_AV1_CAP="1", ROMATE_VIDEO_HEVC_CAP="1")
+    for command in (None, b"RMxx\x00", b"RMG1\x10", b"RMG1\x00", b"RMG1\x0f"):
+        with subprocess.Popen([str(encoder), "--stream-test-motion-text", "--prepare"], env=env,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0) as child:
+            watchdog = threading.Timer(16, child.kill)
+            watchdog.start()
+            try:
+                before = time.monotonic()
+                if child.stdout.read(4) != b"RDP1":
+                    raise RuntimeError("No device greeting")
+                ready = time.monotonic()
+                available = wintypes.DWORD()
+                for _ in range(5):
+                    time.sleep(.05)
+                    if (not peek(msvcrt.get_osfhandle(child.stdout.fileno()), None, 0, None,
+                                 ctypes.byref(available), None) or available.value):
+                        raise RuntimeError("Prepared device exited or started streaming before release")
+                released = time.monotonic()
+                if command is None:
+                    child.stdin.close()
+                else:
+                    child.stdin.write(command)
+                if command in (None, b"RMxx\x00", b"RMG1\x10"):
+                    if child.wait(timeout=4) != 42 or child.stdout.read(1):
+                        raise RuntimeError("Cancelled or invalid preparation produced output")
+                else:
+                    version, width, height, flags = struct.unpack("<4sIII", child.stdout.read(16))
+                    if (version, width, height) != (b"RMA7", 1920, 1080) or not child.stdout.read(1):
+                        raise RuntimeError("Missing released 1080p stream")
+                    if command[-1] == 0 and flags & ((1 << 20) | (1 << 23)):
+                        raise RuntimeError("Device advertised a codec removed during negotiation")
+                print(f"Device ready {(ready-before)*1000:.0f} ms, command {command!r}, "
+                      f"first stream data or cancellation {(time.monotonic()-released)*1000:.0f} ms.")
+            finally:
+                watchdog.cancel()
+                if child.poll() is None:
+                    child.kill()
+
+
 def verify(encoder):
     with subprocess.Popen([str(encoder), "--stream-test-pattern"],
                           env={**os.environ, "ROMATE_VIDEO_HFR": "0", "ROMATE_VIDEO_FHD": "0"},
@@ -713,6 +763,7 @@ def verify_large_120(encoder, software, height):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Verify requested H.264 keyframes on Windows NVENC hardware")
     parser.add_argument("--encoder", type=Path, default=Path("out/windows/Release/romate-nvenc-probe.exe"))
+    parser.add_argument("--prepare", action="store_true", help="verify device preparation, cancellation and explicit release")
     parser.add_argument("--high-refresh", action="store_true", help="also verify live 1920x1080 switching to 120 FPS")
     parser.add_argument("--full-hd60", action="store_true", help="also verify live 1920x1080 switching to 60 FPS")
     parser.add_argument("--idle", action="store_true", help="verify static, moving and manual pacing with timestamps")
@@ -732,6 +783,8 @@ if __name__ == "__main__":
     if args.shared_cpu and (not args.software or args.uhd120 or args.qhd120):
         parser.error("--shared-cpu requires the --software 1080p check")
     encoder = args.encoder.resolve(strict=True)
+    if args.prepare:
+        verify_preparation(encoder)
     if args.pipe_jitter:
         if args.software:
             parser.error("--pipe-jitter requires hardware 4K60")

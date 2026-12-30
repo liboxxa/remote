@@ -217,6 +217,13 @@ namespace Romate.Desktop
             WireFilePanel();
             Ui<Button>("Decline").Click += delegate { Respond(false); };
             Ui<Button>("Approve").Click += delegate { Respond(true); };
+            Ui<CheckBox>("GrantControl").Unchecked += delegate { Ui<CheckBox>("GrantAdmin").IsChecked = false; };
+            Ui<CheckBox>("GrantAdmin").Checked += delegate {
+                Ui<CheckBox>("GrantControl").Content = "允许键鼠控制（管理员模式不提供隐私屏）";
+            };
+            Ui<CheckBox>("GrantAdmin").Unchecked += delegate {
+                Ui<CheckBox>("GrantControl").Content = "允许键鼠控制和隐私屏";
+            };
             window.SourceInitialized += delegate { ApplyBackdrop(); };
             window.Closing += CloseWindow;
 
@@ -613,14 +620,18 @@ namespace Romate.Desktop
                     Ui<TextBlock>("ApprovalCode").Text = approvalCode;
                     Ui<TextBlock>("ApprovalPeer").Text = Text(data, "text");
                     var control = Ui<CheckBox>("GrantControl");
+                    var admin = Ui<CheckBox>("GrantAdmin");
                     var audio = Ui<CheckBox>("GrantAudio");
                     var clipboard = Ui<CheckBox>("GrantClipboard");
                     var files = Ui<CheckBox>("GrantFiles");
+                    admin.IsChecked = false;
+                    control.Content = "允许键鼠控制和隐私屏";
                     control.IsChecked = rememberSettings && Flag(data, "control");
                     audio.IsChecked = control.IsChecked == true && Flag(data, "audio");
                     clipboard.IsChecked = rememberSettings && Flag(data, "clipboard");
                     files.IsChecked = false;
                     control.Visibility = Flag(data, "control") ? Visibility.Visible : Visibility.Collapsed;
+                    admin.Visibility = control.Visibility;
                     audio.Visibility = Flag(data, "audio") ? Visibility.Visible : Visibility.Collapsed;
                     clipboard.Visibility = Flag(data, "clipboard") ? Visibility.Visible : Visibility.Collapsed;
                     files.Visibility = Flag(data, "files") ? Visibility.Visible : Visibility.Collapsed;
@@ -630,6 +641,13 @@ namespace Romate.Desktop
                     if (rememberSettings) Activate();
                     break;
                 case "connecting":
+                    if (Flag(data, "admin"))
+                    {
+                        RecordDiagnostic("本机申请单次管理员窗口协助");
+                        Status("连接中", "等待本机确认管理员窗口权限",
+                            "请在本机完成 Windows 权限确认，并核对本次请求。取消将拒绝连接。");
+                        break;
+                    }
                     RecordDiagnostic(Flag(data, "password") ? "设备密码授权通过" : "本机确认连接");
                     Status("连接中", "正在建立连接", Flag(data, "password") ?
                         "已核验设备签名和连接密码。" : "已在 Windows 确认本次共享。");
@@ -640,6 +658,7 @@ namespace Romate.Desktop
                     sharingTraffic = TrafficHistory.Start(true);
                     clipboardSyncPreferred = true;
                     sharingScope = Flag(data, "control") ? "桌面和键鼠控制" : "桌面观看";
+                    if (Flag(data, "admin")) sharingScope += " · 本次可操作管理员窗口";
                     if (lockArmed) sharingScope += " · 结束后锁屏";
                     if (Flag(data, "audio")) sharingScope += " · 已授权系统声音";
                     if (Flag(data, "clipboard")) sharingScope += " · 已授权文本剪贴板";
@@ -708,6 +727,16 @@ namespace Romate.Desktop
                             trigger == "receiver-paused" ? "控制端暂停，开始恢复" : "网络中断，开始恢复");
                         Status("恢复中", "网络暂时中断", "正在恢复本次连接。");
                     }
+                    break;
+                case "video-prepared":
+                    object duration;
+                    if (diagnosticTimer == null || !data.TryGetValue("prepareMs", out duration) ||
+                        !(duration is int) || (int)duration < 1 || (int)duration > 60000) break;
+                    var result = Text(data, "text");
+                    var label = result == "ready" ? "图形设备已就绪" :
+                        result == "fallback" ? "图形设备准备超时，改用兼容采集" :
+                        result == "deferred" ? "图形设备改为出画时启动" : null;
+                    if (label != null) RecordDiagnostic(label + "，准备耗时 " + (int)duration + " 毫秒");
                     break;
                 case "video-started":
                     if (sharingScope != null) RecordDiagnostic("主机已输出首帧视频");
@@ -785,7 +814,9 @@ namespace Romate.Desktop
             string command = "deny";
             if (approved)
             {
-                command = Ui<CheckBox>("GrantControl").IsChecked == true ? "control" : "allow";
+                bool control = Ui<CheckBox>("GrantControl").IsChecked == true;
+                command = control ? "control" : "allow";
+                if (control && Ui<CheckBox>("GrantAdmin").IsChecked == true) command = "control-admin";
                 if (Ui<CheckBox>("GrantAudio").IsChecked == true) command += "-audio";
                 if (Ui<CheckBox>("GrantClipboard").IsChecked == true) command += "-clipboard";
                 if (Ui<CheckBox>("GrantFiles").IsChecked == true) command += "-files";

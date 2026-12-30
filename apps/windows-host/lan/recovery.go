@@ -29,6 +29,7 @@ type sessionRecovery struct {
 	ctx          context.Context
 	stop         context.CancelFunc
 	input        *remoteInput
+	admin        bool
 	audio        *sessionAudio
 	quality      *videoQuality
 	video        *videoTrack
@@ -47,8 +48,8 @@ type sessionRecovery struct {
 	connected     bool
 	supported     bool
 	cursorEpochs  bool
-	pulse         *routeStream
-	healthControl *routeStream
+	pulse         controlStream
+	healthControl controlStream
 	controls      controlStream
 	lastReply     time.Time
 	suspended     time.Time
@@ -70,7 +71,7 @@ type heartbeatProbe struct {
 	sent  time.Time
 }
 
-func (s *sessionRecovery) attachPulse(channel *routeStream) {
+func (s *sessionRecovery) attachPulse(channel controlStream) {
 	s.mu.Lock()
 	s.pulse = channel
 	s.mu.Unlock()
@@ -84,8 +85,10 @@ func (s *sessionRecovery) start() {
 			select {
 			case <-s.ctx.Done():
 				return
-			case now := <-tick.C:
-				s.tick(now)
+			case <-tick.C:
+				// A delayed ticker carries its original deadline. Check the
+				// real silence now and do not backdate the next fresh probe.
+				s.tick(time.Now())
 			}
 		}
 	}()
@@ -94,7 +97,7 @@ func (s *sessionRecovery) start() {
 func (s *sessionRecovery) sharing(control bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.report.send(hostEvent{Type: "sharing", Control: control, Audio: s.audio != nil, Clipboard: s.clipboard != nil, Files: s.files != nil})
+	s.report.send(hostEvent{Type: "sharing", Control: control, Admin: control && s.admin, Audio: s.audio != nil, Clipboard: s.clipboard != nil, Files: s.files != nil})
 	if s.clipboard != nil {
 		s.clipboard.start()
 	}
@@ -284,9 +287,13 @@ func (s *sessionRecovery) challengeHandoff(now time.Time) {
 }
 
 func (s *sessionRecovery) challenge(now time.Time) {
+	// The last reply can arrive a few milliseconds after a tick. Testing
+	// only for two full seconds of silence can then skip the one chance
+	// to try the reliable stream before the three-second input fence.
+	unanswered := s.probes[s.sequence%uint64(len(s.probes))].value != ""
 	probe := s.nextProbe(now)
 	sent := sendHeartbeat(s.pulse, probe.value)
-	if !sent || !s.suspended.IsZero() || now.Sub(s.lastReply) >= heartbeatMiss-heartbeatEvery {
+	if !sent || unanswered || !s.suspended.IsZero() || now.Sub(s.lastReply) >= heartbeatMiss-heartbeatEvery {
 		sent = sendHeartbeat(s.healthControl, probe.value) || sent
 	}
 	if sent {
@@ -294,7 +301,7 @@ func (s *sessionRecovery) challenge(now time.Time) {
 	}
 }
 
-func sendHeartbeat(channel *routeStream, probe string) bool {
+func sendHeartbeat(channel controlStream, probe string) bool {
 	return channel != nil && channel.ReadyState() == webrtc.DataChannelStateOpen &&
 		channel.BufferedAmount() < 256 && channel.SendText(probe) == nil
 }

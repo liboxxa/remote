@@ -325,7 +325,7 @@ func (q *videoQuality) fileBudget(now time.Time) (meter *deliveryMeter, packets 
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	rate := q.budget.kbps
-	if rate > 0 && rate < 1500 {
+	if q.budget.playout.ceiling() > 0 || rate > 0 && rate < 1500 {
 		return q.delivery, 1, 100 * time.Millisecond
 	}
 	if rate <= 0 || now.Sub(q.budget.measured) > 3*time.Second {

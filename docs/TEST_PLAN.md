@@ -1,5 +1,19 @@
 # 测试计划
 
+## 0.1.56 弱网、控制默认值与本机授权
+
+1. 运行 Go 测试和竞态检查。重点覆盖 `TestReceiverPressure`、`TestReceiverBacklog`、`TestSmallRepairs`、`TestStallRecoveryWithLowDelayRetransmissions` 和原有手动档位测试。检查连续缺口、重复与跳号、切路、用户限速、重新选择、码率试探失败、侧流退让和恢复。
+2. 在专用只读 Android 模拟器和测试主机使用 `Test-LanEmulator.py --weak-link lan --session-ui`。验证首次键鼠、触屏、键鼠、仅观看、触屏，旋转后继续解码，主动断开。合成输入不可请求管理员权限。仅观看不能随旋转或切路变成控制。
+3. 用 `Build-FeedbackProbe.ps1 -Scene FullHD -TouchMarkers` 创建带测试标记的独立程序。在合成源与惰性输入端跑 `--feedback --weak-trace`，对照 `lan`、`bucket`、`cleanbucket`、`loss8` 与长测。`bucket` 和 `cleanbucket` 允许 12500 字节突发，短时 8 Mbps，16 至 42 秒分别只允许持续 1050 和 1200 kbps，前者再叠加 0.8% 随机丢包。检查夹具实际丢包、按松完整性、未匹配帧、恢复尺寸和首个样本的时间。测试 APK 选择触屏用于绝对坐标标记，默认键鼠另用未替换默认值的界面测试验证。正式构建必须拒绝这一 APK。
+4. `TestAttended` 与 `TestAssistance` 使用惰性设备测试范围、命名管道、输入限制、断开和按松清理。桌面冒烟验证复选框初始关闭、取消键鼠后复位、重复申请不继承、仅观看隐藏。真实 Windows 授权提示必须由现场用户手动处理，不在自动化中同意。现场可分别取消、批准后关闭状态窗口、测试同用户普通管理员窗口，再确认下一次密码连接仍是普通权限。不得操作 UAC、安全桌面或其他正在使用的会话。
+5. 在普通权限交互用户下执行 `go test ./apps/windows-host/lan -run TestAssistanceSeparateOrdinaryProcess -count=2 -v`。两个进程都使用测试二进制，核对 Windows 实际进程号、同一用户与会话、定时读写和模拟输入端清理。`TestAttendedSuspendReleasesBeforeDisplayOrRouteChange` 另经输入管道验证拖拽和按键在暂停时先释放，暂停期间操作与旧路径的迟到移动均被丢弃，新画面确认后可继续操作。这两项测试不调用系统提权或真实输入。
+6. 用 `Build-WindowsDesktop.ps1 -Smoke`、普通主机、编码器和本地信令建立隔离目录。按下方 Windows 合成用例运行 `Test-WindowsController.py --synthetic --native <目录> --signaling <本地信令程序> --playout-network bucket`，再分别替换为 `cleanbucket`、`loss8`、`clear`。仅整形测试进程的 UDP 出口。按[场景说明](LINK_TRIALS.md#0156-持续吞吐与画面积压)检查实际注入、主机按松总数与顺序、保护状态、窗口开头及结尾的冻结、恢复尺寸与手动选择。计时窗口至少 310 次画面回调、最长空档不超过 4 秒为防止长时间停帧的最低回归条件，不代表用户体验已经达标。
+7. 用隔离信令和 TURN 在 `Test-WindowsController.py --synthetic --restart` 后分别不加线路参数、添加 `--turn udp` 和 `--turn tcp` 及对应测试地址。模拟心跳持续中断时，在备用应答到达后继续拦截旧路探测，等对应轮次完成接管才恢复。核对阻断数、实际应答轮数、ICE 策略、显示线路和中继流量。另跑 `--recover-incumbent`，在旧路先恢复时保留原连接。
+8. Android 标记测试分别使用 `--weak-link slowstart` 与 `--weak-link startgap`。两者在模拟输入端启动后均延迟 4.5 秒才放行采集。前者在首个编码帧前应有至少三次有效心跳，不能出现输入暂停。后者只在测试主机丢弃前三轮心跳回复及副本，应有且仅有一次心跳超时和一次因新探测恢复。两组都要等首帧写出才允许操作，核对设备准备、应答、首帧前后的心跳时间、完整按松、标记与主动断开。其余普通场景中的暂停仍按失败处理。
+9. `python scripts/Test-NvencStream.py --encoder <本轮编码器> --prepare --independent --resolution --stable-gop` 使用合成画面，检查设备就绪后 250 毫秒内没有视频、取消与非法指令无输出、收窄可选格式、首帧和后续调节。另运行 `--software --shared-cpu`。将 `ROMATE_TEST_NVENC` 指向同一编码器后执行 `go test ./apps/windows-host/lan -run 'TestPrepar(edVideo|ationEvent)' -count=1 -v`，覆盖取消、超时、显示器或能力变化、仅一次复用和计时边界。保持真实桌面、键鼠、隐私屏测试关闭。桌面界面回归要验证未知状态和越界耗时不进入诊断。
+
+10. 运行 `TestReliableHeartbeatBeforeJitterCrossesDeadline`。第 1002 毫秒收到有效回复，丢掉下一轮，第 3001 毫秒就要同时发送可靠副本。第 3030 毫秒收到回复，重复回包不能延长有效期。第 4003 毫秒仍可用。再丢掉两个通道的回复，第 6030 毫秒必须暂停。另重复运行 `TestPairedPeersTransmitH264/input_recovery`，验证真实数据通道中丢无序回包、可靠备用、双路失联、输入重新同步和旧事件失效。
+
 ## 0.1.55 视频兼容、线路和手动画质
 
 1. 运行 `node scripts/Test-ReceiverRecovery.js`。分别让引擎接受、拒绝一次至三次本地视频描述，检查旧连接已关闭、每次使用新的 PeerConnection、最多发出一份提议，兼容模式不声明可选格式，切路保留协商方式。测试关闭、权限拒绝、缺少格式选择 API 以及手机仅观看。隔离 APK 可在首次建立本地描述时注入同一媒体错误，用 API 35 运行 `Test-LanEmulator.py --diagnostics --expect-path direct`。核对错误证书拒绝、授权码、首帧、断开后报告和清除。严禁在正式包保留注入。

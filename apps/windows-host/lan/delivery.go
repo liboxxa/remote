@@ -23,6 +23,9 @@ type deliveryMeter struct {
 	count                int
 	updated              time.Time
 	drainUntil           time.Time
+	playoutUntil         time.Time
+	playoutKbps          int
+	holes                lossReports
 	trainSent            time.Time
 	sentBytes, seenBytes uint64
 	seenAt, fastReport   time.Time
@@ -282,7 +285,7 @@ func (m *deliveryMeter) feedback(fb *rtcp.TransportLayerCC, now time.Time) {
 // before using this lower bound. Never grant the larger LAN allowance here.
 func (m *deliveryMeter) notePartialReceipt(fb *rtcp.TransportLayerCC, now time.Time) {
 	received, count := len(fb.RecvDeltas), int(fb.PacketStatusCount)
-	if received == 0 || received > count || 2*received < count || count > maxFeedbackPackets ||
+	if received == 0 || received > count || count > maxFeedbackPackets ||
 		now.Before(m.seenAt) || fb.ReferenceTime >= 1<<24 || len(fb.PacketChunks) == 0 {
 		return
 	}
@@ -291,7 +294,8 @@ func (m *deliveryMeter) notePartialReceipt(fb *rtcp.TransportLayerCC, now time.T
 			return
 		}
 	}
-	var through uint64
+	var through, last uint64
+	var media int
 	for i := range count {
 		seq := fb.BaseSequenceNumber + uint16(i)
 		slot := &m.sent[int(seq)%len(m.sent)]
@@ -301,6 +305,17 @@ func (m *deliveryMeter) notePartialReceipt(fb *rtcp.TransportLayerCC, now time.T
 		if i+1 == received {
 			through = slot.through
 		}
+		if slot.bytes >= minTrainPayload {
+			media++
+		}
+		last = slot.through
+	}
+	if media*2 >= count && last > m.seenBytes && count >= 8 {
+		m.holes.note(now, fb.BaseSequenceNumber, count, count-received, last)
+	}
+	// A loss indication never grants extra flight credit.
+	if 2*received < count {
+		return
 	}
 	if through > m.seenBytes {
 		m.batch = receiptBatch{}
@@ -531,16 +546,23 @@ func (m *deliveryMeter) pacingSample(now time.Time) (int, time.Time, time.Time) 
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	rate := m.kbps
 	if now.Sub(m.updated) > 20*time.Second {
-		return 0, time.Time{}, time.Time{}
+		rate = 0
 	}
 	if m.count > 0 && now.Sub(m.updated) <= 450*time.Millisecond {
 		last := m.samples[(m.count-1)%len(m.samples)]
 		if last <= 2500 && last*8 <= m.kbps {
-			return last, m.updated, m.trainSent
+			rate = last
 		}
 	}
-	return m.kbps, m.updated, m.trainSent
+	if m.playoutKbps > 0 && now.Before(m.playoutUntil) && (rate == 0 || rate > m.playoutKbps) {
+		rate = m.playoutKbps
+	}
+	if rate == 0 && now.Sub(m.updated) > 20*time.Second {
+		return 0, time.Time{}, time.Time{}
+	}
+	return rate, m.updated, m.trainSent
 }
 
 func (m *deliveryMeter) latest(now time.Time) (int, time.Time) {
@@ -565,6 +587,8 @@ func (m *deliveryMeter) reset() {
 	m.tail = pendingTrain{}
 	m.count, m.kbps = 0, 0
 	m.drainUntil = time.Time{}
+	m.playoutUntil, m.playoutKbps = time.Time{}, 0
+	m.holes = lossReports{}
 	m.sentBytes, m.seenBytes = 0, 0
 	m.seenAt, m.fastReport = time.Time{}, time.Time{}
 	m.batch = receiptBatch{}

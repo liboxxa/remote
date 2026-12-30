@@ -1215,6 +1215,14 @@ def restore_rotation(adb, rotation, automatic):
     raise RuntimeError("The isolated emulator did not retain its original rotation settings")
 
 
+def select_session_input(find_node, tap, current, target):
+    control = find_node(lambda node: node.get("content-desc") == "控制模式 · " + current
+                        and node.get("enabled") == "true")
+    tap(control)
+    tap(find_node(lambda node: node.get("text") == target and node.get("checkable") == "true"))
+    find_node(lambda node: node.get("content-desc") == "控制模式 · " + target)
+
+
 def verify_session_ui(adb, find_node, tap, virtual_ui=False):
     def button(label):
         try:
@@ -1240,8 +1248,9 @@ def verify_session_ui(adb, find_node, tap, virtual_ui=False):
             raise RuntimeError("Virtual controls were visible before opening them")
     open_session_drawer(find_node, tap)
     button("退出全屏")
-    tap(button("触屏"))
-    tap(button("键鼠"))
+    select_session_input(find_node, tap, "键鼠", "触屏")
+    select_session_input(find_node, tap, "触屏", "键鼠")
+    print("Android started in mouse mode and switched touch and mouse modes.", flush=True)
     if virtual_ui:
         tap(button("虚拟键鼠"))
         find_node(lambda node: "主鼠标键：左键" in (node.get("text"), node.get("content-desc")))
@@ -1251,12 +1260,8 @@ def verify_session_ui(adb, find_node, tap, virtual_ui=False):
         tap(button("交换左右键"))
         tap(button("鼠标映射"))
         tap(button("标准左右键"))
-        tap(button("键鼠"))
-        tap(button("仅观看"))
-        tap(find_node(lambda node: node.get("content-desc") == "控制模式 · 仅观看" and node.get("enabled") == "true"))
-        tap(button("键鼠"))
-    tap(button("键鼠"))
-    tap(button("触屏"))
+    select_session_input(find_node, tap, "键鼠", "仅观看")
+    select_session_input(find_node, tap, "仅观看", "触屏")
     tap(find_node(lambda node: node.get("content-desc") == "会话设置 · 键盘"))
     wait_for_ime(adb, True)
     adb("shell", "input", "keyevent", "KEYCODE_BACK")
@@ -1278,11 +1283,15 @@ def verify_session_ui(adb, find_node, tap, virtual_ui=False):
     automatic = adb("shell", "settings", "get", "system", "accelerometer_rotation").strip()
     target = "0" if active_rotation() == "1" else "1"
     try:
-        adb("shell", "settings", "put", "system", "accelerometer_rotation", "0")
-        adb("shell", "settings", "put", "system", "user_rotation", target)
-        time.sleep(2)
+        # Lock and change the orientation in one WindowManager request.
+        # Separate settings writes can race the emulator's sensor listener.
+        adb("shell", "wm", "user-rotation", "lock", target)
+        until = time.monotonic() + 8
+        while active_rotation() != target and time.monotonic() < until:
+            time.sleep(.2)
         if active_rotation() != target:
             raise RuntimeError("The isolated Android display did not rotate")
+        time.sleep(2)
         if count() <= before:
             raise RuntimeError("Android stopped decoding when rotating the full-screen session")
         open_session_drawer(find_node, tap)
@@ -1364,8 +1373,8 @@ def main():
     parser.add_argument("--synthetic-files", action="store_true", help="isolate the file picker test from the physical desktop and input")
     parser.add_argument("--turn-udp-port", type=int, help="preserve this local TURN UDP listener during relay fallback")
     parser.add_argument("--weak-link", choices=("lan", "cliff", "deep", "scale", "edge", "wideedge", "slow", "wifi", "long", "burst",
-                                                    "random", "loss1", "loss8", "sparse", "parity", "jitter", "outage",
-                                                    "blackout", "duplex", "return", "roam", "ackgap"),
+                                                    "random", "loss1", "loss8", "bucket", "cleanbucket", "sparse", "parity", "jitter", "outage",
+                                                    "blackout", "duplex", "return", "roam", "ackgap", "slowstart", "startgap"),
                         help="build a synthetic LAN host and verify sustained input during emulated congestion")
     parser.add_argument("--weak-seconds", type=int, default=70, help="duration of synthetic input and video testing (70-3600)")
     parser.add_argument("--feedback", action="store_true", help="test touch to decoded pixels with the isolated feedback builds")
@@ -1688,6 +1697,7 @@ def main():
                 approval += "-clipboard"
             if args.files:
                 approval += "-files"
+            approval_sent = time.monotonic()
             host_command(f"{approval} {code}")
             if args.desktop_events:
                 host_event("connecting")
@@ -1703,6 +1713,9 @@ def main():
             stats = VIDEO_STATS.search(video["text"])
             if not stats:
                 raise RuntimeError("Android reported malformed decoded video statistics")
+            if args.weak_link and args.weak_trace:
+                print("Host approval to Android decoded status including UI polling (ms):",
+                      round(1000 * (time.monotonic() - approval_sent)), flush=True)
             print(f"Android decoded H.264 {stats[1]}x{stats[2]}, frames={stats[3]}.", flush=True)
             if args.desktop or args.desktop_events:
                 find_node(lambda n: re.search(r"[0-9]+×[0-9]+ · (流畅|均衡|清晰|超清|高清)",
@@ -1713,6 +1726,12 @@ def main():
                 verify_mini(adb, find_node, tap, lab, host)
                 return
             if args.weak_link and not args.session_ui:
+                if args.feedback and not re.search(r"(?m)^\s*versionName=0\.1-touch-feedback\s*$",
+                                                    adb("shell", "dumpsys", "package", "org.romate.probe")):
+                    # Synthetic markers encode the absolute tap position.
+                    open_session_drawer(find_node, tap)
+                    select_session_input(find_node, tap, "键鼠", "触屏")
+                    tap(find_node(lambda node: node.get("text") == "关闭设置"))
                 lab.exercise(adb, host, nodes, VIDEO_STATS, args.weak_seconds, args.weak_trace,
                              [args.adb, "-s", args.serial])
             if args.select_relay:

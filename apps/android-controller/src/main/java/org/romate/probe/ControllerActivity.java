@@ -130,7 +130,9 @@ public class ControllerActivity extends Activity {
     private Button exitFullscreen;
     private int stageMargin;
     private boolean fullscreen;
-    private boolean mouseMode;
+    // Relative mouse is the default for each new PC session. An in-session
+    // route change must keep the current gesture mode and view-only choice.
+    private boolean mouseMode = true;
     private boolean physicalMouseActive;
     private boolean localViewOnly;
     private boolean swapMouseButtons;
@@ -268,8 +270,7 @@ public class ControllerActivity extends Activity {
         resolutionButton = appearance.button("分辨率", false, false);
         resolutionButton.setOnClickListener(view -> showResolution());
         resolutionButton.setVisibility(View.GONE);
-        controlModeButton = appearance.button("触屏", false, false);
-        controlModeButton.setContentDescription("控制模式 · 触屏");
+        controlModeButton = appearance.button("控制模式", false, false);
         controlModeButton.setOnClickListener(view -> showControlMode());
         controlModeButton.setVisibility(View.GONE);
         privacyButton = appearance.button("开启隐私屏", false, false);
@@ -739,7 +740,7 @@ public class ControllerActivity extends Activity {
                     dialog.dismiss();
                     if (!controlGranted || recovering || displayWaiting) return;
                     localViewOnly = option == 2;
-                    mouseMode = option == 1;
+                    if (!localViewOnly) mouseMode = option == 1;
                     getSharedPreferences("session-view-v1", MODE_PRIVATE).edit()
                             .putBoolean("local-view-only", localViewOnly).apply();
                     mode.setText(localViewOnly ? "仅观看" : "键鼠控制");
@@ -971,10 +972,10 @@ public class ControllerActivity extends Activity {
         virtualMouseButton.setVisibility(View.GONE);
         mouseMappingButton.setVisibility(View.GONE);
         mappingButton.setVisibility(View.GONE);
-        mouseMode = false;
+        mouseMode = true;
         physicalMouseActive = false;
-        controlModeButton.setText("触屏");
-        controlModeButton.setContentDescription("控制模式 · 触屏");
+        controlModeButton.setText("控制模式");
+        controlModeButton.setContentDescription("控制模式");
         ++generation;
         files.stop();
         setClipboardEpoch("");

@@ -60,6 +60,24 @@ def check_receiver(receiver, observe=0):
         raise RuntimeError("the Windows receive window did not pass its session checks")
 
 
+def verify_playout(work, profile):
+    sent = json.loads((work / "viewer/playout.json").read_text(encoding="utf-8-sig"))["taps"]
+    rows = [row.split(" ", 2) for row in (work / "playout.log").read_text(encoding="utf-8").splitlines()]
+    origin, = [int(t) for t, kind, _ in rows if kind == "file-scene"]
+    edges = [(int(t) - origin, value) for t, kind, value in rows if kind == "tap"]
+    if not 40 <= sent <= 43 or [v for _, v in edges] != ["[0 true]", "[0 false]"] * sent:
+        raise RuntimeError("incomplete synthetic mouse input during playout test")
+    if not 28500 <= edges[0][0] < edges[-1][0] < 64500:
+        raise RuntimeError("clicks did not fall within the shaped interval")
+    drops = [kind for _, kind, _ in rows if kind in ("random", "policed")]
+    if profile == "clear":
+        if drops:
+            raise RuntimeError("unexpected injected loss in control")
+    elif ("random" if profile == "loss8" else "policed") not in drops:
+        raise RuntimeError("test did not exercise the selected network impairment")
+    print(f"Inert host confirmed {len(edges) // 2} ordered down/up pairs, {len(drops)} affected seconds.", flush=True)
+
+
 def verify_files(folder, send, event, large=False, profile=None):
     def digest(path):
         with path.open("rb") as reader:
@@ -211,6 +229,8 @@ def main():
     parser.add_argument("--files", action="store_true", help="test file offers and received data in a temporary folder")
     parser.add_argument("--large-file", action="store_true", help="transfer more than 128 MiB in both directions with inert input")
     parser.add_argument("--file-network", choices=("deep", "cliff", "random", "wifi"), help="shape only the synthetic host's network")
+    parser.add_argument("--playout-network", choices=("bucket", "cleanbucket", "loss8", "clear"),
+                        help="check sustained Full HD playout and input on a synthetic 8 Mbps path")
     parser.add_argument("--wall", action="store_true", help="run two isolated hosts in the same WebView2 controller process")
     parser.add_argument("--preview", action="store_true", help="verify a detached, generated secondary monitor")
     parser.add_argument("--color", action="store_true", help="exercise negotiated NVENC and WebView2 High 4:4:4 color")
@@ -234,6 +254,9 @@ def main():
     parser.add_argument("--address", type=ipaddress.IPv4Address, help="private interface for the restricted TURN fixture")
     parser.add_argument("--relay", type=Path, default=ROOT / "out/windows/Release/romate-test-turn.exe")
     args = parser.parse_args()
+    if args.playout_network and (not args.synthetic or args.wall or args.files or args.av1 or args.color or
+                                 args.preview or args.restart or args.turn or args.observe or args.recover_incumbent):
+        parser.error("--playout-network requires a standalone --synthetic session")
     if args.recover_incumbent and (not args.synthetic or args.wall or args.manual_route or args.restart):
         parser.error("--recover-incumbent requires a standalone --synthetic session")
     if args.preview and (not args.synthetic or args.wall):
@@ -324,8 +347,16 @@ def main():
             target_host = host
             if args.synthetic:
                 from weak_link import WeakLink
-                profile = args.file_network or args.route_network
+                profile = args.file_network or args.route_network or args.playout_network
+                if profile == "clear":
+                    profile = "lan"
                 lab = WeakLink(profile or "lan")
+                if args.playout_network:
+                    lab.environment.update(ROMATE_TEST_PLAYOUT="1", ROMATE_TEST_NORMAL="8000",
+                                           ROMATE_TEST_DELAY="39", ROMATE_TEST_QUEUE="1200",
+                                           ROMATE_TEST_ROUTE_LOG=str(work / "playout.log"), ROMATE_TEST_FILE_SCENE="1")
+                    if args.playout_network == "clear":
+                        lab.environment["ROMATE_TEST_LIMIT"] = "8000"
                 target_host = lab.build(native / "romate-nvenc-probe.exe", shape_desktop=bool(profile))
                 env.update({key: value for key, value in lab.environment.items() if key.startswith("ROMATE_TEST_")})
                 if args.file_network or args.large_file or args.manual_route:
@@ -338,6 +369,14 @@ def main():
                 options = dict(signal=signal, certificate=certificate, profile=str(work / "viewer"),
                                code=first["dashboard"]["code"], route="直连", audio=args.audio, synthetic=args.synthetic,
                                timingRoute=bool(args.route_network))
+                if args.playout_network:
+                    with start_receiver(receiver, host, dict(options, password=test_pass, playout=args.playout_network)) as viewer:
+                        if not event("connecting", forbid="request").get("password") or not event("sharing").get("control"):
+                            raise RuntimeError("the synthetic playout session was not authorized")
+                        check_receiver(viewer, 90)
+                    event("online")
+                    verify_playout(work, args.playout_network)
+                    return
                 if args.wall:
                     settings2 = dict(settings, deviceDir=str(work / "second-identity"), passwordAccess=False,
                                      newDevicePassword="", control=False)

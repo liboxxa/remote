@@ -222,6 +222,11 @@ namespace Romate.Desktop
                         Console.WriteLine("Shaped start on direct pair, cumulative traffic: " + traffic.Text);
                     }
                     Console.WriteLine("Windows decoded video and showed the authorized scope and ICE route.");
+                    if (synthetic && inputExpected && values.ContainsKey("playout")) {
+                        await VerifyPlayout(controller, browser, (string)values["playout"], profile);
+                        controller.Close();
+                        return;
+                    }
                     if (synthetic) Console.WriteLine("Real WebView2 video capabilities: " + await browser.ExecuteScriptAsync(
                         "RTCRtpReceiver.getCapabilities('video').codecs.map(c => c.mimeType + ' ' + (c.sdpFmtpLine || ''))"));
                     var privacy = Field<Button>(controller, "privacy");
@@ -1178,25 +1183,103 @@ namespace Romate.Desktop
             throw new TimeoutException("Address change timed out. " + await browser.ExecuteScriptAsync("routeTrace"));
         }
 
+        // Only the isolated synthetic host, with no OS input device.
+        // Synthetic DOM events have no OS pointer to capture.
+        private const string SyntheticClick = @"() => {
+            if (!session?.input.active || session.recovering) return false;
+            const rect = desktop.getBoundingClientRect();
+            desktop.setPointerCapture = () => {};
+            try {
+                for (const type of ['pointerdown','pointerup']) {
+                    desktop.dispatchEvent(new PointerEvent(type, {
+                        pointerType: 'mouse', pointerId: 1, button: 0, buttons: type === 'pointerdown' ? 1 : 0,
+                        clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2, cancelable: true
+                    }));
+                }
+            } finally { delete desktop.setPointerCapture; }
+            return true;
+        }";
+
+        private static async Task VerifyPlayout(ControllerWindow window, WebView2 browser, string profile, string folder)
+        {
+            var rate = Field<ComboBox>(window, "rateChoice");
+            var fps = Field<ComboBox>(window, "fpsChoice");
+            var size = Field<ComboBox>(window, "resolutionChoice");
+            if (!rate.IsEnabled || !size.IsEnabled || !fps.IsEnabled)
+                throw new InvalidOperationException("Missing video controls.");
+            bool rescue = profile == "bucket" || profile == "loss8";
+            // Include both ends of the fixed window in the maximum gap.
+            // A freeze that never ends must not disappear from the result.
+            if (await browser.ExecuteScriptAsync(@"(() => {
+                if (!screenVideo.requestVideoFrameCallback) return false;
+                const click = " + SyntheticClick + @";
+                const start = performance.now();
+                const row = window.playoutTrial = {frames:0, gap:0, last:30000, taps:0, skipped:0, full:false,
+                    protected:false, low:false, finalFull:false, finalTime:0};
+                const next = (at, frame) => {
+                    const t = Math.round(at - start);
+                    if (t >= 18000 && t < 27000 && frame.width === 1920) row.full = true;
+                    if (t >= 30000 && t < 61000) {
+                        row.frames++;
+                        row.gap = Math.max(row.gap, t - row.last);
+                        row.last = t;
+                        if (frame.width < 1920) row.low = true;
+                        if (session?.guard?.constrained) row.protected = true;
+                    }
+                    if (t >= 75000) { row.finalFull = frame.width === 1920; row.finalTime = t; }
+                    if (t < 85000) row.id = screenVideo.requestVideoFrameCallback(next);
+                };
+                row.id = screenVideo.requestVideoFrameCallback(next);
+                row.timer = setInterval(() => {
+                    const t = performance.now() - start;
+                    if (t > 60000) {
+                        clearInterval(row.timer);
+                        row.rolling = session?.input.clickStats();
+                    } else if (t >= 30000) {
+                        if (click()) row.taps++; else row.skipped++;
+                    }
+                }, 720);
+                return true;
+            })()") != "true") throw new InvalidOperationException("Frame timing unavailable");
+            await Task.Delay(2000);
+            size.SelectedValue = "1";
+            await Task.Delay(1000);
+            rate.SelectedValue = "3";
+            await Task.Delay(1000);
+            fps.SelectedValue = "2";
+            await Task.Delay(2000);
+            if (rescue) await browser.ExecuteScriptAsync("requestStallRescue(session, performance.now())");
+            await Task.Delay(10000);
+            size.SelectedValue = "2";
+            await Task.Delay(31000);
+            if (rescue) rate.SelectedValue = "1";
+            await Task.Delay(36000);
+            string result = await browser.ExecuteScriptAsync(@"(() => {
+                const row = playoutTrial;
+                clearInterval(row.timer);
+                screenVideo.cancelVideoFrameCallback(row.id);
+                row.gap = Math.max(row.gap, 61000 - row.last);
+                row.ready = !!session?.input.active && !session.recovering;
+                row.request = [session?.videoSettings?.rate,session?.videoSettings?.fps,session?.resolutionMode].join('/');
+                return row;
+            })()");
+            Console.WriteLine("WebView2 synthetic playout " + profile + " " + result);
+            var row = Json.Deserialize<Dictionary<string, object>>(result);
+            if (row == null || !(bool)row["full"] || !(bool)row["finalFull"] || !(bool)row["ready"] ||
+                (int)row["finalTime"] < 80500 || (int)row["skipped"] != 0 || (int)row["taps"] < 40 ||
+                (int)row["frames"] < 310 || (int)row["gap"] > 4000 ||
+                (string)row["request"] != (rescue ? "1/2/2" : "3/2/2") ||
+                (profile.EndsWith("bucket") && (!(bool)row["protected"] || !(bool)row["low"])) ||
+                (profile == "clear" && ((bool)row["protected"] || (bool)row["low"])))
+                throw new InvalidOperationException("Full HD recovery, continuity or selection check failed.");
+            File.WriteAllText(Path.Combine(folder, "playout.json"), result);
+        }
+
         private static async Task VerifyPictureFeedback(ControllerWindow window, WebView2 browser)
         {
-            // Only the isolated synthetic host, with no OS input device.
-            // Synthetic DOM events have no OS pointer to capture.
             for (int i = 0; i < 3; ++i) {
-                if (await browser.ExecuteScriptAsync(@"(() => {
-                    if (!session?.input.active || session.recovering) return false;
-                    const rect = desktop.getBoundingClientRect();
-                    desktop.setPointerCapture = () => {};
-                    try {
-                        for (const type of ['pointerdown','pointerup']) {
-                            desktop.dispatchEvent(new PointerEvent(type, {
-                                pointerType: 'mouse', pointerId: 1, button: 0, buttons: type === 'pointerdown' ? 1 : 0,
-                                clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2, cancelable: true
-                            }));
-                        }
-                    } finally { delete desktop.setPointerCapture; }
-                    return true;
-                })()") != "true") throw new InvalidOperationException("Synthetic mouse unavailable");
+                if (await browser.ExecuteScriptAsync("(" + SyntheticClick + ")()") != "true")
+                    throw new InvalidOperationException("Synthetic mouse unavailable");
                 await Task.Delay(820);
             }
             for (int i = 0; i < 35; ++i) {
@@ -1277,19 +1360,28 @@ namespace Romate.Desktop
         {
             for (int i = 0; i < 50 && await browser.ExecuteScriptAsync("session.canRestart && session.input.active") != "true"; i++)
                 await Task.Delay(100);
-            // Drop only probe replies in this WebView. A first restart always
-            // checks direct again. Keep the outage through that first answer
-            // for the TURN cases; do not override the real ICE configuration.
+            // A standby consumes the signaling round before it decodes a frame.
+            // Keep the old path's probes blocked until the requested round has
+            // actually taken over. Early recovery has its own incumbent test.
+            // Never override the ICE configuration or route selection.
             string started = await browser.ExecuteScriptAsync(@"(() => {
                 if (!session.canRestart || !session.input.active) return false;
                 window.originalSession = session;
                 window.originalRound = session.nextRound;
                 const resumeRound = originalRound + " + (requireRelay ? "2" : "1") + @";
                 const handle = receiveProbe;
+                window.restartTest = { blocked: 0, late: 0, rounds: 0, relayPolicy: false };
                 receiveProbe = (receiver, channel, message) => {
-                    if (receiver === originalSession && receiver.nextRound < resumeRound &&
-                        typeof message === 'string' && message.startsWith('probe/')) return true;
-                    if (receiver.nextRound >= resumeRound) receiveProbe = handle;
+                    if (receiver === originalSession && typeof message === 'string' && message.startsWith('probe/')) {
+                        if (receiver.nextRound < resumeRound || receiver.restartRound || receiver.standby) {
+                            restartTest.blocked++;
+                            if (receiver.nextRound >= resumeRound) restartTest.late++;
+                            return true;
+                        }
+                        restartTest.rounds = receiver.nextRound - originalRound;
+                        restartTest.relayPolicy = receiver.peer.getConfiguration().iceTransportPolicy === 'relay';
+                        receiveProbe = handle;
+                    }
                     return handle(receiver, channel, message);
                 };
                 return true;
@@ -1306,6 +1398,12 @@ namespace Romate.Desktop
                 if (result == "-1") throw new InvalidOperationException("Lost session identity or failed to fence input.");
                 if (result == "1") suspended = true;
                 if (result == "2" && suspended) {
+                    string proof = await browser.ExecuteScriptAsync("window.restartTest");
+                    Console.WriteLine("Heartbeat restored on " + proof);
+                    var evidence = Json.Deserialize<Dictionary<string, object>>(proof);
+                    if ((int)evidence["blocked"] == 0 || (int)evidence["rounds"] < (requireRelay ? 2 : 1) ||
+                        (bool)evidence["relayPolicy"] != requireRelay)
+                        throw new InvalidOperationException("Missing evidence of the expected recovery policy.");
                     Console.WriteLine("Original Windows session resumed after ICE restart and input synchronization in {0} ms.", timer.ElapsedMilliseconds);
                     return;
                 }

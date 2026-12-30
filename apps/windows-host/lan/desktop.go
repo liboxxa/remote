@@ -22,6 +22,8 @@ type hostEvent struct {
 	Text       string                    `json:"text,omitempty"`
 	Code       string                    `json:"code,omitempty"`
 	Control    bool                      `json:"control,omitempty"`
+	Admin      bool                      `json:"admin,omitempty"`
+	PrepareMS  int64                     `json:"prepareMs,omitempty"`
 	Audio      bool                      `json:"audio,omitempty"`
 	Clipboard  bool                      `json:"clipboard,omitempty"`
 	Files      bool                      `json:"files,omitempty"`

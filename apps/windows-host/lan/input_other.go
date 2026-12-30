@@ -11,6 +11,12 @@ var previewScreen previewSource
 
 func localInputTick() uint64 { return 0 }
 
+func runAttendedInput([]string) error { return errAssistance }
+
+func prepareAttendedInput(context.Context, context.Context, context.CancelFunc, string) (inputDevice, error) {
+	return nil, errAssistance
+}
+
 func openDesktopInput(context.Context, context.CancelFunc) (inputDevice, error) {
 	return nil, errors.New("desktop keyboard and mouse require Windows")
 }

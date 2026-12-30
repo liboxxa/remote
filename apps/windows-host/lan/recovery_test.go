@@ -14,6 +14,42 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
+func TestReliableHeartbeatBeforeJitterCrossesDeadline(t *testing.T) {
+	start := time.Now()
+	pulse := &bufferedDisplay{state: webrtc.DataChannelStateOpen}
+	reliable := &bufferedDisplay{state: webrtc.DataChannelStateOpen}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	s := &sessionRecovery{ctx: ctx, stop: stop, input: newRemoteInput(ctx),
+		supported: true, connected: true, lastReply: start, pulse: pulse, healthControl: reliable}
+	at := func(ms int) time.Time { return start.Add(time.Duration(ms) * time.Millisecond) }
+	s.tick(at(1000))
+	s.pulseReply("probe/1", at(1002))
+	s.tick(at(2001)) // This unreliable probe is lost.
+	if len(reliable.sent) != 0 {
+		t.Fatal("duplicated a healthy heartbeat")
+	}
+	s.tick(at(3001)) // 1999 ms since the reply. The next tick will be too late.
+	if !reflect.DeepEqual(reliable.sent, []string{"probe/3"}) || pulse.sent[2] != reliable.sent[0] {
+		t.Fatalf("missing reliable copy before deadline: %v", reliable.sent)
+	}
+	s.pulseReply("probe/3", at(3030))
+	s.pulseReply("probe/3", at(3090)) // the second copy grants no extra time
+	s.tick(at(4003))
+	if s.inRecovery() || !s.lastReply.Equal(at(3030)) || len(reliable.sent) != 1 {
+		t.Fatal("fresh reliable echo failed to prevent a false pause, or duplicate extended the deadline")
+	}
+	s.tick(at(5001))
+	s.tick(at(6030))
+	if !s.inRecovery() || !s.suspended.Equal(at(6030)) {
+		t.Fatal("losing both echoes must still suspend at the original deadline")
+	}
+	s.pulseReply("probe/5", at(6031))
+	if !s.inRecovery() {
+		t.Fatal("a late fallback echo cleared a later pause")
+	}
+}
+
 func TestSessionRecoveryFencesRemoteInput(t *testing.T) {
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()

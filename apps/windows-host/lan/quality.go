@@ -84,6 +84,7 @@ type videoQuality struct {
 	busyDecoder     int
 	largePictures   pictureDelays
 	// Used only by the serial capture loop, across reopens of this session.
+	prepared      *preparedVideo
 	failedBackend int
 	lastHang      time.Time
 	forceGDI      bool
@@ -320,6 +321,7 @@ func (q *videoQuality) command(command string, now time.Time) {
 		if err == nil && strconv.Itoa(kbps) == value && q.modes&videoIndependent != 0 &&
 			kbps >= 0 && kbps <= q.modes.maximumKbps() && kbps%250 == 0 && (kbps <= 16000 || kbps%1000 == 0) {
 			if q.limitKbps != kbps {
+				q.budget.playout.resetWindows()
 				q.budget.wideKbps = 0
 				q.limitKbps = kbps
 			}
@@ -329,6 +331,7 @@ func (q *videoQuality) command(command string, now time.Time) {
 	if choice, ok := strings.CutPrefix(command, "resolution/"); ok {
 		if q.modes&videoResize != 0 && len(choice) == 1 && strings.Contains("a012", choice) {
 			if q.resolution != choice[0] {
+				q.budget.playout.resetWindows()
 				q.narrow = bandwidthProbe{}
 				q.largePictures = pictureDelays{}
 				q.guardScale = guardedResize{}
@@ -356,6 +359,7 @@ func (q *videoQuality) command(command string, now time.Time) {
 			q.retryHighAfter = now.Add(40 * time.Second)
 		}
 		q.lastStallRescue = now
+		q.budget.playout.repaired, q.budget.playout.steady = 0, 0
 		// A pinned high cadence can overwhelm the decoder even on a clean
 		// LAN. Try 30 FPS first, keeping text detail.
 		// Another stall at the reduced cadence still takes the full rescue.
@@ -399,6 +403,7 @@ func (q *videoQuality) command(command string, now time.Time) {
 			return
 		}
 		if q.rateChoice != choices[0] || q.fpsChoice != choices[2] {
+			q.budget.playout.resetWindows()
 			q.narrow = bandwidthProbe{}
 			q.largePictures = pictureDelays{}
 		}
@@ -469,7 +474,8 @@ func (q *videoQuality) command(command string, now time.Time) {
 			return
 		}
 	}
-	if now.Sub(q.lastFeedback) > 3*time.Second {
+	freshFeedback := now.Sub(q.lastFeedback) <= 3*time.Second
+	if !freshFeedback {
 		q.delay = routeDelay{}
 		q.busyDecoder = 0
 		q.encoder = encoderWindow{}
@@ -485,6 +491,8 @@ func (q *videoQuality) command(command string, now time.Time) {
 	}
 	q.lastFeedback = now
 	if q.modes&videoIndependent != 0 {
+		q.budget.playout.observe(now, loss, rtt, buffer, nacks, dropped, load, freshFeedback)
+		q.delivery.limitPlayout(now, q.budget.playout.ceiling())
 		light := q.budget.observeLoad(now, q.delay, loss, rtt, buffer, nacks)
 		q.delivery.remoteRelay(len(samples) == 7, now)
 		if load >= 900 && dropped >= 250 && loss <= 3 && rtt >= 0 && rtt <= 80 &&
@@ -507,9 +515,14 @@ func (q *videoQuality) command(command string, now time.Time) {
 		if q.stallCap != nil || q.rateChoice == 'a' || q.fpsChoice == 'a' || automaticResolution {
 			q.adjustIndependent(loss, rtt, buffer, nacks, dropped, load, automaticResolution, light)
 		} else {
-			// With all three choices pinned, keep measuring the route even
-			// though there are no automatic tiers to adjust.
-			q.delay.queued(rtt, buffer)
+			// Pinning all three tiers should not disable negotiated repair.
+			// A pinned stream will not shed load on the first bad report,
+			// so stop parity before a resize or sustained pressure is needed.
+			queued := q.delay.queued(rtt, buffer)
+			busy := !light || queued || q.budget.guard.active || q.budget.playout.poor != 0 ||
+				dropped < 0 || dropped > 10 || load < 0 || load >= 700 ||
+				nacks < 0 || nacks >= 12 || buffer > 100 || loss > 20
+			q.delivery.protectPictures(now, loss, rtt, buffer, nacks, busy)
 		}
 		q.encoder = encoderWindow{}
 		return
@@ -564,6 +577,12 @@ func (q *videoQuality) adjustIndependent(loss, rtt, buffer, nacks, dropped, load
 	light = light && fullyAutomatic && loss == 0 && nacks == 0 && dropped >= 0 && dropped <= 10
 	network := repairPressure || loss >= 35 || (nacks >= 6 && loss >= 12) || !light && (buffer >= 180 || (!stableLongPath && rtt >= 350 && buffer >= 75))
 	healthy := !queued && loss <= 8 && nacks <= 1 && rtt >= 0 && (rtt < 200 || stableLongPath) && buffer >= 0 && buffer <= 100
+	// Repairs that complete quickly shouldn't strand automatic mode at
+	// 15 FPS. Only restore the ordinary 30 FPS / clear tiers on this
+	// evidence. Faster tiers still require a clean route.
+	steady := !queued && !network && q.budget.playout.steady == steadyWindows
+	repaired := steady || !queued && !network && q.budget.playout.repaired == 3
+	smooth := repaired && q.budget.playout.ceiling() == 0
 	high := qualityHigh
 	if q.modes.supports(quality60) {
 		high = quality60
@@ -643,14 +662,14 @@ func (q *videoQuality) adjustIndependent(loss, rtt, buffer, nacks, dropped, load
 		fpsCeiling = qualityHigh
 	}
 	q.fpsTarget.observe(network || decoderPressure || fpsLimited,
-		healthy && headroom && !q.lastFeedback.Before(q.retryFPSAfter), 2, fpsUp, fpsCeiling)
+		(healthy || smooth && q.fpsTarget.tier < qualityHigh) && headroom && !q.lastFeedback.Before(q.retryFPSAfter), 2, fpsUp, fpsCeiling)
 	if (decoderPressure || fpsLimited) && q.fpsTarget.tier != oldFPS {
 		q.retryFPSAfter = q.lastFeedback.Add(15 * time.Second)
 	}
 	if automaticResolution {
 		severe := repairPressure || loss >= 55 || !light && buffer >= 220 || (loss >= 25 && nacks >= 12)
 		decoderLimited := dropped >= 65 && (q.fpsChoice != 'a' || q.fpsTarget.tier == qualityLow)
-		recovered := !queued && loss <= 8 && nacks < 12 && rtt >= 0 && (rtt < 250 || stableLongPath) && buffer >= 0 && buffer < 190 && dropped < 40
+		recovered := steady || !queued && loss <= 8 && nacks < 12 && rtt >= 0 && (rtt < 250 || stableLongPath) && buffer >= 0 && buffer < 190 && dropped < 40
 		// A clean recovery window counts twice. Retain the slower thresholds
 		// when retransmissions are still draining or the path is distant.
 		clean := spatialUp == 10 && healthy && rtt <= 80 && buffer <= 80 && dropped >= 0 && dropped <= 10
@@ -712,7 +731,7 @@ func (q *videoQuality) adjustIndependent(loss, rtt, buffer, nacks, dropped, load
 			}
 			canRaise = canRaise && q.budget.canRaiseRate(q.modes, rate.tier, size)
 		}
-		rate.observe(network || queued, healthy && (headroom || sharpen) && canRaise, 2, rateUp, high)
+		rate.observe(network || queued, (healthy || smooth && rate.tier < qualityHigh) && (headroom || sharpen) && canRaise, 2, rateUp, high)
 		q.target, q.poor, q.good = rate.tier, rate.poor, rate.good
 	}
 	if cap := q.stallCap; cap != nil {
@@ -728,9 +747,16 @@ func (q *videoQuality) adjustIndependent(loss, rtt, buffer, nacks, dropped, load
 			fresh := !q.cadenceOnly || q.lastFeedback.Sub(q.lastStallRescue) >= qualityCadence
 			// Successful small repairs need not lock a recovered decoder at
 			// 15 fps. Still require several fresh decoded, low-delay reports.
-			repaired := q.stableWindows == 3 && !queued && loss == 0 && nacks >= 0 && nacks <= 4 &&
+			stableRepairs := !queued && q.stableWindows == 3 && loss == 0 && nacks >= 0 && nacks <= 4 &&
 				rtt >= 0 && rtt <= 120 && buffer >= 0 && buffer <= 75 && dropped >= 0 && load >= 0
-			cap.observe(network || fresh && decoderPressure, (healthy || repaired) && headroom && !waitForSize && !waitForRetry, 2, 4, ceiling)
+			// Recover cadence up to 30 FPS while the encoder is still budgeted,
+			// but not in the same report that raises the picture size.
+			playout := &q.budget.playout
+			recovering := playout.level == 0 || playout.probe != 0 || cap.tier < qualityHigh
+			pressure := network || fresh && decoderPressure
+			if pressure || !playout.raised.Equal(q.lastFeedback) {
+				cap.observe(pressure, (healthy || repaired || stableRepairs) && headroom && !waitForSize && !waitForRetry && recovering, 2, 4, ceiling)
+			}
 		}
 		if cap.tier < qualityHigh {
 			q.cadenceOnly = false
@@ -844,6 +870,9 @@ func (q *videoQuality) settingsFrame(applied, appliedRate int, modes videoModes)
 		if qualityFPS[fps] > qualityFPS[top] {
 			fps = top
 		}
+	}
+	if q.budget.playout.ceiling() != 0 && qualityFPS[fps] > 30 {
+		fps = qualityHigh
 	}
 	status := "quality/settings/" + string(q.rateChoice) + "/" + string(q.fpsChoice) + "/" +
 		strconv.Itoa(appliedRate) + "/" + strconv.Itoa(applied) + "/"
@@ -978,6 +1007,7 @@ func (q *videoQuality) resolutionFrame(frame videoFrameInfo, duration time.Durat
 			target = min(1, target)
 		}
 	}
+	target = q.budget.playout.size(q.modes, target)
 	q.guardScale.observe(q.resolution, frame, uint32(target))
 	// Old receivers understand automatic low plus exact decoded dimensions.
 	applied := frame.resolution

@@ -58,6 +58,24 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 	controls := make(chan *routeStream, 1)
 	input := newRemoteInput(lifetime)
 	recovery := &sessionRecovery{ctx: lifetime, stop: stop, input: input, restart: restart, report: report}
+	// Local UAC and confirmation must finish before we answer, send any
+	// media, or attach an input channel. Never fall back on cancellation.
+	var attended inputDevice
+	if sources.adminCode != "" {
+		if factory == nil || report == nil || !validAssistanceCode(sources.adminCode) {
+			return "", nil, errAssistance
+		}
+		attended, err = prepareAttendedInput(request, lifetime, stop, sources.adminCode)
+		if err != nil {
+			return "", nil, errAssistance
+		}
+		defer func() {
+			if !negotiated {
+				attended.close()
+			}
+		}()
+		recovery.admin = true
+	}
 	recovery.routes = newSessionRoutes(link, recovery, track, offerSDP)
 	if factory != nil {
 		recovery.video = track
@@ -122,6 +140,25 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 	if videoModes&videoCaptureClock != 0 {
 		input.captureClock = localInputTick
 	}
+	// A cold graphics adapter can block scheduling of both peers for
+	// seconds. Finish that step before ICE starts checking candidate pairs.
+	// The encoder cannot open the desktop until runCapture starts below.
+	if q := recovery.quality; q != nil && recovery.display != nil && sources.prepareEncoder != nil {
+		began := time.Now()
+		sources.prepareEncoder(request, lifetime, q, videoModes, recovery.display.displays[0].name)
+		defer func() {
+			if !negotiated {
+				q.discardPrepared()
+			}
+		}()
+		if request.Err() != nil {
+			return "", nil, request.Err()
+		}
+		if lifetime.Err() != nil {
+			return "", nil, lifetime.Err()
+		}
+		report.send(q.preparationEvent(time.Since(began)))
+	}
 	bindSessionChannels(peer, stop, ready, controls, recovery, factory != nil, videoModes&videoEmbeddedCursor != 0)
 	var firstVideo sync.Once
 	writeVideo := func(sample media.Sample) (uint32, error) {
@@ -156,9 +193,13 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 	closed := make(chan struct{})
 	go func() {
 		defer close(closed)
+		if attended != nil {
+			input.start(attended)
+		}
 		var audioDone <-chan struct{}
 		defer func() {
 			stop()
+			recovery.quality.discardPrepared()
 			recovery.routes.close()
 			if recovery.clipboard != nil {
 				recovery.clipboard.close()
@@ -239,15 +280,17 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 			return
 		case channel = <-controls:
 		}
-		device, err := factory(lifetime, stop)
-		if err != nil {
-			log.Printf("Remote input unavailable: %v", err)
-			report.send(hostEvent{Type: "error", Text: err.Error()})
-			return
-		}
-		input.start(device)
-		if d, ok := device.(privacyProvider); ok && d.privacyScreen() != nil {
-			go recovery.observePrivacy(d.privacyScreen())
+		if attended == nil {
+			device, err := factory(lifetime, stop)
+			if err != nil {
+				log.Printf("Remote input unavailable: %v", err)
+				report.send(hostEvent{Type: "error", Text: err.Error()})
+				return
+			}
+			input.start(device)
+			if d, ok := device.(privacyProvider); ok && d.privacyScreen() != nil {
+				go recovery.observePrivacy(d.privacyScreen())
+			}
 		}
 		log.Print("Connected. Screen sharing is active. Remote keyboard and mouse approved. Type 'stop' to end.")
 		recovery.sharing(true)

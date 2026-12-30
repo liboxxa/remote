@@ -195,7 +195,7 @@ func runWANRoom(parent context.Context, client rendezvous.Client, enrollment, pi
 			return publishDecline(exchange, client, invitation, host)
 		}
 	} else {
-		if device == nil || expectedController == "" || controllerID != expectedController {
+		if device == nil || expectedController == "" || controllerID != expectedController || preapproved.adminCode != "" {
 			return publishDecline(exchange, client, invitation, host)
 		}
 		approval = *preapproved
@@ -210,6 +210,10 @@ func runWANRoom(parent context.Context, client rendezvous.Client, enrollment, pi
 	restart := make(chan restartRequest, 1)
 	answer, closed, err := prepareSessionWithPeer(exchange, lifetime, stop, peer, sources, description, approval.input, restart, report)
 	if err != nil {
+		if errors.Is(err, errAssistance) {
+			report.send(hostEvent{Type: "error", Text: errAssistance.Error()})
+			return publishDecline(exchange, client, invitation, host)
+		}
 		return err
 	}
 	defer func() {

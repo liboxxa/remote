@@ -53,7 +53,7 @@ func (q *videoQuality) previewSize(now time.Time) int {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if !q.available || q.compact || q.stableWindows == 0 || !q.delay.valid || now.Sub(q.lastFeedback) > 3*time.Second ||
-		q.delay.rtt > 180 || q.delay.buffer > 100 || q.stallCap != nil || q.keyframe {
+		q.delay.rtt > 180 || q.delay.buffer > 100 || q.stallCap != nil || q.keyframe || q.budget.playout.ceiling() > 0 {
 		return 0
 	}
 	rate, at := q.delivery.latest(now)
