@@ -60,7 +60,8 @@ type natTrial struct {
 	offerRelay, hostRelay, wantRelay, probe bool
 	turnOnly                                bool
 	silentDiscovery                         bool
-	loseFirstBinding                        bool
+	dropBindings                            int32
+	pathDelay                               time.Duration
 	hostNAT, controllerNAT                  vnet.NATType
 }
 
@@ -79,7 +80,13 @@ func TestDirectProbeWhenSTUNServiceStopsResponding(t *testing.T) {
 func TestOnlyUDPTURNRecoversLostBinding(t *testing.T) {
 	restricted := vnet.NATType{FilteringBehavior: vnet.EndpointAddrPortDependent}
 	runNATTrial(t, natTrial{hostNAT: restricted, controllerNAT: restricted, hostRelay: true, offerRelay: true,
-		outage: 100 * time.Millisecond, turnOnly: true, loseFirstBinding: true})
+		outage: 100 * time.Millisecond, turnOnly: true, dropBindings: 1})
+}
+
+func TestDistantUDPTURNRecoversBurstLoss(t *testing.T) {
+	restricted := vnet.NATType{FilteringBehavior: vnet.EndpointAddrPortDependent}
+	runNATTrial(t, natTrial{hostNAT: restricted, controllerNAT: restricted, hostRelay: true, offerRelay: true,
+		outage: 450 * time.Millisecond, turnOnly: true, dropBindings: 2, pathDelay: 90 * time.Millisecond})
 }
 
 func TestBothEndpointsGatherTURN(t *testing.T) {
@@ -108,7 +115,9 @@ func runNATTrial(t *testing.T, trial natTrial) {
 		}
 	}
 	config := &vnet.RouterConfig{CIDR: "0.0.0.0/0", LoggerFactory: logs}
-	if hostNAT.MappingBehavior != vnet.EndpointIndependent || controllerNAT.MappingBehavior != vnet.EndpointIndependent {
+	if trial.pathDelay > 0 {
+		config.MinDelay, config.MaxJitter = trial.pathDelay, 3*time.Millisecond
+	} else if hostNAT.MappingBehavior != vnet.EndpointIndependent || controllerNAT.MappingBehavior != vnet.EndpointIndependent {
 		config.MinDelay, config.MaxJitter = 28*time.Millisecond, 5*time.Millisecond
 	} else if offerRelay && answerDelay > 0 {
 		config.MinDelay, config.MaxJitter = 45*time.Millisecond, 3*time.Millisecond
@@ -123,7 +132,7 @@ func runNATTrial(t *testing.T, trial natTrial) {
 	}
 	var blockedUntil atomic.Int64
 	var dropped atomic.Int32
-	var lostBinding atomic.Bool
+	var lostBindings atomic.Int32
 	behindNAT := func(network, inside, outside string, nat vnet.NATType) *vnet.Net {
 		nat.MappingLifeTime = time.Minute
 		router, err := vnet.NewRouter(&vnet.RouterConfig{
@@ -133,13 +142,13 @@ func runNATTrial(t *testing.T, trial natTrial) {
 		// Drop before translation. A packet that left a disconnected
 		// interface cannot create a pinhole in its upstream router.
 		router.AddChunkFilter(func(c vnet.Chunk) bool {
-			if trial.loseFirstBinding && inside == "10.0.0.2" && c.DestinationAddr().(*net.UDPAddr).IP.String() == stunIP &&
-				!lostBinding.Load() {
-				// Drop one unauthenticated mapping discovery request. Allow
+			if lostBindings.Load() < trial.dropBindings && inside == "10.0.0.2" &&
+				c.DestinationAddr().(*net.UDPAddr).IP.String() == stunIP {
+				// Drop early unauthenticated mapping requests. Allow
 				// TURN allocation and peer connectivity checks to proceed.
 				var msg stun.Message
 				if stun.Decode(c.UserData(), &msg) == nil && msg.Type == stun.BindingRequest &&
-					!msg.Contains(stun.AttrUsername) && lostBinding.CompareAndSwap(false, true) {
+					!msg.Contains(stun.AttrUsername) && lostBindings.Add(1) <= trial.dropBindings {
 					return false
 				}
 			}
@@ -243,8 +252,8 @@ func runNATTrial(t *testing.T, trial natTrial) {
 		}
 		answer, err := host.answer(ctx, controller.LocalDescription().SDP)
 		check(err)
-		if trial.loseFirstBinding && !lostBinding.Load() {
-			t.Fatal("the fixture did not lose a mapping request")
+		if lostBindings.Load() != trial.dropBindings {
+			t.Fatal("the fixture did not lose the requested number of mapping requests")
 		}
 		if !strings.Contains(answer, " typ srflx") || !strings.Contains(controller.LocalDescription().SDP, " typ srflx") {
 			t.Fatal("missing virtual STUN mappings")
@@ -292,23 +301,23 @@ func runNATTrial(t *testing.T, trial natTrial) {
 		}
 		return channel
 	}
-	incumbent := connect(false)
+	paths := []*webrtc.DataChannel{connect(false)}
 	if trial.probe {
 		blockedUntil.Store(0)
-		standby := connect(true)
-		for _, path := range []*webrtc.DataChannel{incumbent, standby} {
-			echo := make(chan struct{}, 1)
-			path.OnMessage(func(msg webrtc.DataChannelMessage) {
-				if msg.IsString && string(msg.Data) == "echo" {
-					echo <- struct{}{}
-				}
-			})
-			check(path.SendText("check"))
-			select {
-			case <-echo:
-			case <-time.After(2 * time.Second):
-				t.Fatal("the relay and the checked direct path must both deliver data")
+		paths = append(paths, connect(true))
+	}
+	for _, path := range paths {
+		echo := make(chan struct{}, 1)
+		path.OnMessage(func(msg webrtc.DataChannelMessage) {
+			if msg.IsString && string(msg.Data) == "echo" {
+				echo <- struct{}{}
 			}
+		})
+		check(path.SendText("check"))
+		select {
+		case <-echo:
+		case <-time.After(2 * time.Second):
+			t.Fatal("each selected path must deliver data in both directions")
 		}
 	}
 }

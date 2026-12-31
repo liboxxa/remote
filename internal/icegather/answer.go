@@ -59,7 +59,7 @@ func Answer(ctx context.Context, peer *webrtc.PeerConnection, offerSDP string, r
 }
 
 func gatherAnswer(ctx context.Context, peer *webrtc.PeerConnection, gathered, changed <-chan struct{}, restarting bool, maximum time.Duration) (string, error) {
-	var wantSTUN, wantTURN bool
+	var wantSTUN, wantTURN, udpTURN bool
 	cfg := peer.GetConfiguration()
 	for _, server := range cfg.ICEServers {
 		for _, url := range server.URLs {
@@ -71,7 +71,8 @@ func gatherAnswer(ctx context.Context, peer *webrtc.PeerConnection, gathered, ch
 				wantTURN = true
 				// A quick allocation can beat a lost Binding request's
 				// first retransmission. Allow the normal mapping window.
-				wantSTUN = wantSTUN || UDPBindingURL(url) != ""
+				udpTURN = udpTURN || UDPBindingURL(url) != ""
+				wantSTUN = wantSTUN || udpTURN
 			}
 		}
 	}
@@ -117,9 +118,13 @@ func gatherAnswer(ctx context.Context, peer *webrtc.PeerConnection, gathered, ch
 		if (mapped || !wantSTUN) && (relay || !wantTURN) {
 			next = time.Now().Add(settle)
 		} else if relay {
-			// A TCP/TLS TURN allocation can succeed while all UDP STUN
-			// requests time out. Give direct discovery several retries but
-			// do not make both endpoints pay the full host-only wait.
+			// With losses at 0 and 500 ms Pion sends Binding again at
+			// 1500 ms. On a long path 100 ms may not cover the reply.
+			// Use the observed time to the first relay as a bounded
+			// allowance. Later events cannot extend an earlier deadline.
+			if udpTURN && !restarting {
+				relayWait = 1500*time.Millisecond + max(100*time.Millisecond, min(400*time.Millisecond, time.Since(start)))
+			}
 			next = start.Add(relayWait)
 		} else if mapped {
 			next = start.Add(partialWait)

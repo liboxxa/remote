@@ -597,6 +597,43 @@ async function verifyEarlyCandidates() {
         assert.equal(await pending, peer.localDescription);
         assert.equal(timers.size, 0);
     }
+    // A relay may reply after two round trips on a slow route. A UDP
+    // Binding response after losses at 0 and 500 ms needs the 1500 ms
+    // retransmission plus the trip back. Keep restarts and TLS bounded.
+    const savedNow = context.performance.now;
+    for (const [delay, retry, endpoint, total, bound] of [
+        [60, false, 'turn:fixture', 5000, 1600],
+        [365, false, 'turn:fixture?transport=udp', 5000, 1865],
+        [610, false, 'turn:fixture', 5000, 1900],
+        [365, false, 'turn:fixture', 1700, 1700],
+        [365, true, 'turn:fixture', 5000, 950],
+        [365, false, 'turns:fixture', 5000, 1600],
+        [365, false, 'turn:fixture?transport=tcp', 5000, 1600]
+    ]) {
+        let elapsed = 0;
+        context.performance.now = () => 1000 + elapsed;
+        peer.localDescription.sdp = host;
+        peer.getConfiguration = () => ({ iceTransportPolicy: 'all',
+            iceServers: [{ urls: ['stun:fixture', endpoint] }] });
+        const pending = vm.runInContext('localOffer(testPeer, ' + total + ', undefined, ' + retry + ')', context);
+        elapsed = delay;
+        peer.localDescription.sdp += 'a=candidate:3 1 udp 10 192.0.2.8 53002 typ relay\r\n';
+        listeners.get('icecandidate')();
+        elapsed += 50;
+        listeners.get('icecandidate')();
+        const earliest = () => [...timers.values()].sort((a, b) => a.delay - b.delay)[0];
+        assert.equal(earliest().delay, total === bound ? total : bound - delay, endpoint);
+        if (bound === 1865) {
+            elapsed = 1690;
+            peer.localDescription.sdp += 'a=candidate:4 1 udp 10 192.0.2.7 53001 typ srflx\r\n';
+            listeners.get('icecandidate')();
+            assert.equal(earliest().delay, bound - delay, 'receiving a late direct candidate must not add another settle window');
+        }
+        earliest().callback();
+        assert.equal(await pending, peer.localDescription);
+        assert.equal(timers.size, 0);
+    }
+    context.performance.now = savedNow;
     peer.localDescription.sdp = host;
 
     peer.getConfiguration = () => ({ iceTransportPolicy: 'relay', iceServers: [{ urls: ['turn:fixture'] }] });

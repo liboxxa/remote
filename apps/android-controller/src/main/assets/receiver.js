@@ -631,7 +631,8 @@ function localOffer(peer, deadlineMs, signal, restarting = false) {
         const relayOnly = configuration.iceTransportPolicy === 'relay';
         const urls = configuration.iceServers.flatMap(server => server.urls);
         const wantsRelay = urls.some(url => /^turns?:/i.test(url));
-        const wantsReflexive = urls.some(url => /^stuns?:/i.test(url) || udpBindingURL(url));
+        const udpTURN = urls.some(url => /^turn:/i.test(url) && udpBindingURL(url));
+        const wantsReflexive = udpTURN || urls.some(url => /^stuns?:/i.test(url));
         const start = performance.now();
         let finishAt = start + deadlineMs;
         let settle;
@@ -678,8 +679,11 @@ function localOffer(peer, deadlineMs, signal, restarting = false) {
             // A relay allocation is already a usable fallback even if
             // STUN over UDP is silent. Allow time for direct candidates
             // to arrive, but avoid paying the host-only wait twice.
+            // Keep one bounded reply interval after the 1500 ms retry
+            // on a distant UDP service. Never grow an existing deadline.
+            const relayWait = udpTURN ? 1500 + Math.max(100, Math.min(400, now - start)) : 1600;
             const remaining = restarting ? (relay ? 950 : mapped ? 1400 : 1900)
-                : (relay ? 1600 : mapped ? 2500 : 3500);
+                : (relay ? relayWait : mapped ? 2500 : 3500);
             const until = ready ? now + (restarting ? 180 : 300) : start + remaining;
             if (until >= finishAt) return;
             finishAt = until;
