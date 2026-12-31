@@ -35,6 +35,7 @@ PROFILES = {
     "cleanbucket": (8000, 1200, 39, 1200),
     "sparse": (14000, 14000, 105, 420),
     "parity": (14000, 14000, 75, 420),
+    "tail": (14000, 14000, 75, 420),
     "burst": (8000, 8000, 55, 420),
     "jitter": (8000, 8000, 55, 420),
     "outage": (8000, 8000, 55, 420),
@@ -94,6 +95,20 @@ def presentation_window(stream, events, begin, end, *, include_previous=False):
     if previous is not None:
         shown.insert(0, previous)
     return sent, counts, [b - a for a, b in zip(shown, shown[1:])]
+
+
+def repair_results(trace, sent, presented, disabled):
+    # An inbound repair counter alone cannot tell us whether the picture
+    # was shown. Match distinct callbacks to the five selected timestamps.
+    targets = [int(row[1]) for row in trace if row[0] == "lab-withheld"]
+    missed = set(targets)
+    if len(targets) != 5 or len(missed) != 5 or not missed.issubset(sent):
+        raise RuntimeError("the controlled loss points were not reached")
+    packets = [int(row[2]) for row in trace if row[0] == "lab-parity"]
+    if len(packets) != (0 if disabled else 5) or any(not 0 < n <= 1232 for n in packets):
+        raise RuntimeError("the controlled repair count or packet size was incorrect")
+    retries = sum(row[0] == "lab-withheld-again" for row in trace)
+    return len(missed.intersection(presented)), len(missed), retries
 
 
 def match_host_taps(tapped, downs, ups, markers):
@@ -279,7 +294,7 @@ class WeakLink:
             if "repair := negotiatedRepair(info)" in (source / "delivery.go").read_text(encoding="utf-8"):
                 timing.append(("repair := negotiatedRepair(info)",
                                "repair := negotiatedRepair(info)\n labProtection(info.ClockRate, uint32(info.PayloadType), repair != nil)"
-                               + ("\n repair = nil" if self.without_repair and self.profile != "parity" else "")))
+                               + ("\n repair = nil" if self.without_repair and self.profile not in ("parity", "tail") else "")))
                 timing.append(("_, _ = writer.Write(&p.Header, p.Payload, attrs)",
                                "if _, err := writer.Write(&p.Header, p.Payload, attrs); err == nil {labParity(p.MarshalSize())}"))
             retire = "v.omitted += uint16(remaining)"
@@ -294,21 +309,6 @@ class WeakLink:
                 timing.append(("n, err := writer.Write(h, payload, attrs)",
                                "if labOmitScale(info.ClockRate, h.Timestamp) {return len(payload), nil}\n"
                                "n, err := writer.Write(h, payload, attrs)"))
-            if self.profile == "parity":
-                # Only the fixture forces repair, including for the control so
-                # packet selection is identical. Omit parity in the control.
-                timing.append(("n, err := writer.Write(h, payload, attrs)", """
-                    if repair != nil {
-                        p := repair.packet(h, payload, now, epoch)
-                        blocked := labWithhold(h.Timestamp, h.SequenceNumber, p != nil && !h.Marker)
-                        n, err := len(payload), error(nil)
-                        if !blocked { n, err = writer.Write(h, payload, attrs) }
-                        if p != nil && blocked && """ + ("false" if self.without_repair else "true") + """ {
-                            if _, e := writer.Write(&p.Header, p.Payload, attrs); e == nil { labParity(p.MarshalSize()) }
-                        }
-                        return n,err
-                    }
-                    n, err := writer.Write(h, payload, attrs)"""))
             if video_steps:
                 replace("video_track.go", *video_steps)
             replace("delivery.go", *timing)
@@ -352,6 +352,22 @@ class WeakLink:
                                 ('d.confirmScale(marker)',
                                  'fmt.Println("lab-scale", time.Now().UnixMilli(), "seen", marker)\n d.confirmScale(marker)')])
             replace("displays.go", *display)
+        if self.profile in ("parity", "tail"):
+            # Force identical grouping and packet selection for Android,
+            # WebView2 and their controls. Only the control omits parity.
+            target = "h.Marker && len(payload) < 960" if self.profile == "tail" else "!h.Marker"
+            replace("delivery.go", ("n, err := writer.Write(h, payload, attrs)", """
+                if repair != nil {
+                    p := repair.packet(h, payload, now, epoch)
+                    blocked := labWithhold(h.Timestamp, h.SequenceNumber, p != nil && """ + target + """)
+                    n, err := len(payload), error(nil)
+                    if !blocked { n, err = writer.Write(h, payload, attrs) }
+                    if p != nil && blocked && """ + ("false" if self.without_repair else "true") + """ {
+                        if _, e := writer.Write(&p.Header, p.Payload, attrs); e == nil { labParity(p.MarshalSize()) }
+                    }
+                    return n,err
+                }
+                n, err := writer.Write(h, payload, attrs)"""))
         replace("main.go", *changes)
         config = folder / "overlay.json"
         config.write_text(json.dumps({"Replace": overlay}), encoding="utf-8")
@@ -374,6 +390,11 @@ class WeakLink:
         if "Network recovered" in line:
             self.trace.append(["resumed", time.time_ns() // 1000000])
         return False
+
+    def report_repairs(self, sent, presented):
+        shown, count, retries = repair_results(self.trace.copy(), sent, presented, self.without_repair)
+        print(f"Protected frames presented: {shown}/{count}, retransmissions suppressed: {retries}", flush=True)
+        return dict(targets=count, shown=shown, retries=retries, disabled=self.without_repair)
 
     def await_markers(self, adb, host):
         pid = adb("shell", "pidof", "org.romate.probe").strip()
@@ -418,7 +439,10 @@ class WeakLink:
         protection = adb("logcat", "-d", "-b", "main", "--pid=" + pid, "-v", "raw", "RemoteRepair:I", "*:S")
         repairs = [row for row in protection.splitlines() if re.fullmatch(r"\d+ -?\d+ -?\d+ -?\d+", row)]
         if repairs:
-            print("Repair (mask: 1 FEC-FR, 2 SDP, 4 capable; received, discarded, NACK):", repairs[-1], flush=True)
+            # Some WebView versions return a byte count in the discarded
+            # field. Preserve the raw value without interpreting it as loss.
+            print("Repair (mask: 1 FEC-FR, 2 SDP, 4 capable; received, raw fecPacketsDiscarded, NACK):",
+                  repairs[-1], flush=True)
         stamps = {int(row[1]): int(row[2]) for row in self.trace if row[0] == "lab-stamp"}
         mapped = [stamp in stamps for kind, stamp, _ in events if kind == 4]
         if mapped:
@@ -443,14 +467,8 @@ class WeakLink:
                 raise RuntimeError("expected one missing, marked automatic scale picture")
             print("Omitted first scale picture packets including retries:",
                   sum(row[0] == "lab-scale-lost" for row in self.trace), flush=True)
-        if self.profile == "parity":
-            missed = {int(row[1]) for row in self.trace if row[0] == "lab-withheld"}
-            retry = sum(row[0] == "lab-withheld-again" for row in self.trace)
-            present = {stamp for kind, stamp, _ in events if kind == 4}
-            print(f"Protected frames presented: {len(missed & present)}/{len(missed)}, "
-                  f"retransmissions suppressed: {retry}", flush=True)
-            if len(missed) != 5 or not missed.issubset(stamps):
-                raise RuntimeError("the controlled loss points were not reached")
+        if self.profile in ("parity", "tail"):
+            self.report_repairs(stamps, (stamp for kind, stamp, _ in events if kind == 4))
         overhead = [round(us / 1000, 2) for kind, _, us in events if kind == 3]
         if overhead:
             print("Cumulative sampling cost per response P50/P95/P99", percentiles(overhead), "ms.", flush=True)
@@ -639,8 +657,9 @@ class WeakLink:
                   f"{max(int(r[4]) for r in upstream)} dropped, "
                   f"seconds 16-42 queue P50/P95/P99 {percentiles(waits)} ms.", flush=True)
         parity = rows("lab-parity")
+        protection = "forced" if self.profile in ("parity", "tail") else "automatic"
         print("FlexFEC: negotiated", any(row[1] == "true" for row in rows("lab-protection")),
-              "disabled" if self.without_repair else "automatic", "packets", len(parity),
+              "disabled" if self.without_repair else protection, "packets", len(parity),
               "RTP bytes", sum(int(p[2]) for p in parity), flush=True)
         if self.profile in ("edge", "wideedge", "fastedge"):
             trigger = rows("lab-collapse")

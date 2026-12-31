@@ -70,12 +70,15 @@ def verify_playout(work, profile):
     if not 28500 <= edges[0][0] < edges[-1][0] < 64500:
         raise RuntimeError("clicks did not fall within the shaped interval")
     drops = [kind for _, kind, _ in rows if kind in ("random", "policed")]
-    if profile == "clear":
+    if profile in ("clear", "parity", "tail"):
         if drops:
             raise RuntimeError("unexpected injected loss in control")
     elif ("random" if profile == "loss8" else "policed") not in drops:
         raise RuntimeError("test did not exercise the selected network impairment")
-    print(f"Inert host confirmed {len(edges) // 2} ordered down/up pairs, {len(drops)} affected seconds.", flush=True)
+    if profile in ("parity", "tail"):
+        print(f"Inert host confirmed {len(edges) // 2} ordered down/up pairs during controlled packet loss.", flush=True)
+    else:
+        print(f"Inert host confirmed {len(edges) // 2} ordered down/up pairs, {len(drops)} affected seconds.", flush=True)
     return rows
 
 
@@ -121,7 +124,7 @@ def verify_switches(work):
     return rows
 
 
-def save_frame_trace(work, profile, output, markers, rows):
+def save_frame_trace(work, profile, output, markers, rows, lab=None):
     # Both processes run on this machine. The encoder and host use Windows
     # QPC, WebView2 provides a time origin and high-resolution offsets.
     from weak_link import percentiles
@@ -169,9 +172,12 @@ def save_frame_trace(work, profile, output, markers, rows):
                                       if f["code"] == code and 0 <= f["at"] - click < 8000), None))
         times = [value for value in observations if value is not None]
         print(f"Independent markers {len(times)}/{len(observations)}, P50/95/99 ms {percentiles(times)}", flush=True)
+    extra = {}
+    if profile in ("parity", "tail"):
+        extra["repair"] = lab.report_repairs(sent, (frame["stamp"] for frame in matched))
     with output.open("x", encoding="utf-8") as dest:
         json.dump(dict(profile=profile, frames=matched, sent=len(sent), callbacks=len(video["frames"]),
-                       clicks=video["clicks"], events=events, switches=video.get("switches"), feedback=observations),
+                       clicks=video["clicks"], events=events, switches=video.get("switches"), feedback=observations, **extra),
                   dest, separators=(",", ":"), allow_nan=False)
     if markers and len(times) < taps * .8:
         raise RuntimeError("less than 80% of feedback markers visible")
@@ -337,8 +343,10 @@ def main():
     parser.add_argument("--files", action="store_true", help="test file offers and received data in a temporary folder")
     parser.add_argument("--large-file", action="store_true", help="transfer more than 128 MiB in both directions with inert input")
     parser.add_argument("--file-network", choices=("deep", "cliff", "random", "wifi"), help="shape only the synthetic host's network")
-    parser.add_argument("--playout-network", choices=("bucket", "cleanbucket", "loss8", "clear", "switches", "hover"),
-                        help="test playout or hover loss on a synthetic 8 Mbps path, or switch settings on a 55 Mbps path")
+    parser.add_argument("--playout-network", choices=("bucket", "cleanbucket", "loss8", "clear", "switches", "hover",
+                                                    "parity", "tail"),
+                        help="synthetic 8 Mbps playout, 14 Mbps repair checks or 55 Mbps settings changes")
+    parser.add_argument("--without-repair", action="store_true", help="control for parity or tail, suppress repair writes")
     parser.add_argument("--frame-trace", type=Path, help="write matched synthetic playout timings to a new JSON file")
     parser.add_argument("--feedback-encoder", type=Path, help="isolated marker encoder built with -EncoderOnly -Scene Native")
     parser.add_argument("--wall", action="store_true", help="run two isolated hosts in the same WebView2 controller process")
@@ -364,6 +372,11 @@ def main():
     parser.add_argument("--address", type=ipaddress.IPv4Address, help="private interface for the restricted TURN fixture")
     parser.add_argument("--relay", type=Path, default=ROOT / "out/windows/Release/remote-test-turn.exe")
     args = parser.parse_args()
+    repair_trial = args.playout_network in ("parity", "tail")
+    if repair_trial and not args.feedback_encoder:
+        parser.error("parity and tail require --feedback-encoder and --frame-trace")
+    if args.without_repair and not repair_trial:
+        parser.error("--without-repair requires --playout-network parity or tail")
     if args.frame_trace and args.playout_network == "hover":
         parser.error("hover measures mouse reports and does not produce a frame trace")
     if args.frame_trace and (not args.playout_network or args.frame_trace.exists()):
@@ -467,13 +480,14 @@ def main():
                 profile = args.file_network or args.route_network or args.playout_network
                 if profile in ("clear", "switches", "hover"):
                     profile = "lan"
-                lab = WeakLink(profile or "lan", feedback=bool(args.feedback_encoder))
+                lab = WeakLink(profile or "lan", feedback=bool(args.feedback_encoder), without_repair=args.without_repair)
                 if args.playout_network:
                     if args.frame_trace:
                         lab.environment["REMOTE_TEST_FRAME_TRACE"] = str(work / "sent-frames.txt")
-                    lab.environment.update(REMOTE_TEST_PLAYOUT="1", REMOTE_TEST_NORMAL="8000",
-                                           REMOTE_TEST_DELAY="39", REMOTE_TEST_QUEUE="1200",
+                    lab.environment.update(REMOTE_TEST_PLAYOUT="1",
                                            REMOTE_TEST_ROUTE_LOG=str(work / "playout.log"), REMOTE_TEST_FILE_SCENE="1")
+                    if not repair_trial:
+                        lab.environment.update(REMOTE_TEST_NORMAL="8000", REMOTE_TEST_DELAY="39", REMOTE_TEST_QUEUE="1200")
                     if args.playout_network == "hover":
                         lab.environment.update(REMOTE_TEST_HOVER="1", REMOTE_TEST_LIMIT="8000")
                     if args.playout_network == "clear":
@@ -505,7 +519,7 @@ def main():
                             if args.frame_trace and (work / "viewer/playout.json").is_file():
                                 rows = verify_playout(work, args.playout_network)
                                 save_frame_trace(work, args.playout_network, args.frame_trace,
-                                                 bool(args.feedback_encoder), rows)
+                                                 bool(args.feedback_encoder), rows, lab)
                     event("online")
                     if args.playout_network == "hover":
                         verify_hover(work)

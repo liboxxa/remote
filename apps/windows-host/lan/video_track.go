@@ -346,6 +346,9 @@ func (v *videoTrack) write(sample media.Sample) (uint32, error) {
 	v.av1Active.Store(frame.av1Active)
 	v.hevcActive.Store(frame.hevcActive)
 	pacer := newFramePacer(v.meter(), now, sample.Duration, len(packets), v.payload.compact)
+	if pacer.meter != nil && len(packets) > repairGroupSize {
+		pacer.meter.noteRepairEnd(&packets[len(packets)-1].Header, v.omitted)
+	}
 	for index, packet := range packets {
 		if index%6 == 0 {
 			if err := pacer.boundFlight(v.ctx); err != nil {

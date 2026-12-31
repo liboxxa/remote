@@ -2,10 +2,28 @@
 
 import unittest
 
-from weak_link import WeakLink, marker_start_ready, presentation_window
+from weak_link import WeakLink, marker_start_ready, presentation_window, repair_results
 
 
 class MarkerTiming(unittest.TestCase):
+    def test_repairs_count_exact_callbacks_separately_from_parity_and_retries(self):
+        drops = [["lab-withheld", str(i)] for i in range(1, 6)] + [["lab-withheld-again", "3"]]
+        sent = set(range(1, 10))
+        callbacks = [1, 1, 2, 5, 6, 8]
+        packets = [["lab-parity", "1234", "1216"] for _ in range(5)]
+        self.assertEqual(repair_results(drops + packets, sent, callbacks, False), (3, 5, 1))
+        self.assertEqual(repair_results(drops, sent, [7, 9], True), (0, 5, 1))
+        for trace, stamps, disabled in [
+            (drops[1:] + packets, sent, False),
+            (drops + packets + [drops[1]], sent, False),
+            (drops + packets, sent - {3}, False),
+            (drops + packets, sent, True),
+            (drops + packets[:4], sent, False),
+            (drops + packets[:4] + [["lab-parity", "456", "1233"]], sent, False),
+        ]:
+            with self.assertRaises(RuntimeError):
+                repair_results(trace, stamps, callbacks, disabled)
+
     def test_requires_approval_and_two_distinct_frames_from_this_stream(self):
         stream = [["lab-frame", "10000"], ["lab-stamp", "11", "0"], ["lab-stamp", "12", "0"]]
         shown = ["4 11 316", "4 12 378"]

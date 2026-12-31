@@ -1373,7 +1373,7 @@ def main():
     parser.add_argument("--synthetic-files", action="store_true", help="isolate the file picker test from the physical desktop and input")
     parser.add_argument("--turn-udp-port", type=int, help="preserve this local TURN UDP listener during relay fallback")
     parser.add_argument("--weak-link", choices=("lan", "cliff", "deep", "scale", "edge", "wideedge", "fastedge", "slow", "wifi", "long", "burst",
-                                                    "random", "loss1", "loss8", "bucket", "cleanbucket", "sparse", "parity", "jitter", "outage",
+                                                    "random", "loss1", "loss8", "bucket", "cleanbucket", "sparse", "parity", "tail", "jitter", "outage",
                                                     "blackout", "duplex", "return", "roam", "ackgap", "cursorloss", "slowstart", "startgap"),
                         help="build a synthetic LAN host and verify sustained input during emulated congestion")
     parser.add_argument("--weak-seconds", type=int, default=70, help="duration of synthetic input and video testing (70-3600)")
@@ -1387,8 +1387,8 @@ def main():
         parser.error("--stamp-start requires --feedback with a timestamp APK")
     if args.without_repair and not args.weak_link:
         parser.error("--without-repair requires --weak-link")
-    if args.weak_link == "parity" and not args.feedback:
-        parser.error("parity requires the timestamp fixture and --feedback")
+    if args.weak_link in ("parity", "tail") and not args.feedback:
+        parser.error("parity and tail require the timestamp fixture and --feedback")
     if args.weak_link == "scale" and not args.feedback:
         parser.error("scale requires the timestamp fixture and --feedback")
     if args.weak_link == "cursorloss" and not (args.feedback and args.stamp_start):

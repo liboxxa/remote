@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
+	"crypto/subtle"
+	"encoding/binary"
 	"sync"
 	"time"
 
 	"github.com/pion/interceptor"
-	"github.com/pion/interceptor/pkg/flexfec"
 	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
 )
@@ -18,6 +20,9 @@ type protectionBudget struct {
 	debt                      int64 // bit * 1000
 	paused                    bool
 	localStream, remoteStream time.Time
+	lastStamp                 uint32
+	lastSeq                   uint16
+	endKnown                  bool
 }
 
 func (b *protectionBudget) charge(now time.Time, kbps, size int) {
@@ -108,17 +113,48 @@ func (m *deliveryMeter) holdRepair(now time.Time) {
 	m.repairHold = now.Add(4 * time.Second)
 }
 
-const repairGroupSize = 8
+// draft-ietf-payload-flexible-fec-scheme-03 (as negotiated with WebRTC)
+// uses a terminating K bit followed by at most 15 protected positions.
+// The last group may grow, but never earns another parity packet.
+const (
+	repairGroupSize = 8
+	maxRepairGroup  = 15
+	repairHeader    = 20 // FlexFEC-03, one SSRC and the short mask
+	fixedRTPHeader  = 12
+	maxRepairMedia  = 1200
+)
+
+func (m *deliveryMeter) noteRepairEnd(last *rtp.Header, omitted uint16) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.protection.endKnown = last.Marker
+	m.protection.lastStamp = last.Timestamp
+	m.protection.lastSeq = last.SequenceNumber - omitted
+}
+
+func (m *deliveryMeter) nearPictureEnd(h *rtp.Header, epoch uint64) bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b := &m.protection
+	left := b.lastSeq - h.SequenceNumber
+	return m.epoch == epoch && b.endKnown && b.lastStamp == h.Timestamp &&
+		left > 0 && left <= maxRepairGroup-repairGroupSize
+}
 
 type pictureRepair struct {
-	mu      sync.Mutex
-	encoder *flexfec.FlexEncoder03
-	ssrc    uint32
-	count   int
-	start   time.Time
-	epoch   uint64
-	packets [repairGroupSize]rtp.Packet
-	data    [repairGroupSize][1200]byte
+	mu     sync.Mutex
+	meter  *deliveryMeter
+	ssrc   uint32
+	header rtp.Header
+	next   uint16
+	start  time.Time
+	epoch  uint64
+	count  int
+	size   int
+	parity [repairHeader + maxRepairMedia - fixedRTPHeader]byte
 }
 
 func negotiatedRepair(info *interceptor.StreamInfo) *pictureRepair {
@@ -126,41 +162,71 @@ func negotiatedRepair(info *interceptor.StreamInfo) *pictureRepair {
 		info.MimeType == "" || info.ClockRate != 90000 {
 		return nil
 	}
-	return &pictureRepair{ssrc: info.SSRC, encoder: flexfec.NewFlexEncoder03(info.PayloadTypeForwardErrorCorrection, info.SSRCForwardErrorCorrection)}
+	// Keep the initial repair sequence used by Pion, separate from media.
+	return &pictureRepair{ssrc: info.SSRC, header: rtp.Header{Version: 2, SequenceNumber: 1000,
+		SSRC: info.SSRCForwardErrorCorrection, PayloadType: info.PayloadTypeForwardErrorCorrection}}
 }
 
-// One parity packet protects eight consecutive near-MTU packets within
-// one picture. Never delay media to fill a group. Clone only while active,
-// because RTP buffers can be reused after WriteRTP returns.
+// Preserve the budget of one parity per eight full fragments of the
+// same picture. If the last group also fits its tail, protect through
+// the marker. Only parity waits for the tail. Media is already written.
 func (r *pictureRepair) packet(h *rtp.Header, payload []byte, now time.Time, epoch uint64) *rtp.Packet {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if h.SSRC != r.ssrc || len(payload) < 960 || len(payload) > 1200 || h.MarshalSize()+len(payload) > 1200 {
+	if r.count != 0 && (r.header.Timestamp != h.Timestamp || r.next != h.SequenceNumber ||
+		now.Before(r.start) || now.Sub(r.start) > 60*time.Millisecond || r.epoch != epoch) {
+		r.count = 0
+	}
+	if h.SSRC != r.ssrc || len(payload) == 0 || len(payload) > maxRepairMedia ||
+		len(payload) < 960 && r.count < repairGroupSize {
 		r.count = 0
 		return nil
 	}
-	if r.count != 0 {
-		prev := &r.packets[r.count-1]
-		if prev.Timestamp != h.Timestamp || prev.SequenceNumber+1 != h.SequenceNumber ||
-			now.Before(r.start) || now.Sub(r.start) > 60*time.Millisecond || r.epoch != epoch {
-			r.count = 0
-		}
+	// Fold each packet once while the caller still owns it. No separate
+	// payload or extension clones and no batch of work on the last packet.
+	var wire [maxRepairMedia]byte
+	media := rtp.Packet{Header: *h, Payload: payload}
+	n, err := media.MarshalTo(wire[:])
+	if err != nil || n < fixedRTPHeader {
+		r.count = 0
+		return nil
 	}
 	if r.count == 0 {
-		r.start, r.epoch = now, epoch
+		r.start, r.epoch, r.header.Timestamp = now, epoch, h.Timestamp
+		clear(r.parity[:])
+		r.size = 0
+		r.parity[8] = 1
+		binary.BigEndian.PutUint32(r.parity[12:], r.ssrc)
+		binary.BigEndian.PutUint16(r.parity[16:], h.SequenceNumber)
 	}
-	dst := r.data[r.count][:len(payload)]
-	copy(dst, payload)
-	r.packets[r.count] = rtp.Packet{Header: h.Clone(), Payload: dst}
+	// Length and protection include CSRCs, extensions and any RTP padding.
+	body := wire[fixedRTPHeader:n]
+	r.parity[0] ^= wire[0] & 0x3f
+	r.parity[1] ^= wire[1]
+	length := binary.BigEndian.Uint16(r.parity[2:]) ^ uint16(len(body))
+	binary.BigEndian.PutUint16(r.parity[2:], length)
+	sum := r.parity[repairHeader:]
+	subtle.XORBytes(sum, sum, body)
+	r.size = max(r.size, len(body))
+	r.next = h.SequenceNumber + 1
 	r.count++
-	if r.count != len(r.packets) {
+	if r.count < repairGroupSize {
+		if h.Marker {
+			r.count = 0
+		}
 		return nil
 	}
+	if !h.Marker && r.count < maxRepairGroup && (r.count > repairGroupSize || r.meter.nearPictureEnd(h, epoch)) {
+		return nil
+	}
+	// All timestamps in this group are equal. The high bit terminates
+	// the FlexFEC-03 short mask, followed by consecutive protected bits.
+	if r.count%2 == 1 {
+		binary.BigEndian.PutUint32(r.parity[4:], h.Timestamp)
+	}
+	binary.BigEndian.PutUint16(r.parity[18:], uint16(0xffff<<(maxRepairGroup-r.count)))
+	out := &rtp.Packet{Header: r.header, Payload: bytes.Clone(r.parity[:repairHeader+r.size])}
+	r.header.SequenceNumber++
 	r.count = 0
-	repairs := r.encoder.EncodeFec(r.packets[:], 1)
-	if len(repairs) != 1 || repairs[0].MarshalSize() > 1232 {
-		return nil
-	}
-	repairs[0].Timestamp = h.Timestamp
-	return &repairs[0]
+	return out
 }

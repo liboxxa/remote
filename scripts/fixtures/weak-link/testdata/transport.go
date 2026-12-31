@@ -87,8 +87,9 @@ func labParity(size int) {
 
 // For the parity A/B test only. Permanently omit the final packet of one
 // protected group in each 5s interval, including all of its retransmissions.
-// Never withhold the frame marker. A WebView presentation of the exact
-// timestamp then distinguishes useful repairs from receipt of parity bytes.
+// "parity" selects a non-marker and "tail" selects a short frame marker.
+// WebView presentation of the exact timestamp distinguishes useful
+// repairs from receipt of parity bytes.
 var labLoss struct {
 	sync.Mutex
 	stamps [5]uint32
@@ -104,7 +105,13 @@ func labWithhold(stamp uint32, seq uint16, last bool) bool {
 			return true
 		}
 	}
-	elapsed := time.Now().UnixMilli() - firstFrame.Load() - 17000
+	start := int64(17000)
+	if playout {
+		// The WebView2 fixture switches to full size first and drives
+		// clicks from second 30 through second 60.
+		start = 31000
+	}
+	elapsed := time.Now().UnixMilli() - firstFrame.Load() - start
 	if !last || stamp == 0 || elapsed < 0 || elapsed >= 25000 {
 		return false
 	}

@@ -173,6 +173,9 @@ func (m *deliveryMeter) BindLocalStream(info *interceptor.StreamInfo, writer int
 		return writer
 	}
 	repair := negotiatedRepair(info)
+	if repair != nil {
+		repair.meter = m
+	}
 	return interceptor.RTPWriterFunc(func(h *rtp.Header, payload []byte, attrs interceptor.Attributes) (int, error) {
 		var value [2]byte
 		now := time.Now()
