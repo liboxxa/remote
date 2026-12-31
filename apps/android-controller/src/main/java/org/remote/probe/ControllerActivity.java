@@ -8,6 +8,7 @@ import android.content.ClipDescription;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
 import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
 import android.media.MediaFormat;
@@ -15,12 +16,14 @@ import android.net.ConnectivityManager;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PersistableBundle;
+import android.os.SystemClock;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.util.Log;
@@ -52,7 +55,9 @@ import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.net.Inet4Address;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
@@ -183,6 +188,13 @@ public class ControllerActivity extends Activity {
     private int generation;
     private boolean submitted;
     private boolean ready;
+    private boolean offlinePage;
+    private ReceiverStartup startup;
+    private LanNetworks lanNetworks;
+    private final Runnable checkStartup = () -> advanceStartup(false);
+    private final Runnable offerTimeout = () -> {
+        if (current != null && !submitted) stop("连接失败 · 网络恢复超时", "连接失败");
+    };
     private boolean controlGranted;
     private boolean recovering;
     private boolean changingRoute;
@@ -522,6 +534,7 @@ public class ControllerActivity extends Activity {
         setContentView(root);
         appearance.lightBars(getWindow());
         layout.requestFocus();
+        offlinePage = defaultNetwork() == 0;
         receiver.loadUrl(PAGE);
     }
 
@@ -842,6 +855,109 @@ public class ControllerActivity extends Activity {
         audioButton.setVisibility(phone ? View.GONE : View.VISIBLE);
         inputSection.setVisibility(phone ? View.GONE : View.VISIBLE);
         if (!phone) files.start(id);
+        startup = new ReceiverStartup(id, SystemClock.elapsedRealtime(), offlinePage);
+        advanceStartup(false);
+        if (startup != null) {
+            connectionStatus("等待网络恢复…");
+            // Include the wait in the existing gathering budget. WAN also
+            // has up to 16 seconds to fetch its ICE configuration.
+            receiver.postDelayed(offerTimeout, current instanceof WanOffer ? 31000 : 8000);
+        }
+    }
+
+    private long defaultNetwork() {
+        // No Internet validation requirement. A local-only Wi-Fi network
+        // may be enough to reach the host.
+        try {
+            var connectivity = getSystemService(ConnectivityManager.class);
+            if (connectivity == null) return -1;
+            Network network = connectivity.getActiveNetwork();
+            return network == null ? 0 : network.getNetworkHandle();
+        } catch (SecurityException unavailable) {
+            return -1; // Unknown. Let WebRTC attempt its usual discovery.
+        }
+    }
+
+    // A LAN invitation can still work on local-only Wi-Fi or Ethernet
+    // with no system default. Observe available links during the wait.
+    // Neither request a connection nor change the app's network binding.
+    private final class LanNetworks extends ConnectivityManager.NetworkCallback {
+        private final LinkedHashSet<Long> available = new LinkedHashSet<>();
+
+        @Override
+        public void onLinkPropertiesChanged(Network network, LinkProperties links) {
+            if (lanNetworks != this) return;
+            // LAN invitations specify IPv4 addresses.
+            if (links.getLinkAddresses().stream()
+                    .noneMatch(a -> a.getAddress() instanceof Inet4Address)) {
+                onLost(network);
+            } else if (available.add(network.getNetworkHandle())) {
+                receiver.post(checkStartup);
+            }
+        }
+
+        @Override
+        public void onLost(Network network) {
+            if (lanNetworks != this || !available.remove(network.getNetworkHandle())) return;
+            startup.lost(network.getNetworkHandle());
+            receiver.post(checkStartup);
+        }
+    }
+
+    private long startupNetwork() {
+        long network = defaultNetwork();
+        if (network != 0 || !(current instanceof LanOffer)) return network;
+        if (lanNetworks == null) {
+            var request = new NetworkRequest.Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                    .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET).build();
+            var monitor = new LanNetworks();
+            try {
+                getSystemService(ConnectivityManager.class).registerNetworkCallback(
+                        request, monitor, new Handler(Looper.getMainLooper()));
+                lanNetworks = monitor;
+            } catch (RuntimeException unavailable) {
+                // The system can also cap the number of network callbacks.
+                return -1;
+            }
+        }
+        return lanNetworks.available.isEmpty() ? 0 : lanNetworks.available.iterator().next();
+    }
+
+    private void clearStartup() {
+        receiver.removeCallbacks(checkStartup);
+        if (lanNetworks != null) {
+            getSystemService(ConnectivityManager.class).unregisterNetworkCallback(lanNetworks);
+            lanNetworks = null;
+        }
+        startup = null;
+    }
+
+    private void advanceStartup(boolean pageFinished) {
+        if (startup == null || current == null || submitted) return;
+        receiver.removeCallbacks(checkStartup);
+        long now = SystemClock.elapsedRealtime();
+        switch (startup.advance(generation, now, startupNetwork(), pageFinished)) {
+            case WAIT -> receiver.postDelayed(checkStartup, startup.nextCheck(now));
+            case RELOAD -> {
+                ready = false;
+                offlinePage = true;
+                receiver.postDelayed(checkStartup, startup.nextCheck(now));
+                receiver.reload();
+            }
+            case START -> {
+                clearStartup();
+                offlinePage = false;
+                connectionStatus("正在准备连接…");
+                prepareOffer(generation);
+            }
+            case EXPIRED -> stop("连接失败 · 网络恢复超时", "连接失败");
+            case IGNORE -> clearStartup();
+        }
+    }
+
+    private void prepareOffer(int id) {
+        boolean phone = current.phoneView();
         highRefreshRate = findHighRefreshRate(119);
         refresh144 = findHighRefreshRate(143);
         boolean offer120 = highRefreshRate > 0 &&
@@ -936,6 +1052,8 @@ public class ControllerActivity extends Activity {
     }
 
     private void stop(String reason, String diagnosticEvent) {
+        clearStartup();
+        receiver.removeCallbacks(offerTimeout);
         controlPad.reset();
         boolean wasMini = miniVisible || isInPictureInPictureMode();
         leaveMini(false);
@@ -1538,6 +1656,7 @@ public class ControllerActivity extends Activity {
     protected void onStart() {
         super.onStart();
         var connectivity = getSystemService(ConnectivityManager.class);
+        if (connectivity == null) return;
         networkMonitor = new ConnectivityManager.NetworkCallback() {
             @Override
             public void onCapabilitiesChanged(Network network, NetworkCapabilities capabilities) {
@@ -1552,7 +1671,10 @@ public class ControllerActivity extends Activity {
             @Override
             public void onLost(Network network) {
                 runOnUiThread(() -> {
-                    if (networkMonitor == this && network.equals(wifiNetwork)) {
+                    if (networkMonitor != this) return;
+                    if (!ready) offlinePage = true;
+                    if (startup != null) startup.lost(network.getNetworkHandle());
+                    if (network.equals(wifiNetwork)) {
                         wifiNetwork = null;
                         updateInteractiveWifi();
                     }
@@ -1568,14 +1690,20 @@ public class ControllerActivity extends Activity {
                     if (networkMonitor != this) return;
                     String previous = networkPath;
                     networkPath = path;
-                    if (previous != null && !previous.equals(path) && current instanceof WanOffer wan
+                    if (startup != null) receiver.post(checkStartup);
+                    if (startup == null && previous != null && !previous.equals(path) && current instanceof WanOffer wan
                             && wan.supportsRestart()) {
                         receiver.evaluateJavascript("window.receiverPathChanged(" + generation + ")", null);
                     }
                 });
             }
         };
-        connectivity.registerDefaultNetworkCallback(networkMonitor);
+        try {
+            connectivity.registerDefaultNetworkCallback(networkMonitor);
+        } catch (RuntimeException unavailable) {
+            // If Android denies the callback, startup still polls the route.
+            networkMonitor = null;
+        }
     }
 
     @Override
@@ -1606,6 +1734,8 @@ public class ControllerActivity extends Activity {
 
     @Override
     protected void onStop() {
+        // Ignore a first page completion arriving after the user left.
+        startupInvitation = null;
         var monitor = networkMonitor;
         networkMonitor = null;
         networkPath = null;
@@ -1640,6 +1770,11 @@ public class ControllerActivity extends Activity {
 
     private final class LocalReceiver extends WebViewClient {
         @Override
+        public void onPageStarted(WebView view, String url, Bitmap icon) {
+            if (startup != null && PAGE.equals(url)) startup.pageStarted();
+        }
+
+        @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
             return true;
         }
@@ -1664,6 +1799,8 @@ public class ControllerActivity extends Activity {
         @Override
         public void onPageFinished(WebView view, String url) {
             ready = PAGE.equals(url);
+            if (ready && current == null && defaultNetwork() == 0) offlinePage = true;
+            if (ready) advanceStartup(true);
             connect.setEnabled(ready && current == null);
             if (ready && current == null && startupInvitation != null) {
                 String value = startupInvitation;
@@ -1787,10 +1924,11 @@ public class ControllerActivity extends Activity {
                 return;
             }
             runOnUiThread(() -> {
-                if (id != generation || current == null || submitted) {
+                if (id != generation || current == null || startup != null || submitted) {
                     return;
                 }
                 submitted = true;
+                receiver.removeCallbacks(offerTimeout);
                 SessionOffer offered = current;
                 offerWorker.execute(() -> {
                     try {
