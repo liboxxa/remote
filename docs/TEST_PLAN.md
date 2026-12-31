@@ -20,6 +20,8 @@
 
 Windows 的 `--synthetic --playout-network switches` 也支持 `--frame-trace <新的 JSON 文件>`，一并记录切档时刻、首次目标宽度、各帧耗时、按松连续性。该场景的高频操作不重复使用图案，不搭配 `--feedback-encoder`。
 
+同一测试分别记录首次出现目标宽度的 `delay` 和最后一次操作起算的 `appliedDelay`。后者在回调宽度、实际码率档与帧率匹配且没有待处理的设置时取值。检查 10 次单独选档以及最后 6 次快速选档。若提前松键，保留失败并检查 `releases` 中的窗口失焦和客户端释放消息。Node 用 35–56 毫秒的修改间隔与 22–410 毫秒的生效回报测试不同顺序，验证连续滚动仍能推进、单独改帧率不延后。
+
 ## 无独立 STUN 或独立 STUN 失效时的首次协商和回直连
 
 `TestDirectProbeWhenSTUNServiceStopsResponding` 在已有中继上模拟首选映射服务静默，保留不同端口的 UDP TURN。两侧仍需取得映射、建立直连并验证两条路径的数据回声。同名不同大小写、隐式和显式默认端口只保留一份新增端点。

@@ -89,8 +89,11 @@ def verify_switches(work):
           f"{keys[-1][0] - keys[0][0] if keys else 0} ms held.", flush=True)
     if (not trial["ready"] or not trial["settled"] or trial["missing"] or trial["skipped"] or trial["released"] or
             trial["taps"] < 120 or trial["gap"] > 1500 or len(trial["switches"]) != 11 or
-            any(s["delay"] is None or not s["applied"] for s in trial["switches"])):
+            any(s["delay"] is None or not s["applied"] or s.get("appliedDelay") is None or s["appliedDelay"] < 0
+                for s in trial["switches"])):
         raise RuntimeError("interrupted controls or unapplied video settings")
+    print("Selection to matching video callback with applied settings (ms):",
+          [s["appliedDelay"] for s in trial["switches"]], flush=True)
     if (gates or [value for _, value in keys] != ["[65 true]", "[65 false]"] or
             [value for _, value in clicks] != ["[0 true]", "[0 false]"] * trial["taps"] or
             not keys[0][0] <= clicks[0][0] < clicks[-1][0] <= keys[1][0]):

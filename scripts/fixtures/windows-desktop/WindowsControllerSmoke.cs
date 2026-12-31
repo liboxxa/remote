@@ -1228,7 +1228,12 @@ namespace Remote.Desktop
                 const start = performance.now();
                 const trace = " + FrameTrace(trace) + @";
                 const row = window.switchTrial = { start, switches: [], last: 0, gap: 0, frames: 0, missing: 0,
-                    released: false, skipped: 0, taps: 0 };
+                    released: false, skipped: 0, taps: 0, releases: [] };
+                const record = type => row.releases.push([type, Math.round(performance.now() - start)]);
+                window.addEventListener('blur', () => record('blur'));
+                window.chrome.webview.addEventListener('message', event => {
+                    if (event.data?.type === 'release') record('release');
+                });
                 const frame = (_, f) => {
                     const elapsed = Math.round(performance.now() - start);
                     trace?.add(f);
@@ -1241,7 +1246,10 @@ namespace Remote.Desktop
                             target.delay = elapsed - target.at;
                         const v = session?.appliedVideo;
                         if (f.width === target.width && v?.fpsApplied === target.fps && v.rateApplied === target.rate &&
-                            !session.pendingQuality && !session.pendingResolution) target.applied = true;
+                            !session.pendingQuality && !session.pendingResolution && target.edit != null && !target.applied) {
+                            target.applied = true;
+                            target.appliedDelay = elapsed - target.edit;
+                        }
                     }
                     row.callback = screenVideo.requestVideoFrameCallback(frame);
                 };
@@ -1255,8 +1263,12 @@ namespace Remote.Desktop
                         trace?.clicks.push(at);
                     } else row.skipped++;
                 }, 120);
-                window.expectVideo = (rate, fps, width) => row.switches.push({
-                    rate, fps, width, at: Math.round(performance.now() - start), delay: null, applied: false });
+                window.expectVideo = (rate, fps, width, scrolling = false) => {
+                    const at = Math.round(performance.now() - start);
+                    row.switches.push({ rate, fps, width, at, edit: scrolling ? null : at,
+                        delay: null, applied: false, appliedDelay: null });
+                };
+                window.lastVideoEdit = () => row.switches.at(-1).edit = Math.round(performance.now() - start);
                 return true;
             })()") != "true") throw new InvalidOperationException("Missing initial Full HD video, callback or controls.");
             // Exercise the actual WPF selectors. Change all three together
@@ -1273,8 +1285,9 @@ namespace Remote.Desktop
             }
             // A quick scroll through the choices can outpace the path RTT.
             // Only the final choice needs to settle, input must stay live.
-            await browser.ExecuteScriptAsync("expectVideo(4, 60, 1280)");
+            await browser.ExecuteScriptAsync("expectVideo(4, 60, 1280, true)");
             foreach (var plan in new[] { "110", "341", "222", "440", "112", "441" }) {
+                if (plan == "441") await browser.ExecuteScriptAsync("lastVideoEdit()");
                 rate.SelectedValue = plan[0].ToString();
                 fps.SelectedValue = plan[1].ToString();
                 size.SelectedValue = plan[2].ToString();

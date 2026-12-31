@@ -327,6 +327,7 @@ for (const [tiers, maximum] of [['345','3'], ['34', '3'], ['3', '3'], ['4', '4']
     state.displayWaiting = false;
     vm.runInContext('sendQualityRequest(state)', scope);
     assert.equal(commands[3], 'quality/profile/3/5/2');
+    now += 150;
     ui.setReceiverResolution(9, '1');
     flush();
     assert.equal(commands.length, 4);
@@ -337,6 +338,71 @@ for (const [tiers, maximum] of [['345','3'], ['34', '3'], ['3', '3'], ['4', '4']
     vm.runInContext('session = null', scope);
     flush();
     assert.equal(commands.length, 5, 'discard stale UI work after leaving the session');
+}
+
+// Give a stream of changes through the selectors a single trailing
+// resize. Exercise both early and late encoder acknowledgments.
+for (const [firstAck, step] of [[22, 35], [95, 48], [160, 53], [410, 56]]) {
+    const sent = [];
+    let now = 0, timer;
+    const state = { id: 12, videoProfiles: true, resolutionMode: '2', qualityTiers: '34',
+        videoSettings: { rate: '3', fps: '2' }, peer: { connectionState: 'connected' },
+        control: { readyState: 'open', bufferedAmount: 0, send(value) { sent.push([now, value]); } } };
+    const scope = vm.createContext({ state, window: {}, document: { querySelector: () => ({}) },
+        performance: { now: () => now }, setTimeout(fn, delay) {
+            assert.equal(timer, undefined, 'only one profile timer');
+            assert.ok(delay > 0 && delay <= 70);
+            timer = { at: now + delay, fn };
+            return 1;
+        } });
+    vm.runInContext(script + '\nsession = state;', scope);
+    const advance = to => {
+        while (timer && timer.at <= to) {
+            const { at, fn } = timer;
+            timer = undefined;
+            now = at;
+            fn();
+        }
+        now = to;
+    };
+    const input = (at, plan) => {
+        advance(at);
+        scope.window.setReceiverVideoSetting(12, 'rate', plan[0]);
+        scope.window.setReceiverVideoSetting(12, 'fps', plan[1]);
+        scope.window.setReceiverResolution(12, plan[2]);
+    };
+    const actions = ['110', '341', '222', '440', '112', '441'].map((value, i) => [i * step, value]);
+    actions.push([firstAck, 'ack']);
+    for (const [at, plan] of actions.sort(([a], [b]) => a - b)) {
+        if (plan !== 'ack') input(at, plan);
+        else {
+            advance(at);
+            state.resolutionMode = '0';
+            vm.runInContext("profileSizeApplied(state, '0', '0')", scope);
+        }
+    }
+    advance(500);
+    assert.deepEqual(sent.map(pair => pair[1]), ['quality/profile/1/1/0', 'quality/profile/4/4/1']);
+    assert.ok(sent[0][0] <= 10 && sent[1][0] >= 5 * step && sent[1][0] <= Math.max(5 * step + 70, firstAck));
+    assert.equal(timer, undefined);
+    // Continuous changes still make progress, including on a fast path.
+    state.profileResize = null;
+    state.resolutionMode = '1';
+    for (let i = 0; i < 20; i++) {
+        input(520 + i * 30, i % 2 ? '111' : '442');
+        state.profileResize = null;
+    }
+    advance(1200);
+    assert.ok(sent.length >= 5 && sent.length <= 8);
+    assert.equal(sent.at(-1)[1], 'quality/profile/1/1/1');
+    state.pendingResolution = null;
+    state.pendingQuality = null;
+    state.videoSettings = { rate: '1', fps: '1' };
+    input(1250, '121');
+    advance(1260);
+    input(1290, '141');
+    advance(1300);
+    assert.deepEqual(sent.slice(-2), [[1258, 'quality/profile/1/2/1'], [1298, 'quality/profile/1/4/1']]);
 }
 
 vm.runInContext(`(() => {

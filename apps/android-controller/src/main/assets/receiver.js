@@ -436,13 +436,26 @@ function canSendProfile(receiver) {
 
 function queueVideoProfile(receiver) {
     if (!canSendProfile(receiver)) return sendQualityRequest(receiver);
-    // Coalesce adjacent selector events without postponing the first
-    // edit indefinitely while the user continues to change settings.
+    const now = performance.now();
+    const scrolling = receiver.profileEditAt != null && now - receiver.profileEditAt < 90;
+    receiver.profileEditAt = now;
     if (receiver.profileTimer != null) return;
-    receiver.profileTimer = setTimeout(() => {
+    // A single edit and cadence-only changes keep the short coalescing
+    // interval. While scrolling sizes, skip intermediate IDRs even when
+    // the previous encoder acknowledgment arrives between two edits.
+    function flush() {
+        if (session !== receiver) return;
+        if (scrolling && receiver.pendingResolution?.sentAt === -Infinity && !receiver.displayWaiting) {
+            const wait = Math.min(now + 240, receiver.profileEditAt + 64) - performance.now();
+            if (wait > 0) {
+                receiver.profileTimer = setTimeout(flush, wait);
+                return;
+            }
+        }
         receiver.profileTimer = null;
-        if (session === receiver) sendQualityRequest(receiver);
-    }, 8);
+        sendQualityRequest(receiver);
+    }
+    receiver.profileTimer = setTimeout(flush, 8);
 }
 
 function profileSizeApplied(receiver, selection, applied) {
