@@ -4,11 +4,30 @@ package icegather
 import (
 	"context"
 	"errors"
+	"regexp"
 	"strings"
 	"time"
 
+	"github.com/pion/stun/v4"
 	"github.com/pion/webrtc/v4"
 )
+
+var udpTURN = regexp.MustCompile(`(?i)^turn:([a-z0-9.-]+|\[[0-9a-f:.]+\])(:[0-9]{1,5})?(\?transport=udp)?$`)
+
+// UDPBindingURL keeps the issuer's UDP endpoint for a STUN-only check.
+// Pion also gathers a server-reflexive candidate from these URLs during
+// normal ICE. Do not downgrade TURN/TCP, TLS or DTLS to a plaintext probe.
+func UDPBindingURL(raw string) string {
+	if !udpTURN.MatchString(raw) {
+		return ""
+	}
+	uri, err := stun.ParseURI(strings.ToLower(raw))
+	if err != nil || uri.Proto != stun.ProtoTypeUDP || uri.Port < 1 || uri.Port > 65535 {
+		return ""
+	}
+	uri.Scheme = stun.SchemeTypeSTUN
+	return uri.String()
+}
 
 // Answer starts one offer/answer exchange. The caller owns the peer and
 // its candidate handler for the duration of this call. With no usable
@@ -41,7 +60,8 @@ func Answer(ctx context.Context, peer *webrtc.PeerConnection, offerSDP string, r
 
 func gatherAnswer(ctx context.Context, peer *webrtc.PeerConnection, gathered, changed <-chan struct{}, restarting bool, maximum time.Duration) (string, error) {
 	var wantSTUN, wantTURN bool
-	for _, server := range peer.GetConfiguration().ICEServers {
+	cfg := peer.GetConfiguration()
+	for _, server := range cfg.ICEServers {
 		for _, url := range server.URLs {
 			scheme, _, _ := strings.Cut(url, ":")
 			switch strings.ToLower(scheme) {
@@ -49,8 +69,14 @@ func gatherAnswer(ctx context.Context, peer *webrtc.PeerConnection, gathered, ch
 				wantSTUN = true
 			case "turn", "turns":
 				wantTURN = true
+				// A quick allocation can beat a lost Binding request's
+				// first retransmission. Allow the normal mapping window.
+				wantSTUN = wantSTUN || UDPBindingURL(url) != ""
 			}
 		}
+	}
+	if cfg.ICETransportPolicy == webrtc.ICETransportPolicyRelay {
+		wantSTUN = false
 	}
 	start := time.Now()
 	until := start.Add(maximum)
@@ -88,7 +114,7 @@ func gatherAnswer(ctx context.Context, peer *webrtc.PeerConnection, gathered, ch
 			hostWait, partialWait, relayWait, settle = 1900*time.Millisecond, 1400*time.Millisecond, 950*time.Millisecond, 180*time.Millisecond
 		}
 		next := start.Add(hostWait)
-		if (mapped || !wantSTUN && strings.Contains(local.SDP, " typ host")) && (relay || !wantTURN) {
+		if (mapped || !wantSTUN) && (relay || !wantTURN) {
 			next = time.Now().Add(settle)
 		} else if relay {
 			// A TCP/TLS TURN allocation can succeed while all UDP STUN

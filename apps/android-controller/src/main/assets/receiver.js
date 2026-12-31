@@ -574,7 +574,7 @@ function localOffer(peer, deadlineMs, signal, restarting = false) {
         const relayOnly = configuration.iceTransportPolicy === 'relay';
         const urls = configuration.iceServers.flatMap(server => server.urls);
         const wantsRelay = urls.some(url => /^turns?:/i.test(url));
-        const wantsReflexive = urls.some(url => /^stuns?:/i.test(url));
+        const wantsReflexive = urls.some(url => /^stuns?:/i.test(url) || udpBindingURL(url));
         const start = performance.now();
         let finishAt = start + deadlineMs;
         let settle;
@@ -1053,6 +1053,15 @@ function warmReceiverPath(receiver, reason) {
     announceRoutes(receiver);
     RemoteLink.restartCandidates(receiver.id, receiver.restartRound);
     return true;
+}
+
+// Match icegather.UDPBindingURL. Only a configured plain UDP endpoint can
+// provide this fallback. Never redirect TURN/TCP, TLS or DTLS traffic.
+function udpBindingURL(url) {
+    const match = /^turn:([a-z0-9.-]+|\[[0-9a-f:.]+\])(?::(\d{1,5}))?(?:\?transport=udp)?$/i.exec(url);
+    if (!match) return '';
+    const port = Number(match[2] ?? 3478);
+    return port > 0 && port <= 65535 ? 'stun:' + match[1].toLowerCase() + ':' + port : '';
 }
 
 function relayTransport(url) {

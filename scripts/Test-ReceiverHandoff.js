@@ -500,6 +500,19 @@ for (const block of ['transfer', 'picker', 'display', 'cooldown', 'expiry', 'man
     assert.equal(receiver.standby, null);
 }
 {
+    const servers = [
+        { urls: ['turn:relay.invalid', 'turn:relay.invalid:3478?transport=udp',
+            'turn:[2001:db8::1]:4000?transport=udp', 'turn:other.invalid:3478?transport=tcp',
+            'turns:tls.invalid:5349', 'turns:secure.invalid:5349?transport=udp'], username: 'private', credential: 'private' },
+        { urls: 'turn:relay.invalid:0' }
+    ];
+    const probe = context.directConfiguration({ iceTransportPolicy: 'relay' }, servers);
+    assert.deepEqual(JSON.parse(JSON.stringify(probe)), { iceTransportPolicy: 'all', iceServers: [
+        { urls: ['stun:relay.invalid:3478', 'stun:[2001:db8::1]:4000'] }
+    ] }, 'a TURN-only configuration can still discover mappings without allocating a relay');
+    assert.equal(servers[0].urls.length, 6);
+}
+{
     const old = { path: 'relay', rttMs: 90 };
     assert.equal(context.acceptableDirect(old, 'direct', 100), true);
     assert.equal(context.acceptableDirect(old, 'direct', 101), false);

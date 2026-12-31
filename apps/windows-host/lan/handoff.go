@@ -6,29 +6,39 @@ import (
 	"encoding/hex"
 	"errors"
 	"log"
+	"slices"
 	"strings"
 	"time"
+
+	"remote/internal/icegather"
 
 	"github.com/pion/webrtc/v4"
 )
 
 const unavailableRoute = "handoff-unavailable/1"
 
-// Keep only the STUN discovery endpoints supplied by the current service.
-// A return-to-direct check must not allocate a parallel relay.
+// A direct check must not allocate a second relay. If the service supplies
+// only TURN, keep the same UDP mapping discovery used by Pion on the first
+// connection. Never downgrade a secure transport or copy TURN credentials.
 func directServers(servers []webrtc.ICEServer) []webrtc.ICEServer {
 	var result []webrtc.ICEServer
+	var fallback []string
 	for _, server := range servers {
 		var urls []string
 		for _, url := range server.URLs {
 			scheme, _, _ := strings.Cut(url, ":")
 			if strings.EqualFold(scheme, "stun") || strings.EqualFold(scheme, "stuns") {
 				urls = append(urls, url)
+			} else if mapped := icegather.UDPBindingURL(url); mapped != "" && !slices.Contains(fallback, mapped) {
+				fallback = append(fallback, mapped)
 			}
 		}
 		if len(urls) != 0 {
 			result = append(result, webrtc.ICEServer{URLs: urls})
 		}
+	}
+	if len(result) == 0 && len(fallback) > 0 {
+		return []webrtc.ICEServer{{URLs: fallback}}
 	}
 	return result
 }

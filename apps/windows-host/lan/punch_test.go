@@ -10,6 +10,7 @@ import (
 
 	"github.com/pion/ice/v4"
 	"github.com/pion/logging"
+	"github.com/pion/stun/v4"
 	"github.com/pion/transport/v5/vnet"
 	"github.com/pion/turn/v5"
 	"github.com/pion/webrtc/v4"
@@ -57,7 +58,21 @@ func runNATPunch(t *testing.T, outage, answerDelay time.Duration, offerRelay, wa
 type natTrial struct {
 	outage, answerDelay                     time.Duration
 	offerRelay, hostRelay, wantRelay, probe bool
+	turnOnly                                bool
+	loseFirstBinding                        bool
 	hostNAT, controllerNAT                  vnet.NATType
+}
+
+func TestDirectProbeWithOnlyUDPTURN(t *testing.T) {
+	restricted := vnet.NATType{FilteringBehavior: vnet.EndpointAddrPortDependent}
+	runNATTrial(t, natTrial{hostNAT: restricted, controllerNAT: restricted, hostRelay: true, offerRelay: true,
+		outage: time.Minute, answerDelay: 100 * time.Millisecond, wantRelay: true, probe: true, turnOnly: true})
+}
+
+func TestOnlyUDPTURNRecoversLostBinding(t *testing.T) {
+	restricted := vnet.NATType{FilteringBehavior: vnet.EndpointAddrPortDependent}
+	runNATTrial(t, natTrial{hostNAT: restricted, controllerNAT: restricted, hostRelay: true, offerRelay: true,
+		outage: 100 * time.Millisecond, turnOnly: true, loseFirstBinding: true})
 }
 
 func TestBothEndpointsGatherTURN(t *testing.T) {
@@ -101,6 +116,7 @@ func runNATTrial(t *testing.T, trial natTrial) {
 	}
 	var blockedUntil atomic.Int64
 	var dropped atomic.Int32
+	var lostBinding atomic.Bool
 	behindNAT := func(network, inside, outside string, nat vnet.NATType) *vnet.Net {
 		nat.MappingLifeTime = time.Minute
 		router, err := vnet.NewRouter(&vnet.RouterConfig{
@@ -110,6 +126,16 @@ func runNATTrial(t *testing.T, trial natTrial) {
 		// Drop before translation. A packet that left a disconnected
 		// interface cannot create a pinhole in its upstream router.
 		router.AddChunkFilter(func(c vnet.Chunk) bool {
+			if trial.loseFirstBinding && inside == "10.0.0.2" && c.DestinationAddr().(*net.UDPAddr).IP.String() == stunIP &&
+				!lostBinding.Load() {
+				// Drop one unauthenticated mapping discovery request. Allow
+				// TURN allocation and peer connectivity checks to proceed.
+				var msg stun.Message
+				if stun.Decode(c.UserData(), &msg) == nil && msg.Type == stun.BindingRequest &&
+					!msg.Contains(stun.AttrUsername) && lostBinding.CompareAndSwap(false, true) {
+					return false
+				}
+			}
 			if c.SourceAddr().(*net.UDPAddr).IP.String() == stunIP || c.DestinationAddr().(*net.UDPAddr).IP.String() == stunIP {
 				return true
 			}
@@ -145,6 +171,9 @@ func runNATTrial(t *testing.T, trial natTrial) {
 		settings.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
 		settings.SetNet(node)
 		servers := []webrtc.ICEServer{{URLs: []string{"stun:" + stunIP + ":3478"}}}
+		if trial.turnOnly {
+			servers = nil
+		}
 		if node == phone && offerRelay || node == desktop && trial.hostRelay {
 			// Deliberately nominate the first available path, including TURN.
 			if node == phone {
@@ -201,6 +230,9 @@ func runNATTrial(t *testing.T, trial natTrial) {
 		}
 		answer, err := host.answer(ctx, controller.LocalDescription().SDP)
 		check(err)
+		if trial.loseFirstBinding && !lostBinding.Load() {
+			t.Fatal("the fixture did not lose a mapping request")
+		}
 		if !strings.Contains(answer, " typ srflx") || !strings.Contains(controller.LocalDescription().SDP, " typ srflx") {
 			t.Fatal("missing virtual STUN mappings")
 		}

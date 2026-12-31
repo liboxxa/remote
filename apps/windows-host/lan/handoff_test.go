@@ -23,6 +23,23 @@ func TestDirectProbeHasNoRelayAllocation(t *testing.T) {
 	}
 }
 
+func TestDirectProbeUsesOnlyPlainUDPDiscovery(t *testing.T) {
+	servers := []webrtc.ICEServer{
+		{URLs: []string{"turn:relay.invalid", "turn:RELAY.invalid:3478?transport=udp",
+			"turn:[2001:db8::1]:4000?transport=udp", "turn:other.invalid:3478?transport=tcp",
+			"turns:tls.invalid:5349", "turns:secure.invalid:5349?transport=udp"},
+			Username: "private", Credential: "private"},
+		{URLs: []string{"turn:relay.invalid:0", "turn:relay.invalid:65536", "turn:private@relay.invalid",
+			"turn:relay.invalid?transport=udp&transport=tcp", "turn://relay.invalid"}},
+	}
+	probe := directServers(servers)
+	want := []string{"stun:relay.invalid:3478", "stun:[2001:db8::1]:4000"}
+	if len(probe) != 1 || !slices.Equal(probe[0].URLs, want) || probe[0].Username != "" || probe[0].Credential != nil ||
+		len(servers[0].URLs) != 6 {
+		t.Fatal("expected unique plain UDP endpoints, without credentials or original configuration changes")
+	}
+}
+
 func TestHandoffAttributeMustBeUniqueAndSessionScoped(t *testing.T) {
 	prefix := "v=0\r\na=x-romate-handoff:1\r\n"
 	if handoffAttribute(prefix+"m=video 9 UDP/TLS/RTP/SAVPF 102\r\n", "handoff") != "1" {

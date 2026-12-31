@@ -1,5 +1,9 @@
 # 测试计划
 
+## 无独立 STUN 的首次协商和回直连
+
+运行 `go test ./apps/windows-host/lan -count=3 -v -run 'Test(DirectProbe|OnlyUDP|.*NATPunch|BothEndpointsGatherTURN|IPv6|AnswerPeerWithSilent|GatherProxied|TURNProxy|Handoff)'`，以及 `node scripts/Test-ReceiverHandoff.js` 和 `node scripts/Test-ReceiverRecovery.js`。核对只丢首次地址发现时能取得映射，双端仅使用 UDP TURN 且直连恢复时原中继和新直连都能收到回声。检查独立 STUN 优先、IPv6、重复地址、越界端口、强制中继、无明文降级、双对称 NAT 的中继回退及旧路径回收。首个检查不发任何流量到虚拟网络之外，静默端点用例使用本机回环。
+
 ## 0.1.57 覆盖升级与名称迁移
 
 1. 用相同的独立测试身份和测试渠道构建上一版本与当前版本。分别测试自动安装前的暂停接收、正常接收、窗口显示与收进托盘。手动静默安装时验证程序不会自行打开。

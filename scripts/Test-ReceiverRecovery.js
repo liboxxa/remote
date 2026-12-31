@@ -467,6 +467,16 @@ async function verifyEarlyCandidates() {
         assert.equal(await fallback,peer.localDescription);
         assert.equal(timers.size,0);
     }
+    for (const url of ['turn:fixture', 'turn:fixture?transport=udp', 'turn:fixture?transport=tcp', 'turns:fixture']) {
+        peer.getConfiguration = () => ({ iceTransportPolicy: 'all', iceServers: [{ urls: url }] });
+        const pending = vm.runInContext('localOffer(testPeer, 5000)', context);
+        const discovery = context.relayTransport(url) === 'udp';
+        const timer = Array.from(timers.values()).find(timer => timer.delay === (discovery ? 1600 : 300));
+        assert.ok(timer, 'only UDP TURN can provide a late mapping after a lost first STUN request');
+        timer.callback();
+        assert.equal(await pending, peer.localDescription);
+        assert.equal(timers.size, 0);
+    }
     peer.localDescription.sdp = host;
 
     peer.getConfiguration = () => ({ iceTransportPolicy: 'relay', iceServers: [{ urls: ['turn:fixture'] }] });
