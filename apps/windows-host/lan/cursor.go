@@ -19,39 +19,79 @@ type cursorSample struct {
 	shape         uintptr
 }
 
-func (s *sessionRecovery) publishCursor(channel *routeStream) {
+type cursorSender interface {
+	ReadyState() webrtc.DataChannelState
+	BufferedAmount() uint64
+	Send([]byte) error
+}
+
+func (s *sessionRecovery) publishCursor(channel cursorSender) {
 	ticker := time.NewTicker(time.Second / 30)
 	defer ticker.Stop()
+	// A versioned client can use a prompt cursor sample to finish an
+	// input round trip. Keep the normal poll for local mouse changes.
+	// Coalesce bursts without a queue of obsolete pointer positions.
+	var wake <-chan struct{}
+	var due <-chan time.Time
+	timer := time.NewTimer(time.Hour)
+	timer.Stop()
+	defer timer.Stop()
 	var previous cursorSample
 	var sentAt time.Time
+	var confirm bool
 	var sequence uint16
 	var lastShape uintptr
 	for {
 		select {
 		case <-s.ctx.Done():
 			return
-		case now := <-ticker.C:
-			if channel.ReadyState() != webrtc.DataChannelStateOpen {
-				return
+		case <-ticker.C:
+		case <-wake:
+		case <-due:
+			due = nil
+		}
+		if channel.ReadyState() != webrtc.DataChannelStateOpen {
+			return
+		}
+		now := time.Now()
+		if delay := time.Second/60 - now.Sub(sentAt); wake != nil && delay > 0 {
+			if due == nil {
+				timer.Reset(delay)
+				due = timer.C
 			}
-			sample := s.cursorPosition()
-			if shape := s.cursorShape.Load(); sample.shape != 0 && sample.shape != lastShape &&
-				shape != nil && shape.ReadyState() == webrtc.DataChannelStateOpen && shape.BufferedAmount() == 0 {
-				pixels := cursorShapePixels(sample.shape)
-				if len(pixels) == 0 {
-					pixels = []byte{0}
-				}
-				if shape.Send(pixels) == nil {
-					lastShape = sample.shape
-				}
+			continue
+		}
+		if due != nil {
+			timer.Stop()
+			due = nil
+		}
+		sample := s.cursorPosition()
+		if sample.versioned && s.input != nil {
+			wake = s.input.cursorWake
+		}
+		if shape := s.cursorShape.Load(); sample.shape != 0 && sample.shape != lastShape &&
+			shape != nil && shape.ReadyState() == webrtc.DataChannelStateOpen && shape.BufferedAmount() == 0 {
+			pixels := cursorShapePixels(sample.shape)
+			if len(pixels) == 0 {
+				pixels = []byte{0}
 			}
-			if channel.BufferedAmount() != 0 || (sample == previous && now.Sub(sentAt) < time.Second) {
-				continue
+			if shape.Send(pixels) == nil {
+				lastShape = sample.shape
 			}
-			if channel.Send(sample.packet(sequence+1)) == nil {
-				sequence++
-				previous, sentAt = sample, now
-			}
+		}
+		// A lost isolated click report would otherwise wait up to one
+		// second. Take one fresh sample on the ordinary poll. Motion or
+		// another action already carries the new epoch, and congestion
+		// must not create a queue of old confirmations.
+		age := now.Sub(sentAt)
+		recheck := confirm && age >= 50*time.Millisecond && age <= 150*time.Millisecond
+		if channel.BufferedAmount() != 0 || (sample == previous && !recheck && age < time.Second) {
+			continue
+		}
+		if channel.Send(sample.packet(sequence+1)) == nil {
+			confirm = sample.versioned && previous.versioned && sample.motion == 0 && sample.epoch != previous.epoch
+			sequence++
+			previous, sentAt = sample, now
 		}
 	}
 }

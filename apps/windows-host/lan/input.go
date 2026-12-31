@@ -54,6 +54,7 @@ type remoteInput struct {
 	captureClock          func() uint64
 	nextClickSample       time.Time
 	pendingClick          atomic.Pointer[clickSample]
+	cursorWake            chan struct{}
 	mu                    sync.Mutex
 	device                inputDevice
 	enabled               bool
@@ -117,6 +118,7 @@ func (r *remoteInput) pictureReceipt(captureTick uint64, stamp uint32, ready boo
 func newRemoteInput(ctx context.Context) *remoteInput {
 	return &remoteInput{
 		ctx:          ctx,
+		cursorWake:   make(chan struct{}, 1),
 		reliableRate: rate.NewLimiter(160, 48),
 		motionRate:   rate.NewLimiter(120, 8),
 		shortcutRate: rate.NewLimiter(3, 2),
@@ -169,6 +171,10 @@ func (r *remoteInput) suspend() error {
 	defer r.mu.Unlock()
 	r.enabled = false
 	r.pendingClick.Store(nil)
+	select {
+	case <-r.cursorWake:
+	default:
+	}
 	if d, ok := r.device.(privacyProvider); ok && d.privacyScreen() != nil {
 		// A resize or ICE restart pauses input without ending the approved
 		// session. Keep an existing screen covered and discard stale opens.
@@ -188,9 +194,24 @@ func (r *remoteInput) resumeAt(epoch uint32) bool {
 	return r.enabled
 }
 
-func (r *remoteInput) reliable(data []byte) error {
+// The sender samples the actual Windows position after this lock is
+// released. No coordinates or input actions are queued for replay.
+func (r *remoteInput) notifyCursor() {
+	select {
+	case r.cursorWake <- struct{}{}:
+	default:
+	}
+}
+
+func (r *remoteInput) reliable(data []byte) (err error) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	before := r.epoch
+	defer func() {
+		if err == nil && before != r.epoch {
+			r.notifyCursor()
+		}
+		r.mu.Unlock()
+	}()
 	if !r.enabled || r.ctx.Err() != nil {
 		return nil
 	}
@@ -334,8 +355,12 @@ func (r *remoteInput) motion(data []byte) error {
 	if sequence <= r.motionSequence {
 		return nil
 	}
+	if err := r.device.move(binary.LittleEndian.Uint16(data[8:10]), binary.LittleEndian.Uint16(data[10:12])); err != nil {
+		return err
+	}
 	r.motionSequence = sequence
-	return r.device.move(binary.LittleEndian.Uint16(data[8:10]), binary.LittleEndian.Uint16(data[10:12]))
+	r.notifyCursor()
+	return nil
 }
 
 // Both edges of an already completed gesture arrive together. A lost
