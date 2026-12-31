@@ -1378,9 +1378,13 @@ def main():
                         help="build a synthetic LAN host and verify sustained input during emulated congestion")
     parser.add_argument("--weak-seconds", type=int, default=70, help="duration of synthetic input and video testing (70-3600)")
     parser.add_argument("--feedback", action="store_true", help="test touch to decoded pixels with the isolated feedback builds")
+    parser.add_argument("--stamp-start", action="store_true",
+                        help="start after two matching RTP callbacks before UI polling, with -TouchMarkers")
     parser.add_argument("--weak-trace", action="store_true", help="log per-second synthetic encoder and queue aggregates")
     parser.add_argument("--without-repair", action="store_true", help="measure NACK only in the synthetic link fixture")
     args = parser.parse_args()
+    if args.stamp_start and not args.feedback:
+        parser.error("--stamp-start requires --feedback with a timestamp APK")
     if args.without_repair and not args.weak_link:
         parser.error("--without-repair requires --weak-link")
     if args.weak_link == "parity" and not args.feedback:
@@ -1495,6 +1499,10 @@ def main():
 
     if adb("emu", "avd", "name").splitlines()[0] != "RemoteLanApi35":
         raise RuntimeError("select the isolated RemoteLanApi35 emulator")
+    touch_feedback = args.feedback and bool(re.search(r"(?m)^\s*versionName=0\.1-touch-feedback\s*$",
+                                                      adb("shell", "dumpsys", "package", "org.romate.probe")))
+    if args.stamp_start and not touch_feedback:
+        raise RuntimeError("expected a -TouchMarkers test APK for --stamp-start")
     adb("shell", "am", "force-stop", "org.romate.probe")
     adb("shell", "am", "start", "-W", "-n", ACTIVITY)
 
@@ -1707,13 +1715,17 @@ def main():
                     raise RuntimeError("Windows reported unexpected approved sharing permissions")
             else:
                 host_line(lambda line: "Screen sharing is active" in line)
+            if args.stamp_start:
+                lab.await_markers(adb, host)
+                lab.exercise(adb, host, nodes, VIDEO_STATS, args.weak_seconds, args.weak_trace,
+                             [args.adb, "-s", args.serial])
             expected_path = {"direct": "直连", "relay": "中继"}.get(args.expect_path, "")
             video = find_node(lambda n: expected_path in n.get("text", "")
                               and re.search(r"已解码 [1-9][0-9]* 帧", n.get("text", "")), 25)
             stats = VIDEO_STATS.search(video["text"])
             if not stats:
                 raise RuntimeError("Android reported malformed decoded video statistics")
-            if args.weak_link and args.weak_trace:
+            if args.weak_link and args.weak_trace and not args.stamp_start:
                 print("Host approval to Android decoded status including UI polling (ms):",
                       round(1000 * (time.monotonic() - approval_sent)), flush=True)
             print(f"Android decoded H.264 {stats[1]}x{stats[2]}, frames={stats[3]}.", flush=True)
@@ -1725,9 +1737,8 @@ def main():
             if args.mini_ui:
                 verify_mini(adb, find_node, tap, lab, host)
                 return
-            if args.weak_link and not args.session_ui:
-                if args.feedback and not re.search(r"(?m)^\s*versionName=0\.1-touch-feedback\s*$",
-                                                    adb("shell", "dumpsys", "package", "org.romate.probe")):
+            if args.weak_link and not args.session_ui and not args.stamp_start:
+                if args.feedback and not touch_feedback:
                     # Synthetic markers encode the absolute tap position.
                     open_session_drawer(find_node, tap)
                     select_session_input(find_node, tap, "键鼠", "触屏")

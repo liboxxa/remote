@@ -52,6 +52,37 @@ def percentiles(samples):
     return [ordered[math.ceil(len(ordered) * p / 100) - 1] for p in (50, 95, 99)]
 
 
+def marker_start_ready(stream, output):
+    # No cached marker from another session or before an input pause can
+    # start the run. The normal local grant and TLS checks still apply.
+    enabled, sent = False, set()
+    for row in stream:
+        if row[0] in ("lab-pause", "lab-gate", "interrupted"):
+            enabled = False
+            sent.clear()
+        elif row[0] == "lab-enabled":
+            enabled = True
+        elif row[0] == "lab-stamp":
+            sent.add(row[1])
+    seen = {row.split()[1] for row in output if re.fullmatch(r"4 \d{1,10} \d{1,15}", row)}
+    return enabled and len(sent & seen) >= 2
+
+
+def presentation_window(stream, events, begin, end):
+    # Select frames with the host clock. Compute each inter-frame gap
+    # entirely in WebView time. The two clocks need not be synchronized.
+    widths = {int(row[1]): int(row[4]) for row in stream
+              if row[0] == "lab-stamp" and len(row) >= 5 and begin <= int(row[3]) < end}
+    sent = len(widths)
+    counts, shown = {}, []
+    for kind, stamp, at in events:
+        if kind == 4 and stamp in widths:
+            width = widths.pop(stamp)
+            counts[width] = counts.get(width, 0) + 1
+            shown.append(at)
+    return sent, counts, [b - a for a, b in zip(shown, shown[1:])]
+
+
 def match_host_taps(tapped, downs, ups, markers):
     # The test pattern cycles through 14 positions, separated by at least
     # 650 ms. Do not attribute a later press to a missing earlier tap.
@@ -126,6 +157,10 @@ class WeakLink:
         if "sources.preview = previewScreen" in main_source:
             changes.append(("sources.preview = previewScreen", "sources.preview = labPreview"))
         replace("directory.go", ("preapproved.input = openDesktopInput", "preapproved.input = labInput"))
+        # Keep cursor feedback synthetic too. Use the real input version and
+        # transport, without reading a host pointer or any system bitmaps.
+        if (source / "cursor.go").exists():
+            replace("cursor.go", ("physicalCursor()", "labCursor()"))
         if desktop_encoder:
             shutil.copyfile(desktop_encoder, folder / "remote-nvenc-probe.exe")
             if self.environment.get("REMOTE_TEST_PLAYOUT") == "1":
@@ -187,7 +222,7 @@ class WeakLink:
                     ('size := binary.LittleEndian.Uint32(fields[:4])',
                      'size := binary.LittleEndian.Uint32(fields[:4]); frameCode.Store(size>>28); size &= 0x0fffffff'))
             steps = [('stamp, err := track.write(sample)',
-                      'stamp, err := track.write(sample); if err == nil { labStamp(stamp) }')]
+                      'stamp, err := track.write(sample); if err == nil { labStamp(stamp, sample.Metadata) }')]
             content = (source / "session.go").read_text(encoding="utf-8")
             for line, label in [('negotiated = true', 'answer'), ('case session = <-ready:', 'session-open'),
                                 ('case channel = <-controls:', 'input-open'), ('input.start(device)', 'input-start')]:
@@ -304,6 +339,22 @@ class WeakLink:
             self.trace.append(["resumed", time.time_ns() // 1000000])
         return False
 
+    def await_markers(self, adb, host):
+        pid = adb("shell", "pidof", "org.romate.probe").strip()
+        if not pid.isdecimal() or self.marker is None:
+            raise RuntimeError("Expected one isolated timestamp process")
+        deadline = time.monotonic() + 25
+        while host.poll() is None and time.monotonic() < deadline:
+            start = next((int(row[1]) for row in self.trace if row[0] == "lab-frame"), None)
+            if start is not None and time.time_ns() // 1000000 >= start + 3500:
+                lines = adb("logcat", "-d", "-b", "main", "--pid=" + pid, "-v", "raw",
+                            "RemoteMarker:I", "*:S").splitlines()
+                if marker_start_ready(self.trace.copy(), lines):
+                    print("Verified two current video callbacks and host input grant.", flush=True)
+                    return
+            time.sleep(.12)
+        raise RuntimeError("input was never granted or decoded RTP timestamps were missing")
+
     def feedback(self, adb, pid, tapped, start, trace, captured=None):
         if captured is None:
             output = adb("logcat", "-d", "-b", "main", "--pid=" + pid, "-v", "raw", "RemoteMarker:I", "*:S")
@@ -329,6 +380,11 @@ class WeakLink:
         mapped = [stamp in stamps for kind, stamp, _ in events if kind == 4]
         if mapped:
             print(f"WebView presentation timestamps matched {sum(mapped)}/{len(mapped)}.", flush=True)
+            for a, b in ((4, 16), (20, 42), (44, 66)):
+                sent, widths, gaps = presentation_window(self.trace.copy(), events, start + a*1000, start + b*1000)
+                print(f"Video callbacks seconds {a}-{b}: {sum(widths.values())}/{sent} sent, "
+                      f"by width {widths}, gaps P50/P95/P99 {percentiles(gaps)} ms, "
+                      f"max {max(gaps, default=0)} ms, above 100 ms {sum(g > 100 for g in gaps)}.", flush=True)
         if self.profile == "scale":
             stamps_lost = {int(row[1]) for row in self.trace if row[0] == "lab-scale-lost"}
             marked = {int(row[3], 16) for row in self.trace if row[0] == "lab-scale" and row[2] == "sent"}
@@ -399,6 +455,8 @@ class WeakLink:
 
     def exercise(self, adb, host, nodes, pattern, seconds=70, trace=False, adb_device=None):
         pid = adb("shell", "pidof", "org.romate.probe").strip() if self.marker is not None else ""
+        if self.marker is not None and not pid.isdecimal():
+            raise RuntimeError("Expected a single isolated feedback process")
         sizes = re.findall(r"(\d+)x(\d+)", adb("shell", "wm", "size"))
         width, height = map(int, sizes[-1])
         start = int(next(row[1] for row in self.trace if row[0] == "lab-frame"))

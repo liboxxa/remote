@@ -95,6 +95,7 @@ def verify_switches(work):
             [value for _, value in clicks] != ["[0 true]", "[0 false]"] * trial["taps"] or
             not keys[0][0] <= clicks[0][0] < clicks[-1][0] <= keys[1][0]):
         raise RuntimeError("host did not preserve the held key and all ordered presses")
+    return rows
 
 
 def save_frame_trace(work, profile, output, markers, rows):
@@ -109,8 +110,8 @@ def save_frame_trace(work, profile, output, markers, rows):
               if kind in ("tap", "gate", "presented", "sync", "enabled", "paused", "resumed")]
     edges = [t for t, kind in events if kind == "tap"]
     taps = len(edges) // 2
-    if len(video["clicks"]) != taps or any(right - left < 8000 for left, right in
-                                           zip(video["clicks"], video["clicks"][14:])):
+    if len(video["clicks"]) != taps or (markers and any(right - left < 8000 for left, right in
+                                                        zip(video["clicks"], video["clicks"][14:]))):
         raise RuntimeError("missing clicks or overlapping marker windows")
     sent = {}
     for line in (work / "sent-frames.txt").read_text(encoding="ascii").splitlines():
@@ -120,7 +121,7 @@ def save_frame_trace(work, profile, output, markers, rows):
         sent[stamp] = dict(start=round(us / 1000 - video["start"], 2), width=width, size=size, rate=rate, code=code,
                            ceiling=ceiling, flight=flight, window=window, ackAge=age, gap=gap / 1000,
                            write=write / 1000, pipe=round((tick - capture) * 1000 / frequency.value, 2) if capture else None)
-    columns = "stamp at width received decode buffer rtt kbps mode nacks fps loss jitter".split()
+    columns = "stamp at width received decode buffer rtt kbps mode nacks fps loss jitter pps".split()
     matched = []
     for row in video["frames"]:
         frame = dict(zip(columns, row, strict=True))
@@ -147,13 +148,13 @@ def save_frame_trace(work, profile, output, markers, rows):
         print(f"Independent markers {len(times)}/{len(observations)}, P50/95/99 ms {percentiles(times)}", flush=True)
     with output.open("x", encoding="utf-8") as dest:
         json.dump(dict(profile=profile, frames=matched, sent=len(sent), callbacks=len(video["frames"]),
-                       clicks=video["clicks"], events=events, feedback=observations),
+                       clicks=video["clicks"], events=events, switches=video.get("switches"), feedback=observations),
                   dest, separators=(",", ":"), allow_nan=False)
     if markers and len(times) < taps * .8:
         raise RuntimeError("less than 80% of feedback markers visible")
     if len(matched) < len(video["frames"]) * .99:
         raise RuntimeError("less than 99% of video callbacks matched")
-    period = [f for f in matched if 30000 <= f["at"] < 61000]
+    period = matched if profile == "switches" else [f for f in matched if 30000 <= f["at"] < 61000]
     if not period or not any("total" in f for f in period):
         raise RuntimeError("no matched time-stamped frames during the test window")
     print(f"Matched {len(matched)}/{len(video['frames'])} callbacks, {len(sent)} frames sent. "
@@ -340,9 +341,10 @@ def main():
     parser.add_argument("--address", type=ipaddress.IPv4Address, help="private interface for the restricted TURN fixture")
     parser.add_argument("--relay", type=Path, default=ROOT / "out/windows/Release/remote-test-turn.exe")
     args = parser.parse_args()
-    if args.frame_trace and (args.playout_network in (None, "switches") or args.frame_trace.exists()):
+    if args.frame_trace and (not args.playout_network or args.frame_trace.exists()):
         parser.error("--frame-trace requires --playout-network and an unused output filename")
-    if args.feedback_encoder and (not args.frame_trace or not args.feedback_encoder.is_file()):
+    if args.feedback_encoder and (not args.frame_trace or not args.feedback_encoder.is_file() or
+                                  args.playout_network == "switches"):
         parser.error("--feedback-encoder requires --frame-trace and a test-only encoder")
     if args.playout_network and (not args.synthetic or args.wall or args.files or args.av1 or args.color or
                                  args.preview or args.restart or args.turn or args.observe or args.recover_incumbent):
@@ -479,7 +481,9 @@ def main():
                                                  bool(args.feedback_encoder), rows)
                     event("online")
                     if args.playout_network == "switches":
-                        verify_switches(work)
+                        rows = verify_switches(work)
+                        if args.frame_trace:
+                            save_frame_trace(work, args.playout_network, args.frame_trace, False, rows)
                     elif not args.frame_trace:
                         verify_playout(work, args.playout_network)
                     elif not args.frame_trace.is_file():

@@ -1,5 +1,13 @@
 # 测试计划
 
+## 固定操作起点与逐帧观察
+
+先运行 `python scripts/Test-WeakLink.py`。用独立的 `RemoteLanApi35` 和 `Build-FeedbackProbe.ps1 -Scene FullHD -TouchMarkers` 的测试程序。在 `Test-LanEmulator.py --weak-link <场景> --feedback --weak-trace` 基础上加 `--stamp-start`。原有证书错误拒绝、确认码核对和本机允许仍先完成。主机已允许输入、控制端呈现两个不同且属于本轮的 RTP 时间戳、首个编码帧已过去至少 3.5 秒，才允许开始操作。测试结束后再查 UI 的解码统计、路径和断开，避免 UI 自动化等候空闲错过限速入口。像素回读版和旧测试包不加此开关。
+
+按发送完成时刻分组，分别记录第 4–16、20–42、44–66 秒内发出的完整画面数、对应呈现回调数和各宽度占比。回调间隔仅使用 WebView 时钟，单列最长内部间隔和超过 100 毫秒的次数。首尾未呈现的帧体现在计数里。这些是合成画面的统计，不等于物理屏幕刷新。光标位置也只来自惰性输入设备。验证未匹配样本和失败轮次。
+
+Windows 的 `--synthetic --playout-network switches` 也支持 `--frame-trace <新的 JSON 文件>`，一并记录切档时刻、首次目标宽度、各帧耗时、按松连续性。该场景的高频操作不重复使用图案，不搭配 `--feedback-encoder`。
+
 ## 无独立 STUN 的首次协商和回直连
 
 运行 `go test ./apps/windows-host/lan -count=3 -v -run 'Test(DirectProbe|OnlyUDP|.*NATPunch|BothEndpointsGatherTURN|IPv6|AnswerPeerWithSilent|GatherProxied|TURNProxy|Handoff)'`，以及 `node scripts/Test-ReceiverHandoff.js` 和 `node scripts/Test-ReceiverRecovery.js`。核对只丢首次地址发现时能取得映射，双端仅使用 UDP TURN 且直连恢复时原中继和新直连都能收到回声。检查独立 STUN 优先、IPv6、重复地址、越界端口、强制中继、无明文降级、双对称 NAT 的中继回退及旧路径回收。首个检查不发任何流量到虚拟网络之外，静默端点用例使用本机回环。

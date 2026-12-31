@@ -1201,7 +1201,23 @@ namespace Remote.Desktop
             return true;
         }";
 
-        private static async Task VerifyVideoSwitches(WebView2 browser, string folder, ComboBox rate, ComboBox fps, ComboBox size)
+        private static string FrameTrace(bool enabled)
+        {
+            return enabled ? @"window.trialFrames = { start: performance.timeOrigin + start, frames: [], clicks: [],
+                add(frame) {
+                    if (this.frames.length >= 15000) return;
+                    const s = session?.playoutSample;
+                    this.frames.push([frame.rtpTimestamp, Math.round(performance.now() - start), frame.width,
+                        Number.isFinite(frame.receiveTime) ? Math.round(frame.receiveTime - start) : null,
+                        Math.round(frame.processingDuration * 1000), s?.bufferMs, s?.rttMs, s?.videoKbps,
+                        session?.playoutMode, s?.nacksPerSecond, s?.decodedFps, s?.lossPercent, s?.jitterMs,
+                        s?.videoPacketsPerSecond]);
+                }
+            }" : "null";
+        }
+
+        private static async Task VerifyVideoSwitches(WebView2 browser, string folder, ComboBox rate, ComboBox fps,
+                                                       ComboBox size, bool trace)
         {
             rate.SelectedValue = fps.SelectedValue = size.SelectedValue = "2";
             await Task.Delay(2800);
@@ -1210,10 +1226,12 @@ namespace Remote.Desktop
                     !session?.input.active || !session.input.setMappedKeys([65])) return false;
                 const click = " + SyntheticClick + @";
                 const start = performance.now();
+                const trace = " + FrameTrace(trace) + @";
                 const row = window.switchTrial = { start, switches: [], last: 0, gap: 0, frames: 0, missing: 0,
                     released: false, skipped: 0, taps: 0 };
                 const frame = (_, f) => {
                     const elapsed = Math.round(performance.now() - start);
+                    trace?.add(f);
                     row.gap = Math.max(row.gap, elapsed - row.last);
                     row.last = elapsed;
                     row.frames++;
@@ -1231,7 +1249,11 @@ namespace Remote.Desktop
                 row.timer = setInterval(() => {
                     if (!session?.input.active) row.missing++;
                     if (!session?.input.holding) row.released = true;
-                    if (click()) row.taps++; else row.skipped++;
+                    const at = performance.now() - start;
+                    if (click()) {
+                        row.taps++;
+                        trace?.clicks.push(at);
+                    } else row.skipped++;
                 }, 120);
                 window.expectVideo = (rate, fps, width) => row.switches.push({
                     rate, fps, width, at: Math.round(performance.now() - start), delay: null, applied: false });
@@ -1272,6 +1294,8 @@ namespace Remote.Desktop
             })()");
             Console.WriteLine("WebView2 switches " + result);
             File.WriteAllText(Path.Combine(folder, "switches.json"), result);
+            if (trace) File.WriteAllText(Path.Combine(folder, "frames.json"),
+                await browser.ExecuteScriptAsync("({...trialFrames, switches:switchTrial.switches})"));
             await Task.Delay(450);
         }
 
@@ -1283,7 +1307,7 @@ namespace Remote.Desktop
             if (!rate.IsEnabled || !size.IsEnabled || !fps.IsEnabled)
                 throw new InvalidOperationException("Missing video controls.");
             if (profile == "switches") {
-                await VerifyVideoSwitches(browser, folder, rate, fps, size);
+                await VerifyVideoSwitches(browser, folder, rate, fps, size, trace);
                 return;
             }
             bool rescue = profile == "bucket" || profile == "loss8";
@@ -1293,18 +1317,12 @@ namespace Remote.Desktop
                 if (!screenVideo.requestVideoFrameCallback) return false;
                 const click = " + SyntheticClick + @";
                 const start = performance.now();
-                const trace = window.trialFrames = " + (trace ? "{ start: performance.timeOrigin + start, frames: [], clicks: [] }" : "null") + @";
+                const trace = " + FrameTrace(trace) + @";
                 const row = window.playoutTrial = {frames:0, gap:0, last:30000, taps:0, skipped:0, full:false,
                     protected:false, low:false, finalFull:false, finalTime:0};
                 const next = (at, frame) => {
                     const t = Math.round(at - start);
-                    if (trace && trace.frames.length < 15000) {
-                        const s = session?.playoutSample;
-                        trace.frames.push([frame.rtpTimestamp, Math.round(performance.now() - start), frame.width,
-                            Number.isFinite(frame.receiveTime) ? Math.round(frame.receiveTime - start) : null,
-                            Math.round(frame.processingDuration * 1000), s?.bufferMs, s?.rttMs, s?.videoKbps,
-                            session?.playoutMode, s?.nacksPerSecond, s?.decodedFps, s?.lossPercent, s?.jitterMs]);
-                    }
+                    trace?.add(frame);
                     if (t >= 18000 && t < 27000 && frame.width === 1920) row.full = true;
                     if (t >= 30000 && t < 61000) {
                         row.frames++;

@@ -495,9 +495,10 @@ func labRefresh(now time.Time) {
 	fmt.Fprintln(os.Stderr, "lab-refresh", now.UnixMilli())
 }
 
-func labStamp(stamp uint32) {
+func labStamp(stamp uint32, meta any) {
 	if os.Getenv("REMOTE_TEST_MARKER") != "" {
-		fmt.Fprintln(os.Stderr, "lab-stamp", stamp, frameCode.Load())
+		info, _ := meta.(videoFrameInfo)
+		fmt.Fprintln(os.Stderr, "lab-stamp", stamp, frameCode.Load(), time.Now().UnixMilli(), info.width)
 	}
 }
 
@@ -511,6 +512,13 @@ func labRoute(label string, args ...any) {
 }
 
 type inertInput struct{}
+
+var labPosition atomic.Uint32
+
+func labCursor() (int32, int32, uintptr, bool) {
+	p := labPosition.Load()
+	return int32(((p>>16)*2559 + 32767) / 65535), int32(((p&65535)*1599 + 32767) / 65535), 0, true
+}
 
 func labPreview(display captureDisplay, edge int) *image.RGBA {
 	grid := image.NewRGBA(image.Rect(0, 0, edge, edge*5/8))
@@ -528,6 +536,7 @@ func labDisplays() []captureDisplay {
 }
 
 func labInput(context.Context, context.CancelFunc) (inputDevice, error) {
+	labPosition.Store(0x80008000)
 	if os.Getenv("REMOTE_TEST_FILE_SCENE") == "1" {
 		firstFrame.Store(time.Now().UnixMilli())
 		labRoute("file-scene", condition)
@@ -543,6 +552,9 @@ func (inertInput) key(code byte, down bool) (bool, error) {
 	return true, nil
 }
 func (inertInput) button(button byte, down bool, at *inputPoint) (bool, error) {
+	if at != nil {
+		labPosition.Store(uint32(at.x)<<16 | uint32(at.y))
+	}
 	if playout {
 		labRoute("tap", button, down)
 	}
@@ -562,7 +574,10 @@ func (inertInput) shortcut(code byte) (int, error) {
 	fmt.Fprintln(os.Stderr, "lab-shortcut", time.Now().UnixMilli(), code)
 	return 4, nil
 }
-func (inertInput) move(uint16, uint16) error { return nil }
-func (inertInput) wheel(int8) error          { return nil }
-func (inertInput) text(string) error         { return nil }
-func (inertInput) close()                    {}
+func (inertInput) move(x, y uint16) error {
+	labPosition.Store(uint32(x)<<16 | uint32(y))
+	return nil
+}
+func (inertInput) wheel(int8) error  { return nil }
+func (inertInput) text(string) error { return nil }
+func (inertInput) close()            {}
