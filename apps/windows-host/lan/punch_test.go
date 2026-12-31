@@ -60,6 +60,7 @@ type natTrial struct {
 	offerRelay, hostRelay, wantRelay, probe bool
 	turnOnly                                bool
 	silentDiscovery                         bool
+	dualAddress                             bool
 	dropBindings                            int32
 	pathDelay                               time.Duration
 	hostNAT, controllerNAT                  vnet.NATType
@@ -87,6 +88,17 @@ func TestDistantUDPTURNRecoversBurstLoss(t *testing.T) {
 	restricted := vnet.NATType{FilteringBehavior: vnet.EndpointAddrPortDependent}
 	runNATTrial(t, natTrial{hostNAT: restricted, controllerNAT: restricted, hostRelay: true, offerRelay: true,
 		outage: 450 * time.Millisecond, turnOnly: true, dropBindings: 2, pathDelay: 90 * time.Millisecond})
+}
+
+func TestSecondAddressNATPunch(t *testing.T) {
+	restricted := vnet.NATType{FilteringBehavior: vnet.EndpointAddrPortDependent}
+	for _, name := range []string{"only STUN", "with TURN"} {
+		t.Run(name, func(t *testing.T) {
+			relay := name == "with TURN"
+			runNATTrial(t, natTrial{hostNAT: restricted, controllerNAT: restricted, hostRelay: relay, offerRelay: relay,
+				outage: 100 * time.Millisecond, turnOnly: relay, dropBindings: 1, dualAddress: true, pathDelay: 12 * time.Millisecond})
+		})
+	}
 }
 
 func TestBothEndpointsGatherTURN(t *testing.T) {
@@ -125,7 +137,11 @@ func runNATTrial(t *testing.T, trial natTrial) {
 	wan, err := vnet.NewRouter(config)
 	check(err)
 	endpoint := func(router *vnet.Router, ip string) *vnet.Net {
-		node, err := vnet.NewNet(&vnet.NetConfig{StaticIPs: []string{ip}})
+		ips := []string{ip}
+		if trial.dualAddress && ip == "10.0.0.2" {
+			ips = append(ips, "10.0.0.3")
+		}
+		node, err := vnet.NewNet(&vnet.NetConfig{StaticIPs: ips})
 		check(err)
 		check(router.AddNet(node))
 		return node
@@ -139,11 +155,22 @@ func runNATTrial(t *testing.T, trial natTrial) {
 			CIDR: network, StaticIPs: []string{outside}, LoggerFactory: logs, NATType: &nat,
 		})
 		check(err)
+		lossSource := "10.0.0.2"
+		if trial.dualAddress {
+			lossSource = "10.0.0.3"
+		}
 		// Drop before translation. A packet that left a disconnected
 		// interface cannot create a pinhole in its upstream router.
 		router.AddChunkFilter(func(c vnet.Chunk) bool {
-			if lostBindings.Load() < trial.dropBindings && inside == "10.0.0.2" &&
-				c.DestinationAddr().(*net.UDPAddr).IP.String() == stunIP {
+			// The first local address can contact the issuer, but cannot
+			// reach the other peer. Only the second address loses Binding.
+			source := c.SourceAddr().(*net.UDPAddr).IP.String()
+			dest := c.DestinationAddr().(*net.UDPAddr).IP.String()
+			if trial.dualAddress && inside == "10.0.0.2" && source == inside && dest != stunIP {
+				dropped.Add(1)
+				return false
+			}
+			if lostBindings.Load() < trial.dropBindings && source == lossSource && dest == stunIP {
 				// Drop early unauthenticated mapping requests. Allow
 				// TURN allocation and peer connectivity checks to proceed.
 				var msg stun.Message
@@ -152,7 +179,7 @@ func runNATTrial(t *testing.T, trial natTrial) {
 					return false
 				}
 			}
-			if c.SourceAddr().(*net.UDPAddr).IP.String() == stunIP || c.DestinationAddr().(*net.UDPAddr).IP.String() == stunIP {
+			if source == stunIP || dest == stunIP {
 				return true
 			}
 			if time.Now().UnixNano() < blockedUntil.Load() {
@@ -252,6 +279,13 @@ func runNATTrial(t *testing.T, trial natTrial) {
 		}
 		answer, err := host.answer(ctx, controller.LocalDescription().SDP)
 		check(err)
+		if trial.dualAddress {
+			t.Logf("answer after %v", time.Since(start))
+			if !strings.Contains(answer, " typ srflx raddr 10.0.0.2 ") ||
+				!strings.Contains(answer, " typ srflx raddr 10.0.0.3 ") {
+				t.Fatal("missing one of the two virtual mappings")
+			}
+		}
 		if lostBindings.Load() != trial.dropBindings {
 			t.Fatal("the fixture did not lose the requested number of mapping requests")
 		}
@@ -282,6 +316,14 @@ func runNATTrial(t *testing.T, trial natTrial) {
 			check(err)
 			if pair == nil || dropped.Load() == 0 {
 				t.Fatal("missing pair or initial outage")
+			}
+			if trial.dualAddress {
+				side, err := controller.SCTP().Transport().ICETransport().GetSelectedCandidatePair()
+				check(err)
+				if side == nil || side.Local.Typ == webrtc.ICECandidateTypeRelay || side.Remote.Typ == webrtc.ICECandidateTypeRelay ||
+					side.Remote.Address != "198.51.100.10" {
+					t.Fatal("controller did not select the reachable direct path")
+				}
 			}
 			// A relay may appear as prflx while its advertised address is pending.
 			relay := pair.Local.Typ == webrtc.ICECandidateTypeRelay || pair.Remote.Typ == webrtc.ICECandidateTypeRelay ||

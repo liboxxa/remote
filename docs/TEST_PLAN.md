@@ -32,6 +32,8 @@ Windows 的 `--synthetic --playout-network switches` 也支持 `--frame-trace <�
 
 ## 无独立 STUN 或独立 STUN 失效时的首次协商和回直连
 
+执行 `go test -race ./internal/icegather` 和 `go test -count=3 -run '^TestSecondAddressNATPunch$' ./apps/windows-host/lan`。模拟第一个本地地址只能访问发现服务，第二个可直连但首份 Binding 丢失。仅 STUN、仅 UDP TURN 两种配置均应产出两个来源的映射，双方选中直连并收到回声。另用 `node scripts/Test-ReceiverRecovery.js` 检查单地址、重复映射、掩藏地址、混合 IPv6、两个组件、重启与起始窗口。
+
 `TestDirectProbeWhenSTUNServiceStopsResponding` 在已有中继上模拟首选映射服务静默，保留不同端口的 UDP TURN。两侧仍需取得映射、建立直连并验证两条路径的数据回声。同名不同大小写、隐式和显式默认端口只保留一份新增端点。
 
 运行 `go test ./apps/windows-host/lan -count=3 -v -run 'Test(DirectProbe|OnlyUDP|.*NATPunch|BothEndpointsGatherTURN|IPv6|AnswerPeerWithSilent|GatherProxied|TURNProxy|Handoff)'`，以及 `node scripts/Test-ReceiverHandoff.js` 和 `node scripts/Test-ReceiverRecovery.js`。核对只丢首次地址发现时能取得映射，双端仅使用 UDP TURN 且直连恢复时原中继和新直连都能收到回声。检查独立 STUN 优先、IPv6、重复地址、越界端口、强制中继、无明文降级、双对称 NAT 的中继回退及旧路径回收。首个检查不发任何流量到虚拟网络之外，静默端点用例使用本机回环。

@@ -578,6 +578,30 @@ async function verifyEarlyCandidates() {
     assert.equal(timers.size,0);
 
     const host = 'a=candidate:1 1 udp 10 10.0.0.1 53000 typ host\r\n';
+    const second = host.replace('10.0.0.1', '10.0.0.2');
+    const mapping = 'a=candidate:2 1 udp 10 192.0.2.7 53001 typ srflx raddr 10.0.0.1 rport 53000\r\n';
+    const sibling = mapping.replace('10.0.0.1', '10.0.0.2');
+    const hidden = mapping.replace('10.0.0.1', '0.0.0.0');
+    for (const [lines, retry, expected] of [
+        [host + second + mapping, false, 700],
+        [host + second + mapping + mapping, false, 700],
+        [host + second + mapping, true, 180],
+        [host + second + mapping + sibling, false, 300],
+        [host + host + mapping, false, 300],
+        [host + second + hidden, false, 300],
+        [host + second.replace('10.0.0.2', 'masked.local') + mapping, false, 300],
+        [host + second.replace('10.0.0.2', '2001:db8::1') + mapping, false, 300],
+        [host + second.replace(' 1 udp ', ' 2 udp ') + mapping, false, 300],
+        [host + second.replace(' 1 udp ', ' 1 tcp ') + mapping, false, 300]
+    ]) {
+        peer.localDescription.sdp = lines + 'a=candidate:3 1 udp 10 192.0.2.8 53002 typ relay\r\n';
+        const pending = vm.runInContext('localOffer(testPeer, 5000, undefined, ' + retry + ')', context);
+        const timer = [...timers.values()].sort((a, b) => a.delay - b.delay)[0];
+        assert.equal(timer.delay, expected, 'only missing mappings of identifiable IPv4 sources need the first retry');
+        timer.callback();
+        assert.equal(await pending, peer.localDescription);
+        assert.equal(timers.size, 0);
+    }
     for (const retry of [false,true]) {
         peer.localDescription.sdp = host + 'a=candidate:3 1 udp 10 192.0.2.8 53002 typ relay\r\n';
         const fallback = vm.runInContext('localOffer(testPeer, 5000, undefined, ' + retry + ')',context);

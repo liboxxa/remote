@@ -4,6 +4,7 @@ package icegather
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"regexp"
 	"strings"
 	"time"
@@ -27,6 +28,43 @@ func UDPBindingURL(raw string) string {
 	}
 	uri.Scheme = stun.SchemeTypeSTUN
 	return uri.String()
+}
+
+// Pion binds a STUN socket per eligible local address. A mapping from one
+// network says nothing about whether a second address can reach the peer.
+// Count actual IPv4 sources, not components or duplicate STUN responses.
+// Inspect only Pion's own local description. Do not guess from an obscured
+// related address or expect NAT on a separate IPv6 path.
+func missingIPv4Mapping(local string) bool {
+	hosts := make(map[netip.Addr]bool)
+	mapped := make(map[netip.Addr]bool)
+	for line := range strings.SplitSeq(local, "\n") {
+		if !strings.HasPrefix(line, "a=candidate:") {
+			continue
+		}
+		f := strings.Fields(line)
+		if len(f) < 8 || f[1] != "1" || !strings.EqualFold(f[2], "udp") || f[6] != "typ" {
+			continue
+		}
+		switch f[7] {
+		case "host":
+			if addr, err := netip.ParseAddr(f[4]); err == nil && addr.Is4() && addr.IsGlobalUnicast() {
+				hosts[addr] = true
+			}
+		case "srflx":
+			if len(f) >= 10 && f[8] == "raddr" {
+				if addr, err := netip.ParseAddr(f[9]); err == nil && addr.Is4() {
+					mapped[addr] = true
+				}
+			}
+		}
+	}
+	var present, missing bool
+	for addr := range hosts {
+		present = present || mapped[addr]
+		missing = missing || !mapped[addr]
+	}
+	return present && missing
 }
 
 // Answer starts one offer/answer exchange. The caller owns the peer and
@@ -117,6 +155,13 @@ func gatherAnswer(ctx context.Context, peer *webrtc.PeerConnection, gathered, ch
 		next := start.Add(hostWait)
 		if (mapped || !wantSTUN) && (relay || !wantTURN) {
 			next = time.Now().Add(settle)
+			// One IPv4 interface has responded but another may have lost
+			// its first Binding. Leave room for the 500 ms retry and a
+			// round trip. Completion still wins, even on a fast network.
+			retry := start.Add(700 * time.Millisecond)
+			if !restarting && mapped && wantSTUN && next.Before(retry) && missingIPv4Mapping(local.SDP) {
+				next = retry
+			}
 		} else if relay {
 			// With losses at 0 and 500 ms Pion sends Binding again at
 			// 1500 ms. On a long path 100 ms may not cover the reply.

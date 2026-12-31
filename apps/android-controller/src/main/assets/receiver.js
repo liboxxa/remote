@@ -625,6 +625,23 @@ function reportAudio(receiver, inbound) {
 
 class NoCandidatesError extends Error {}
 
+// Only use explicitly visible IPv4 addresses from our own local offer.
+// An mDNS name or a hidden raddr is not evidence of a missing mapping.
+function missingIPv4Mapping(sdp) {
+    const hosts = new Set();
+    const mapped = new Set();
+    for (const line of sdp.matchAll(/^a=candidate:\S+ 1 udp \d+ (\S+) \d+ typ (host|srflx)\b(?: raddr (\S+))?/gim)) {
+        if (line[2].toLowerCase() === 'srflx') {
+            if (line[3]) mapped.add(line[3]);
+        } else if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(line[1]) && !/^(?:0\.|127\.|169\.254\.)/.test(line[1])) {
+            hosts.add(line[1]);
+        }
+    }
+    let matches = 0;
+    for (const address of hosts) if (mapped.has(address)) matches++;
+    return matches > 0 && matches < hosts.size;
+}
+
 function localOffer(peer, deadlineMs, signal, restarting = false) {
     return new Promise((resolve, reject) => {
         const configuration = peer.getConfiguration();
@@ -684,7 +701,11 @@ function localOffer(peer, deadlineMs, signal, restarting = false) {
             const relayWait = udpTURN ? 1500 + Math.max(100, Math.min(400, now - start)) : 1600;
             const remaining = restarting ? (relay ? 950 : mapped ? 1400 : 1900)
                 : (relay ? relayWait : mapped ? 2500 : 3500);
-            const until = ready ? now + (restarting ? 180 : 300) : start + remaining;
+            let until = ready ? now + (restarting ? 180 : 300) : start + remaining;
+            if (ready && !restarting && !relayOnly && wantsReflexive && mapped && until < start + 700 &&
+                missingIPv4Mapping(peer.localDescription.sdp)) {
+                until = start + 700;
+            }
             if (until >= finishAt) return;
             finishAt = until;
             clearTimeout(settle);
