@@ -378,14 +378,12 @@ func (q *videoQuality) command(command string, now time.Time) {
 		return
 	}
 	if command == "keyframe" {
-		q.stableWindows = 0
-		if now.Sub(q.lastKeyframe) >= time.Second {
-			q.keyframe = true
-		}
+		q.requestKeyframeLocked(now)
 		return
 	}
 	stalled := (command == "stalled" || command == "stalled/1") && now.Sub(q.lastStallRescue) >= 5*time.Second
 	if q.modes&videoIndependent != 0 && ((command == "startup" && !q.startupReduced) || stalled) {
+		q.wakeEncoder()
 		q.startupReduced = true
 		q.stableWindows = 0
 		// Don't cycle straight back into a second freeze on the same device.
@@ -1092,9 +1090,16 @@ func (q *videoQuality) resolutionFrame(frame videoFrameInfo, duration time.Durat
 func (q *videoQuality) requestKeyframe(now time.Time) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	q.requestKeyframeLocked(now)
+}
+
+func (q *videoQuality) requestKeyframeLocked(now time.Time) {
 	q.stableWindows = 0
 	if now.Sub(q.lastKeyframe) >= time.Second {
 		q.keyframe = true
+		// RTCP PLI, recovery and manual refresh share one request. On
+		// a quiet desktop do not wait a full idle interval to issue it.
+		q.wakeEncoder()
 	}
 }
 

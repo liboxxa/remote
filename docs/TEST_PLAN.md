@@ -2,8 +2,8 @@
 
 ## 静止画面选档延迟
 
-1. 用 `go test -race -count=10 -run 'TestIdle(Profile|Wake)'` 在 `apps/windows-host/lan` 内验证首帧后自动节拍、连续合并、普通帧取消、写入阻塞、固定帧率与停止采集。测试只用虚拟时钟和内存管道。
-2. 设 `REMOTE_TEST_NVENC` 为刚构建的编码器完整路径，在根目录运行 `go test -count=2 -v -run '^TestIdleNativeProfileRoundTrip$' ./apps/windows-host/lan`。生成静止图案，五次选档到生效状态的中位数应小于 170 ms。只选此合成用例。
+1. 用 `go test -race -count=10 -run 'TestIdle(Profile|Wake|Refresh)'` 在 `apps/windows-host/lan` 内验证首帧后自动节拍、连续合并、普通帧取消、写入阻塞、固定帧率、停止采集和请求刷新冷却期。测试只用虚拟时钟和内存管道。
+2. 设 `REMOTE_TEST_NVENC` 为刚构建的编码器完整路径，在根目录运行 `go test -count=2 -v -run '^TestIdleNativeProfileRoundTrip$' ./apps/windows-host/lan`。生成静止图案，五次选档到生效状态的中位数应小于 170 ms。再等一帧静止画面，10 ms 后请求刷新，应在 200 ms 内收到 IDR。只选此合成用例。
 3. 运行 `python scripts/Test-NvencStream.py --encoder <编码器> --idle --idle-profile --stable-gop` 和 `python scripts/Test-NvencStream.py --encoder <编码器> --idle-profile --software`。核对唤醒与设档分离、码率生效、没有额外强制 IDR、自动节拍复原，以及稳定与恢复状态下的周期关键帧。
 
 ## 位置回报与输入释放

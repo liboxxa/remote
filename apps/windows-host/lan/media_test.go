@@ -63,6 +63,40 @@ func TestIdleProfileChangeWakesOnlyItsEncoder(t *testing.T) {
 	})
 }
 
+func TestIdleRefreshWakeHonorsKeyframeCooldown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q := newVideoQuality()
+		q.settingsFrame(2, 2, videoIndependent|videoResize)
+		var output bytes.Buffer
+		w := q.attachEncoder(&output)
+		defer q.detachEncoder(w)
+		w.onFrame(true)
+		verify := func(want string, requested bool) {
+			t.Helper()
+			time.Sleep(50 * time.Millisecond)
+			synctest.Wait()
+			if got := q.takeKeyframe(time.Now()); got != requested || output.String() != want {
+				t.Fatalf("wake %q, keyframe %v, want %q / %v", output.String(), got, want, requested)
+			}
+			w.onFrame(true)
+		}
+		q.requestKeyframe(time.Now())
+		q.command("keyframe", time.Now())
+		verify("w", true)
+		q.command("keyframe", time.Now())
+		q.requestKeyframe(time.Now())
+		verify("w", false)
+		time.Sleep(time.Second)
+		q.command("keyframe", time.Now())
+		verify("ww", true)
+		time.Sleep(6 * time.Second)
+		q.command("stalled/1", time.Now())
+		verify("www", true)
+		q.command("stalled/1", time.Now())
+		verify("www", false)
+	})
+}
+
 type gatedCommandPipe struct {
 	bytes.Buffer
 	ready chan struct{}
@@ -123,6 +157,14 @@ func TestIdleNativeProfileRoundTrip(t *testing.T) {
 	source := processEncoder(exe, io.Discard, "--stream-test-idle")(videoIndependent|videoResize, q, status)
 	go func() {
 		done <- source(ctx, func(sample media.Sample) error {
+			// Emit before "quiet" so a coincident periodic IDR cannot
+			// satisfy the next request.
+			for _, nal := range bytes.Split(sample.Data, []byte{0, 0, 1}) {
+				if len(nal) > 0 && nal[0]&31 == 5 {
+					emit("idr")
+					break
+				}
+			}
 			if frame, ok := sample.Metadata.(videoFrameInfo); ok && frame.gap >= 150*time.Millisecond {
 				emit("quiet")
 			}
@@ -166,6 +208,16 @@ func TestIdleNativeProfileRoundTrip(t *testing.T) {
 	slices.Sort(elapsed)
 	if elapsed[len(elapsed)/2] >= 170*time.Millisecond {
 		t.Fatal("profile edits waited on idle pacing")
+	}
+	await("quiet")
+	time.Sleep(10 * time.Millisecond)
+	start := time.Now()
+	q.requestKeyframe(start)
+	await("idr")
+	if delay := time.Since(start); delay >= 200*time.Millisecond {
+		t.Fatalf("keyframe waited on idle pacing: %v", delay)
+	} else {
+		t.Logf("refresh request to idle IDR: %v", delay)
 	}
 }
 
