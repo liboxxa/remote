@@ -34,9 +34,9 @@ def fixture(executable, env, *options):
 
 def verify(args, route):
     address = str(args.address)
-    env = dict(os.environ, ROMATE_ENROLLMENT_TOKEN=secrets.token_urlsafe(32), ROMATE_SIGNUP_TOKEN="",
-               ROMATE_TURN_URLS="", ROMATE_STUN_URLS="", ROMATE_TURN_SECRET="")
-    for name in ("ROMATE_ENROLLMENT_TOKEN_FILE", "ROMATE_SIGNUP_TOKEN_FILE", "ROMATE_TURN_SECRET_FILE"):
+    env = dict(os.environ, REMOTE_ENROLLMENT_TOKEN=secrets.token_urlsafe(32), REMOTE_SIGNUP_TOKEN="",
+               REMOTE_TURN_URLS="", REMOTE_STUN_URLS="", REMOTE_TURN_SECRET="")
+    for name in ("REMOTE_ENROLLMENT_TOKEN_FILE", "REMOTE_SIGNUP_TOKEN_FILE", "REMOTE_TURN_SECRET_FILE"):
         env.pop(name, None)
     with tempfile.TemporaryDirectory(prefix="ice-recovery-", dir=ROOT / "out") as folder, ExitStack() as stack:
         certificate = subprocess.check_output(["pwsh", "-NoProfile", "-File",
@@ -45,8 +45,8 @@ def verify(args, route):
         options = ["--wifi-roam" if args.wifi_roam else "--restart-ports"]
         if route != "direct":
             port = available_port(address)
-            env.update(ROMATE_TURN_URLS=f"turn:{address}:{port}?transport={route}",
-                       ROMATE_TURN_SECRET=secrets.token_urlsafe(32))
+            env.update(REMOTE_TURN_URLS=f"turn:{address}:{port}?transport={route}",
+                       REMOTE_TURN_SECRET=secrets.token_urlsafe(32))
             relay = stack.enter_context(fixture(args.relay, env, "-listen", f"{address}:{port}"))
             if not args.wifi_roam:
                 options = ["--select-relay" if args.manual_route else "--restart-relay", route]
@@ -73,16 +73,16 @@ def verify(args, route):
         print(f"Testing {route} recovery on the isolated emulator", flush=True)
         subprocess.run([sys.executable, "-u", str(ROOT / "scripts/Test-LanEmulator.py"), "--serial", args.serial,
             "--desktop", "--signal", f"https://{endpoint}", "--signal-ca", certificate, "--expect-path", "direct",
-            "--host", str(args.native / "romate-lan-host.exe"),
-            "--encoder", str(args.native / "romate-nvenc-probe.exe"), *options], env=env, check=True)
+            "--host", str(args.native / "remote-lan-host.exe"),
+            "--encoder", str(args.native / "remote-nvenc-probe.exe"), *options], env=env, check=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--address", required=True, type=ipaddress.IPv4Address)
     parser.add_argument("--native", type=Path, default=ROOT / "out/windows/Release")
-    parser.add_argument("--signaling", type=Path, default=ROOT / "out/windows/Release/romate-signaling.exe")
-    parser.add_argument("--relay", type=Path, default=ROOT / "out/windows/Release/romate-test-turn.exe")
+    parser.add_argument("--signaling", type=Path, default=ROOT / "out/windows/Release/remote-signaling.exe")
+    parser.add_argument("--relay", type=Path, default=ROOT / "out/windows/Release/remote-test-turn.exe")
     parser.add_argument("--serial", default="emulator-5586")
     parser.add_argument("--route", choices=("direct", "udp", "tcp", "all"), default="all")
     parser.add_argument("--synthetic", action="store_true", help="use synthetic moving text and an inert input device")
@@ -99,8 +99,8 @@ def main():
     if not any(args.address in ipaddress.ip_network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")):
         parser.error("Use a local private IPv4 address reachable from the test emulator")
     if not args.serial.startswith("emulator-") or subprocess.check_output(
-            ["adb", "-s", args.serial, "emu", "avd", "name"], timeout=8, text=True).splitlines()[0] != "RomateLanApi35":
-        parser.error("Use the dedicated RomateLanApi35 test AVD")
+            ["adb", "-s", args.serial, "emu", "avd", "name"], timeout=8, text=True).splitlines()[0] != "RemoteLanApi35":
+        parser.error("Use the dedicated RemoteLanApi35 test AVD")
     routes = ("udp", "tcp") if args.manual_route else ("direct", "udp", "tcp")
     for route in (routes if args.route == "all" else (args.route,)):
         verify(args, route)

@@ -22,9 +22,9 @@ func TestTapDurationOnlyForInstantStationaryClick(t *testing.T) {
 // Explicit opt-in: briefly moves the cursor on the interactive desktop, never
 // clicks, and restores its original position. Run with mixed display scaling.
 func TestWindowsMixedDPICursorRoundTrip(t *testing.T) {
-	encoder := os.Getenv("ROMATE_TEST_NVENC")
-	if encoder == "" || os.Getenv("ROMATE_TEST_POINTER") != "1" {
-		t.Skip("set ROMATE_TEST_POINTER=1 and ROMATE_TEST_NVENC for the supervised cursor test")
+	encoder := os.Getenv("REMOTE_TEST_NVENC")
+	if encoder == "" || os.Getenv("REMOTE_TEST_POINTER") != "1" {
+		t.Skip("set REMOTE_TEST_POINTER=1 and REMOTE_TEST_NVENC for the supervised cursor test")
 	}
 	displays := enumerateDisplays(t.Context(), encoder)
 	if len(displays) == 0 {
@@ -65,9 +65,9 @@ func TestWindowsMixedDPICursorRoundTrip(t *testing.T) {
 }
 
 func TestWindowsDisplayPointMatchesActiveMonitor(t *testing.T) {
-	encoder := os.Getenv("ROMATE_TEST_NVENC")
+	encoder := os.Getenv("REMOTE_TEST_NVENC")
 	if encoder == "" {
-		t.Skip("set ROMATE_TEST_NVENC to verify the current Windows display geometry")
+		t.Skip("set REMOTE_TEST_NVENC to verify the current Windows display geometry")
 	}
 	displays := enumerateDisplays(t.Context(), encoder)
 	if len(displays) == 0 {

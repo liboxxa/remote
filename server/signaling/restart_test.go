@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"romate/internal/rendezvous"
+	"remote/internal/rendezvous"
 )
 
 func TestRestartLeaseAndRoundOverTLS(t *testing.T) {

@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"romate/internal/rendezvous"
+	"remote/internal/rendezvous"
 )
 
 const capacity = 256

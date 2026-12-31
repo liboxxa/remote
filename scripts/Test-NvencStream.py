@@ -25,9 +25,9 @@ def verify_preparation(encoder):
     peek.argtypes = [wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD, wintypes.LPVOID,
                      ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID]
     peek.restype = wintypes.BOOL
-    env = {k: v for k, v in os.environ.items() if not k.startswith("ROMATE_VIDEO_")}
-    env.update(ROMATE_VIDEO_FHD="1", ROMATE_VIDEO_SETTINGS="1", ROMATE_VIDEO_RESOLUTION="1",
-               ROMATE_VIDEO_AV1_CAP="1", ROMATE_VIDEO_HEVC_CAP="1")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("REMOTE_VIDEO_")}
+    env.update(REMOTE_VIDEO_FHD="1", REMOTE_VIDEO_SETTINGS="1", REMOTE_VIDEO_RESOLUTION="1",
+               REMOTE_VIDEO_AV1_CAP="1", REMOTE_VIDEO_HEVC_CAP="1")
     for command in (None, b"RMxx\x00", b"RMG1\x10", b"RMG1\x00", b"RMG1\x0f"):
         with subprocess.Popen([str(encoder), "--stream-test-motion-text", "--prepare"], env=env,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0) as child:
@@ -68,7 +68,7 @@ def verify_preparation(encoder):
 
 def verify(encoder):
     with subprocess.Popen([str(encoder), "--stream-test-pattern"],
-                          env={**os.environ, "ROMATE_VIDEO_HFR": "0", "ROMATE_VIDEO_FHD": "0"},
+                          env={**os.environ, "REMOTE_VIDEO_HFR": "0", "REMOTE_VIDEO_FHD": "0"},
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         watchdog = threading.Timer(15, child.terminate)
         watchdog.start()
@@ -120,8 +120,8 @@ def text_frame(child):
 
 
 def verify_network_budget(encoder):
-    env = {k: v for k, v in os.environ.items() if not k.startswith("ROMATE_VIDEO_")}
-    env.update(ROMATE_VIDEO_SETTINGS="1", ROMATE_VIDEO_FHD="1")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("REMOTE_VIDEO_")}
+    env.update(REMOTE_VIDEO_SETTINGS="1", REMOTE_VIDEO_FHD="1")
     with subprocess.Popen([str(encoder), "--stream-test-motion-text"], env=env,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         watchdog = threading.Timer(15, child.kill)
@@ -149,8 +149,8 @@ def verify_network_budget(encoder):
 
 
 def verify_stable_gop(encoder):
-    env = {k: v for k, v in os.environ.items() if not k.startswith("ROMATE_VIDEO_")}
-    env.update(ROMATE_VIDEO_SETTINGS="1", ROMATE_VIDEO_FHD="1")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("REMOTE_VIDEO_")}
+    env.update(REMOTE_VIDEO_SETTINGS="1", REMOTE_VIDEO_FHD="1")
     for stable in (False, True):
         with subprocess.Popen([str(encoder), "--stream-test-motion-text"], env=env,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
@@ -188,7 +188,7 @@ def verify_stable_gop(encoder):
                 watchdog.cancel()
                 child.terminate()
 
-    env["ROMATE_VIDEO_IDLE"] = "1"
+    env["REMOTE_VIDEO_IDLE"] = "1"
     with subprocess.Popen([str(encoder), "--stream-test-text"], env=env,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         watchdog = threading.Timer(26, child.kill)
@@ -217,8 +217,8 @@ def verify_stable_gop(encoder):
 
 
 def verify_rate_change(encoder):
-    env = {**os.environ, "ROMATE_VIDEO_FHD": "1", "ROMATE_VIDEO_HFR": "0", "ROMATE_VIDEO_SETTINGS": "1",
-           "ROMATE_VIDEO_RESOLUTION": "0", "ROMATE_VIDEO_UHD": "0", "ROMATE_VIDEO_QHD": "0"}
+    env = {**os.environ, "REMOTE_VIDEO_FHD": "1", "REMOTE_VIDEO_HFR": "0", "REMOTE_VIDEO_SETTINGS": "1",
+           "REMOTE_VIDEO_RESOLUTION": "0", "REMOTE_VIDEO_UHD": "0", "REMOTE_VIDEO_QHD": "0"}
     with subprocess.Popen([str(encoder), "--stream-test-text"], env=env,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         watchdog = threading.Timer(12, child.terminate)
@@ -246,8 +246,8 @@ def verify_rate_change(encoder):
 
 
 def verify_software(encoder):
-    environment = {**os.environ, "ROMATE_VIDEO_SOFTWARE": "1", "ROMATE_VIDEO_FHD": "1",
-                   "ROMATE_VIDEO_SETTINGS": "1", "ROMATE_VIDEO_RESOLUTION": "0"}
+    environment = {**os.environ, "REMOTE_VIDEO_SOFTWARE": "1", "REMOTE_VIDEO_FHD": "1",
+                   "REMOTE_VIDEO_SETTINGS": "1", "REMOTE_VIDEO_RESOLUTION": "0"}
     with subprocess.Popen([str(encoder), "--stream-test-pattern"], env=environment,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         watchdog = threading.Timer(15, child.terminate)
@@ -295,11 +295,11 @@ def verify_full_resolution(encoder, high_refresh, independent=False, software=Fa
     selected = 3 if high_refresh else 4
     level = 0x33 if high_refresh else 0x2a
     magic = b"RMA6" if independent else b"RMA3" if high_refresh else b"RMA4"
-    environment = {**os.environ, "ROMATE_VIDEO_HFR": str(int(high_refresh)),
-                   "ROMATE_VIDEO_FHD": str(int(not high_refresh)),
-                   "ROMATE_VIDEO_QHD": str(int(high_refresh and independent)),
-                   "ROMATE_VIDEO_RESOLUTION": "0",
-                   "ROMATE_VIDEO_SETTINGS": str(int(independent)), "ROMATE_VIDEO_SOFTWARE": str(int(software))}
+    environment = {**os.environ, "REMOTE_VIDEO_HFR": str(int(high_refresh)),
+                   "REMOTE_VIDEO_FHD": str(int(not high_refresh)),
+                   "REMOTE_VIDEO_QHD": str(int(high_refresh and independent)),
+                   "REMOTE_VIDEO_RESOLUTION": "0",
+                   "REMOTE_VIDEO_SETTINGS": str(int(independent)), "REMOTE_VIDEO_SOFTWARE": str(int(software))}
     with subprocess.Popen([str(encoder), "--stream-test-pattern"], env=environment,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         watchdog = threading.Timer(30 if shared_cpu else 15, child.terminate)
@@ -377,8 +377,8 @@ def verify_pipe_jitter(encoder):
     frequency = ctypes.c_longlong()
     if not ctypes.windll.kernel32.QueryPerformanceFrequency(ctypes.byref(frequency)) or frequency.value <= 0:
         raise RuntimeError("No performance counter frequency")
-    environment = {**os.environ, "ROMATE_VIDEO_SETTINGS": "1", "ROMATE_VIDEO_RESOLUTION": "1",
-                   "ROMATE_VIDEO_UHD": "1", "ROMATE_VIDEO_UHD60": "1", "ROMATE_VIDEO_CAPTURE_CLOCK": "1"}
+    environment = {**os.environ, "REMOTE_VIDEO_SETTINGS": "1", "REMOTE_VIDEO_RESOLUTION": "1",
+                   "REMOTE_VIDEO_UHD": "1", "REMOTE_VIDEO_UHD60": "1", "REMOTE_VIDEO_CAPTURE_CLOCK": "1"}
     stalls = {30: 53, 80: 57, 125: 52, 165: 64, 210: 110, 270: 88, 330: 55, 370: 52}
     with subprocess.Popen([str(encoder), "--stream-test-pattern"], env=environment,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
@@ -420,9 +420,9 @@ def verify_pipe_jitter(encoder):
 
 
 def verify_slow_pipe(encoder, software):
-    environment = {**os.environ, "ROMATE_VIDEO_SOFTWARE": str(int(software)), "ROMATE_VIDEO_FHD": "1",
-                   "ROMATE_VIDEO_HFR": "0", "ROMATE_VIDEO_SETTINGS": "1", "ROMATE_VIDEO_RESOLUTION": "0",
-                   "ROMATE_VIDEO_UHD": "0", "ROMATE_VIDEO_QHD": "0"}
+    environment = {**os.environ, "REMOTE_VIDEO_SOFTWARE": str(int(software)), "REMOTE_VIDEO_FHD": "1",
+                   "REMOTE_VIDEO_HFR": "0", "REMOTE_VIDEO_SETTINGS": "1", "REMOTE_VIDEO_RESOLUTION": "0",
+                   "REMOTE_VIDEO_UHD": "0", "REMOTE_VIDEO_QHD": "0"}
     with subprocess.Popen([str(encoder), "--stream-test-pattern"], env=environment,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         watchdog = threading.Timer(20, child.kill)
@@ -465,7 +465,7 @@ def verify_slow_pipe(encoder, software):
 
 
 def verify_idle(encoder):
-    environment = {**os.environ, "ROMATE_VIDEO_IDLE": "1", "ROMATE_VIDEO_HFR": "0", "ROMATE_VIDEO_FHD": "0"}
+    environment = {**os.environ, "REMOTE_VIDEO_IDLE": "1", "REMOTE_VIDEO_HFR": "0", "REMOTE_VIDEO_FHD": "0"}
     with subprocess.Popen([str(encoder), "--stream-test-idle"], env=environment,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         watchdog = threading.Timer(15, child.terminate)
@@ -582,8 +582,8 @@ def baseline_h264_size(access_unit, level=51):
 
 
 def verify_uhd(encoder):
-    environment = {**os.environ, "ROMATE_VIDEO_SETTINGS": "1", "ROMATE_VIDEO_UHD": "1",
-                   "ROMATE_VIDEO_HFR": "1", "ROMATE_VIDEO_FHD": "1"}
+    environment = {**os.environ, "REMOTE_VIDEO_SETTINGS": "1", "REMOTE_VIDEO_UHD": "1",
+                   "REMOTE_VIDEO_HFR": "1", "REMOTE_VIDEO_FHD": "1"}
     with subprocess.Popen([str(encoder), "--stream-test-pattern"], env=environment,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         watchdog = threading.Timer(20, child.terminate)
@@ -615,9 +615,9 @@ def verify_uhd(encoder):
 
 
 def verify_resolution_switch(encoder, software=False, full_hd=False, compact=False):
-    environment = {**os.environ, "ROMATE_VIDEO_SETTINGS": "1", "ROMATE_VIDEO_RESOLUTION": "1",
-                   "ROMATE_VIDEO_COMPACT": str(int(compact)), "ROMATE_VIDEO_UHD": str(int(not software and not full_hd)),
-                   "ROMATE_VIDEO_SOFTWARE": str(int(software)), "ROMATE_VIDEO_FHD": str(int(full_hd))}
+    environment = {**os.environ, "REMOTE_VIDEO_SETTINGS": "1", "REMOTE_VIDEO_RESOLUTION": "1",
+                   "REMOTE_VIDEO_COMPACT": str(int(compact)), "REMOTE_VIDEO_UHD": str(int(not software and not full_hd)),
+                   "REMOTE_VIDEO_SOFTWARE": str(int(software)), "REMOTE_VIDEO_FHD": str(int(full_hd))}
     with subprocess.Popen([str(encoder), "--stream-test-pattern"], env=environment,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         watchdog = threading.Timer(15, child.terminate)
@@ -669,10 +669,10 @@ def verify_resolution_switch(encoder, software=False, full_hd=False, compact=Fal
 def verify_large_60(encoder, uhd, tall=False):
     width, height = (3840, 2160) if uhd else (2560, 1600 if tall else 1440)
     flag, level = (8 | 64, 52) if uhd else (32, 51)
-    environment = {**os.environ, "ROMATE_VIDEO_SETTINGS": "1", "ROMATE_VIDEO_RESOLUTION": "0",
-                   "ROMATE_VIDEO_QHD1600": str(int(tall)),
-                   "ROMATE_VIDEO_QHD": str(int(not uhd)), "ROMATE_VIDEO_UHD": str(int(uhd)),
-                   "ROMATE_VIDEO_UHD60": str(int(uhd))}
+    environment = {**os.environ, "REMOTE_VIDEO_SETTINGS": "1", "REMOTE_VIDEO_RESOLUTION": "0",
+                   "REMOTE_VIDEO_QHD1600": str(int(tall)),
+                   "REMOTE_VIDEO_QHD": str(int(not uhd)), "REMOTE_VIDEO_UHD": str(int(uhd)),
+                   "REMOTE_VIDEO_UHD60": str(int(uhd))}
     with subprocess.Popen([str(encoder), "--stream-test-pattern"], env=environment,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         watchdog = threading.Timer(20, child.terminate)
@@ -717,11 +717,11 @@ def verify_large_120(encoder, software, height):
     uhd = height == 2160
     width, level, flags = (3840, 60, 8 | 64 | 512) if uhd else (2560, 52, 32 | 1024)
     size = f"{width}x{height}"
-    environment = {**os.environ, "ROMATE_VIDEO_SETTINGS": "1", "ROMATE_VIDEO_HFR": "1",
-                   "ROMATE_VIDEO_QHD": "1", "ROMATE_VIDEO_QHD120": "1",
-                   "ROMATE_VIDEO_QHD1600": str(int(height == 1600)), "ROMATE_VIDEO_QHD1600_120": str(int(height == 1600)),
-                   "ROMATE_VIDEO_UHD": str(int(uhd)), "ROMATE_VIDEO_UHD60": str(int(uhd)), "ROMATE_VIDEO_UHD120": str(int(uhd)),
-                   "ROMATE_VIDEO_RESOLUTION": "0", "ROMATE_VIDEO_SOFTWARE": str(int(software))}
+    environment = {**os.environ, "REMOTE_VIDEO_SETTINGS": "1", "REMOTE_VIDEO_HFR": "1",
+                   "REMOTE_VIDEO_QHD": "1", "REMOTE_VIDEO_QHD120": "1",
+                   "REMOTE_VIDEO_QHD1600": str(int(height == 1600)), "REMOTE_VIDEO_QHD1600_120": str(int(height == 1600)),
+                   "REMOTE_VIDEO_UHD": str(int(uhd)), "REMOTE_VIDEO_UHD60": str(int(uhd)), "REMOTE_VIDEO_UHD120": str(int(uhd)),
+                   "REMOTE_VIDEO_RESOLUTION": "0", "REMOTE_VIDEO_SOFTWARE": str(int(software))}
     with subprocess.Popen([str(encoder), "--stream-test-pattern"], env=environment,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         watchdog = threading.Timer(30, child.kill)
@@ -762,7 +762,7 @@ def verify_large_120(encoder, software, height):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Verify requested H.264 keyframes on Windows NVENC hardware")
-    parser.add_argument("--encoder", type=Path, default=Path("out/windows/Release/romate-nvenc-probe.exe"))
+    parser.add_argument("--encoder", type=Path, default=Path("out/windows/Release/remote-nvenc-probe.exe"))
     parser.add_argument("--prepare", action="store_true", help="verify device preparation, cancellation and explicit release")
     parser.add_argument("--high-refresh", action="store_true", help="also verify live 1920x1080 switching to 120 FPS")
     parser.add_argument("--full-hd60", action="store_true", help="also verify live 1920x1080 switching to 60 FPS")

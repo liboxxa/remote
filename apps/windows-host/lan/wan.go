@@ -17,7 +17,8 @@ import (
 
 	"github.com/pion/webrtc/v4"
 
-	"romate/internal/rendezvous"
+	"remote/internal/configenv"
+	"remote/internal/rendezvous"
 )
 
 const declinedAnswer = "ROMATE2:DECLINED"
@@ -28,18 +29,18 @@ func runWAN(parent context.Context, endpoint, ca string, sources sessionSources,
 	if err != nil {
 		return err
 	}
-	enrollment := os.Getenv("ROMATE_ENROLLMENT_TOKEN")
-	deviceToken := os.Getenv("ROMATE_DEVICE_TOKEN")
+	enrollment := configenv.Get("REMOTE_ENROLLMENT_TOKEN")
+	deviceToken := configenv.Get("REMOTE_DEVICE_TOKEN")
 	if device != nil && device.registration != "" {
 		deviceToken = device.registration
 	}
 	if deviceToken != "" {
 		if _, _, ok := rendezvous.SplitDeviceToken(deviceToken); !ok || device == nil {
-			return errors.New("ROMATE_DEVICE_TOKEN must be a registered host credential, with -device-dir configured")
+			return errors.New("REMOTE_DEVICE_TOKEN must be a registered host credential, with -device-dir configured")
 		}
 		enrollment = deviceToken
 	} else if !rendezvous.ValidToken(enrollment, 32) {
-		return errors.New("ROMATE_ENROLLMENT_TOKEN must contain the signaling service enrollment token")
+		return errors.New("REMOTE_ENROLLMENT_TOKEN must contain the signaling service enrollment token")
 	}
 	if directory && (deviceToken == "" || device.mode != rendezvous.DirectoryMode) {
 		return errors.New("-directory requires a registered host credential and an existing device identity in bound mode")
@@ -131,7 +132,7 @@ func runWANRoom(parent context.Context, client rendezvous.Client, enrollment, pi
 	} else {
 		code := invitation.Code(client.Origin, pin)
 		if device != nil {
-			code = "romate3" + strings.TrimPrefix(code, "romate2") + " " + device.id + " " + device.mode
+			code = "remote3" + strings.TrimPrefix(code, "remote2") + " " + device.id + " " + device.mode
 		}
 		if report == nil {
 			announce(pattern)

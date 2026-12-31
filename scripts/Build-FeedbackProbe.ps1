@@ -62,16 +62,16 @@ if (!$AndroidOnly) {
     foreach ($sourceName in 'mouseless_desktop.cpp', 'desktop_stream.cpp') {
         Set-FixtureText $cmakeFile "../../scripts/fixtures/$sourceName" ('"' + $fixtures + '/' + $sourceName + '"')
     }
-    & $CMake -S $native.FullName -B $build -G 'Visual Studio 17 2022' -A x64 "-DROMATE_NVENC_INCLUDE_DIR=$NvencHeaders" | Out-Host
+    & $CMake -S $native.FullName -B $build -G 'Visual Studio 17 2022' -A x64 "-DREMOTE_NVENC_INCLUDE_DIR=$NvencHeaders" | Out-Host
     if ($LASTEXITCODE) { throw 'Could not configure the isolated encoder build.' }
-    & $CMake --build $build --config Release --target romate-nvenc-probe | Out-Host
+    & $CMake --build $build --config Release --target remote-nvenc-probe | Out-Host
     if ($LASTEXITCODE) { throw 'Could not build the isolated encoder.' }
-    $encoder = Join-Path $build 'Release/romate-nvenc-probe.exe'
+    $encoder = Join-Path $build 'Release/remote-nvenc-probe.exe'
 }
 if (!$EncoderOnly) {
     $staging = New-Item -Type Directory -Path (Join-Path $lab.FullName 'apps/android-controller')
     Copy-Item -LiteralPath "$root/apps/android-controller/src" -Destination $staging.FullName -Recurse
-    $bridge = Join-Path $staging.FullName 'src/main/java/org/romate/probe/ControllerActivity.java'
+    $bridge = Join-Path $staging.FullName 'src/main/java/org/remote/probe/ControllerActivity.java'
     $testVersion = '0.1-feedback-test'
     if ($TouchMarkers) {
         # Select absolute touch before the first frame in the test APK only.
@@ -84,23 +84,23 @@ if (!$EncoderOnly) {
 private final class ReceiverBridge {
     @JavascriptInterface public void testRouteTiming(String data) {
         if (data != null && data.length() <= 480 && data.matches("[a-z0-9=,]+")) {
-            android.util.Log.i("RomateRoute", data);
+            android.util.Log.i("RemoteRoute", data);
         }
     }
     @JavascriptInterface public void testRepair(int mode, int incoming, int discarded, int nack) {
-        android.util.Log.i("RomateRepair", mode + " " + incoming + " " + discarded + " " + nack);
+        android.util.Log.i("RemoteRepair", mode + " " + incoming + " " + discarded + " " + nack);
     }
     @JavascriptInterface public void testVideoFormats(boolean high, boolean hevc, boolean av1, boolean fec) {
-        android.util.Log.i("RomateLab", "WebRTC high=" + high + " hevc=" + hevc + " av1=" + av1 + " fec=" + fec);
+        android.util.Log.i("RemoteLab", "WebRTC high=" + high + " hevc=" + hevc + " av1=" + av1 + " fec=" + fec);
     }
     @JavascriptInterface public void testStamp(double stamp, double at) {
         if (stamp >= 0 && stamp <= 4294967295L && Double.isFinite(at)) {
-            android.util.Log.i("RomateMarker", "4 " + Math.round(stamp) + " " + Math.round(at));
+            android.util.Log.i("RemoteMarker", "4 " + Math.round(stamp) + " " + Math.round(at));
         }
     }
     @JavascriptInterface public void testMarker(int kind, int code, double sample) {
         if ((kind >= 0 && kind <= 3 || kind >= 5 && kind <= 7) && code >= 0 && code < 16 && Double.isFinite(sample)) {
-            android.util.Log.i("RomateMarker", kind + " " + code + " " + Math.round(sample));
+            android.util.Log.i("RemoteMarker", kind + " " + code + " " + Math.round(sample));
         }
     }
 '@
@@ -110,11 +110,11 @@ private final class ReceiverBridge {
     # only for a cursor packet already matched by the product logic.
     $clickReply = 'clickReplies.push({ at, ms: Math.round(ms) });'
     if ([IO.File]::ReadAllText($inputScript).Contains($clickReply)) {
-        Set-FixtureText $inputScript $clickReply ($clickReply + ' RomateLink.testMarker(6, 0, ms);')
+        Set-FixtureText $inputScript $clickReply ($clickReply + ' RemoteLink.testMarker(6, 0, ms);')
     }
     $picture = 'sample.row.ms = Math.round(ms);'
     if ([IO.File]::ReadAllText($inputScript).Contains($picture)) {
-        Set-FixtureText $inputScript $picture ('{ ' + $picture + ' RomateLink.testMarker(7, sample.row.exact ? 1 : 0, ms); }')
+        Set-FixtureText $inputScript $picture ('{ ' + $picture + ' RemoteLink.testMarker(7, sample.row.exact ? 1 : 0, ms); }')
     }
     if ($RouteTiming) {
         $handoff = Join-Path $staging.FullName 'src/main/assets/handoff.js'
@@ -147,7 +147,7 @@ function testRouteTime(stage) {
     if (stage === 'commit') {
         const sample = routeSample = { start: t, log: new Map() };
         setTimeout(() => {
-            RomateLink.testRouteTiming([...sample.log].map(([name, ms]) => name + '=' + ms).join(','));
+            RemoteLink.testRouteTiming([...sample.log].map(([name, ms]) => name + '=' + ms).join(','));
             if (sample === routeSample) routeSample = null;
         }, 3200);
     }

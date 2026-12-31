@@ -1,4 +1,4 @@
-param([string]$Probe = (Join-Path $PSScriptRoot '../out/windows/Release/romate-probe.exe'))
+param([string]$Probe = (Join-Path $PSScriptRoot '../out/windows/Release/remote-probe.exe'))
 
 $ErrorActionPreference = 'Stop'
 $run = [Guid]::NewGuid().ToString('N')

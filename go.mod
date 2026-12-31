@@ -1,4 +1,4 @@
-module romate
+module remote
 
 go 1.25.0
 

@@ -26,7 +26,7 @@ import (
 	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media/samplebuilder"
 
-	"romate/internal/rendezvous"
+	"remote/internal/rendezvous"
 )
 
 func main() {
@@ -59,7 +59,7 @@ func run() error {
 		return errors.New("missing one-use invite")
 	}
 	fields := strings.Fields(line)
-	if len(fields) != 5 || fields[0] != "romate-view" || fields[1] != origin.String() || fields[4] != hex.EncodeToString(fingerprint[:]) || !rendezvous.ValidToken(fields[2], 16) {
+	if len(fields) != 5 || fields[0] != "remote-view" || fields[1] != origin.String() || fields[4] != hex.EncodeToString(fingerprint[:]) || !rendezvous.ValidToken(fields[2], 16) {
 		return errors.New("unexpected invitation")
 	}
 	seed, err := base64.RawURLEncoding.DecodeString(fields[3])

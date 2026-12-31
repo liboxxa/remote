@@ -247,30 +247,30 @@ func launchMedia(ctx context.Context, executable string, diagnostics io.Writer, 
 		if modes&videoFullHD != 0 {
 			fullHD = "1"
 		}
-		process.Env = append(process.Environ(), "ROMATE_VIDEO_HFR="+highRefresh, "ROMATE_VIDEO_FHD="+fullHD, "ROMATE_VIDEO_IDLE=1")
+		process.Env = append(process.Environ(), "REMOTE_VIDEO_HFR="+highRefresh, "REMOTE_VIDEO_FHD="+fullHD, "REMOTE_VIDEO_IDLE=1")
 		switch {
 		case quality.forceGDI:
-			process.Env = append(process.Env, "ROMATE_VIDEO_GDI=1")
+			process.Env = append(process.Env, "REMOTE_VIDEO_GDI=1")
 		case quality.failedBackend == nvencFailureExit:
-			process.Env = append(process.Env, "ROMATE_VIDEO_MF=1")
+			process.Env = append(process.Env, "REMOTE_VIDEO_MF=1")
 		case quality.failedBackend == mfHardwareFailureExit:
-			process.Env = append(process.Env, "ROMATE_VIDEO_SOFTWARE=1")
+			process.Env = append(process.Env, "REMOTE_VIDEO_SOFTWARE=1")
 		}
 		if modes&videoEmbeddedCursor != 0 {
-			process.Env = append(process.Env, "ROMATE_VIDEO_CURSOR=1")
+			process.Env = append(process.Env, "REMOTE_VIDEO_CURSOR=1")
 		} else {
-			process.Env = append(process.Env, "ROMATE_VIDEO_CURSOR=0")
+			process.Env = append(process.Env, "REMOTE_VIDEO_CURSOR=0")
 		}
 		if modes&videoIndependent != 0 {
-			process.Env = append(process.Env, "ROMATE_VIDEO_SETTINGS=1")
+			process.Env = append(process.Env, "REMOTE_VIDEO_SETTINGS=1")
 		} else {
-			process.Env = append(process.Env, "ROMATE_VIDEO_SETTINGS=0")
+			process.Env = append(process.Env, "REMOTE_VIDEO_SETTINGS=0")
 		}
 		uhd := "0"
 		if modes&videoUltraHD != 0 {
 			uhd = "1"
 		}
-		process.Env = append(process.Env, "ROMATE_VIDEO_UHD="+uhd)
+		process.Env = append(process.Env, "REMOTE_VIDEO_UHD="+uhd)
 		quadHD, ultraHD60 := "0", "0"
 		if modes&videoQuadHD != 0 {
 			quadHD = "1"
@@ -278,17 +278,17 @@ func launchMedia(ctx context.Context, executable string, diagnostics io.Writer, 
 		if modes&videoUltraHD60 != 0 {
 			ultraHD60 = "1"
 		}
-		process.Env = append(process.Env, "ROMATE_VIDEO_QHD="+quadHD, "ROMATE_VIDEO_UHD60="+ultraHD60)
+		process.Env = append(process.Env, "REMOTE_VIDEO_QHD="+quadHD, "REMOTE_VIDEO_UHD60="+ultraHD60)
 		uhd120 := "0"
 		if modes&videoUltraHD120 != 0 {
 			uhd120 = "1"
 		}
-		process.Env = append(process.Env, "ROMATE_VIDEO_UHD120="+uhd120)
+		process.Env = append(process.Env, "REMOTE_VIDEO_UHD120="+uhd120)
 		qhd1600 := "0"
 		if modes&videoQHD1600 != 0 {
 			qhd1600 = "1"
 		}
-		process.Env = append(process.Env, "ROMATE_VIDEO_QHD1600="+qhd1600)
+		process.Env = append(process.Env, "REMOTE_VIDEO_QHD1600="+qhd1600)
 		qhd120, qhd1600At120 := "0", "0"
 		if modes&videoQuadHD120 != 0 {
 			qhd120 = "1"
@@ -296,7 +296,7 @@ func launchMedia(ctx context.Context, executable string, diagnostics io.Writer, 
 		if modes&videoQHD1600At120 != 0 {
 			qhd1600At120 = "1"
 		}
-		process.Env = append(process.Env, "ROMATE_VIDEO_QHD120="+qhd120, "ROMATE_VIDEO_QHD1600_120="+qhd1600At120)
+		process.Env = append(process.Env, "REMOTE_VIDEO_QHD120="+qhd120, "REMOTE_VIDEO_QHD1600_120="+qhd1600At120)
 		for _, mode := range []struct {
 			name string
 			flag videoModes
@@ -312,12 +312,12 @@ func launchMedia(ctx context.Context, executable string, diagnostics io.Writer, 
 			if modes&mode.flag != 0 {
 				value = "1"
 			}
-			process.Env = append(process.Env, "ROMATE_VIDEO_"+mode.name+"="+value)
+			process.Env = append(process.Env, "REMOTE_VIDEO_"+mode.name+"="+value)
 		}
 		if modes&videoResize != 0 {
-			process.Env = append(process.Env, "ROMATE_VIDEO_RESOLUTION=1", "ROMATE_VIDEO_COMPACT=1")
+			process.Env = append(process.Env, "REMOTE_VIDEO_RESOLUTION=1", "REMOTE_VIDEO_COMPACT=1")
 		} else {
-			process.Env = append(process.Env, "ROMATE_VIDEO_RESOLUTION=0", "ROMATE_VIDEO_COMPACT=0")
+			process.Env = append(process.Env, "REMOTE_VIDEO_RESOLUTION=0", "REMOTE_VIDEO_COMPACT=0")
 		}
 		input, err = process.StdinPipe()
 		if err != nil {

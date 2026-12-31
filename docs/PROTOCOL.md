@@ -1,5 +1,11 @@
 # 协议设计
 
+## 0.1.57 命名与兼容性
+
+界面使用 Remote。设备链接采用 `remote://connect/<九位设备 ID>`，局域网、跨网、绑定和手机观看邀请分别使用 `remote1`、`remote2`、`remote3` 和 `remote-view`。接收端也接受旧前缀，后续字段、证书验证、权限与确认步骤保持一致。旧版无法识别新前缀时，可直接输入设备 ID 或先升级。
+
+既有 SDP 属性、DataChannel 标签、凭证格式、签名与密钥派生所用的固定字符串继续沿用原值。它们是跨版本协议的一部分。服务端继续识别旧环境变量，显式设置的新变量优先，同一凭证的值与文件配置使用同一套名称。安装与分发兼容性见[更新机制](adr/0003-signed-release-feed.md)。
+
 ## 0.1.56 本机确认与反馈兼容
 
 网络协议继续使用现有的 `quality/net`、`quality/guard`、`quality/settings`、`quality/resolution` 和缩放回执。控制端展示原选择、当前编码状态、实际画面尺寸和临时预算。弱网保护不修改持久偏好，不改变授权。主机对每个路径独立计量，切路后清空历史。旧端仍可连接，缺少解码负载等字段时不能据此确认已恢复。
@@ -50,7 +56,7 @@
 
 ## Phase 1 局域网画面会话
 
-Windows 主机在显式指定的私有 IPv4 或回环地址上开启一次会话。主机即时生成 P-256 TLS 证书和 256 位随机邀请令牌。邀请格式为 `romate1 <IPv4:端口> <base64url令牌> <证书DER的SHA256>`，经可信渠道交给 Android。
+Windows 主机在显式指定的私有 IPv4 或回环地址上开启一次会话。主机即时生成 P-256 TLS 证书和 256 位随机邀请令牌。邀请格式为 `remote1 <IPv4:端口> <base64url令牌> <证书DER的SHA256>`，经可信渠道交给 Android。
 
 Android 校验会话证书指纹、有时效的证书及 IP 主机名，经 TLS POST `/v1/offer`。请求头使用 `Authorization: Bearer <令牌>`，JSON 为 `{"version":1,"sdp":"..."}`。主机核对令牌有效期和单次兑换。双方展示 offer SDP 的 SHA-256 前 4 字节，用户在 Windows 输入 `allow <核对码>` 后主机才返回相同结构的 SDP answer。
 
@@ -78,15 +84,15 @@ HEVC 使用 RMA7 位 8388608（可用）、16777216（本次启用），位 3355
 
 标准输出以四字节 ASCII `RMA1` 至 `RMA7` 开头，随后为两个 32 位无符号小端尺寸。宽高为偶数，保留原始比例。普通管道上限为 1280×720。每个访问单元包含 32 位无符号小端码流长度、在 `RMA2` 及更新版本中出现的 32 位无符号小端生效帧率档位，以及至多 1 MiB 的 Annex B H.264 字节。主机写入 ASCII `0`、`1`、`2` 请求 15、24、30 FPS。`RMA1` 保留 30 FPS 样本节拍。编码进程默认约每两秒插入带 SPS/PPS 的 IDR，稳定反馈、分辨率切换和恢复时的行为见[会话内画质](#会话内画质)。管道仅存在于 Windows 进程之间。
 
-当控制端的 H.264 视频 offer 在 `recvonly` 媒体轨上为 `42e01f` 声明 `max-recv-level=e033`、`level-asymmetry-allowed=1` 和 `packetization-mode=1` 时，主机可用 `ROMATE_VIDEO_HFR=1` 请求高刷新率管道。编码端在自身能力符合条件时回报 `RMA3`，采用 Level 5.1 并允许最高 1920×1080，以及额外命令 `3` 对应 120 FPS。 [RFC 6184](https://www.rfc-editor.org/rfc/rfc6184.html#section-8.2.2)
+当控制端的 H.264 视频 offer 在 `recvonly` 媒体轨上为 `42e01f` 声明 `max-recv-level=e033`、`level-asymmetry-allowed=1` 和 `packetization-mode=1` 时，主机可用 `REMOTE_VIDEO_HFR=1` 请求高刷新率管道。编码端在自身能力符合条件时回报 `RMA3`，采用 Level 5.1 并允许最高 1920×1080，以及额外命令 `3` 对应 120 FPS。 [RFC 6184](https://www.rfc-editor.org/rfc/rfc6184.html#section-8.2.2)
 
-支持 1080p60 的接收端另外声明会话属性 `a=x-romate-quality:4`，H.264 的 `max-recv-level` 使用 `e02a` 或 `e033`。主机用 `ROMATE_VIDEO_FHD=1` 请求该档。编码器确认能力后回报 `RMA4`，在尺寸后追加 32 位无符号小端能力掩码。最低位表示支持 60 FPS 的命令 `4`，次低位表示还支持 120 FPS 的命令 `3`。同时支持两档时用 Level 5.1，仅支持 60 FPS 时用 Level 4.2。尺寸上限均为 1920×1080。 [RFC 6184](https://www.rfc-editor.org/rfc/rfc6184.html#section-8.2.2)
+支持 1080p60 的接收端另外声明会话属性 `a=x-romate-quality:4`，H.264 的 `max-recv-level` 使用 `e02a` 或 `e033`。主机用 `REMOTE_VIDEO_FHD=1` 请求该档。编码器确认能力后回报 `RMA4`，在尺寸后追加 32 位无符号小端能力掩码。最低位表示支持 60 FPS 的命令 `4`，次低位表示还支持 120 FPS 的命令 `3`。同时支持两档时用 Level 5.1，仅支持 60 FPS 时用 Level 4.2。尺寸上限均为 1920×1080。 [RFC 6184](https://www.rfc-editor.org/rfc/rfc6184.html#section-8.2.2)
 
 H.264 SDP 协商支持 `nack pli`。Windows 接收与当前发送轨 SSRC 匹配的 PLI，将请求合并并限至每秒一次。运行 `RMA2` 及更新版本的主机向标准输入写入 ASCII `i`，编码器随下一帧输出 IDR、SPS 和 PPS。 [RFC 4585](https://www.rfc-editor.org/rfc/rfc4585.html#section-6.3.1)
 
-主机通过 `ROMATE_VIDEO_IDLE=1` 开启桌面采集的 `RMA5`。尺寸字段之后带与 `RMA4` 格式相同的 32 位能力掩码，可为零。每个访问单元在生效档位之后增加 32 位无符号小端字段，表示距上一个样本超出其档位周期的额外微秒数，上限 10 秒。常规帧间隔填零。主机将额外时间加到本帧的 90 kHz RTP 时间戳。命令 `s` 允许静止时降帧，命令 `v` 恢复固定节拍。 [RTP 时间戳](https://www.rfc-editor.org/rfc/rfc3550.html#section-5.1)
+主机通过 `REMOTE_VIDEO_IDLE=1` 开启桌面采集的 `RMA5`。尺寸字段之后带与 `RMA4` 格式相同的 32 位能力掩码，可为零。每个访问单元在生效档位之后增加 32 位无符号小端字段，表示距上一个样本超出其档位周期的额外微秒数，上限 10 秒。常规帧间隔填零。主机将额外时间加到本帧的 90 kHz RTP 时间戳。命令 `s` 允许静止时降帧，命令 `v` 恢复固定节拍。 [RTP 时间戳](https://www.rfc-editor.org/rfc/rfc3550.html#section-5.1)
 
-接收端声明 `a=x-romate-video-settings:1` 时，主机通过 `ROMATE_VIDEO_SETTINGS=1` 请求 `RMA6`。它在 `RMA5` 的间隔后追加 32 位无符号小端码率档位。主机用 `A` 至 `E` 设置码率档 `0` 至 `4`，用 `F` 至 `J` 设置帧率档 `0` 至 `4`。码率目标分别为 1.0、2.2、4.0、14、8 Mbps，帧率目标分别为 15、24、30、120、60 FPS。档位的设备能力限制保持一致。
+接收端声明 `a=x-romate-video-settings:1` 时，主机通过 `REMOTE_VIDEO_SETTINGS=1` 请求 `RMA6`。它在 `RMA5` 的间隔后追加 32 位无符号小端码率档位。主机用 `A` 至 `E` 设置码率档 `0` 至 `4`，用 `F` 至 `J` 设置帧率档 `0` 至 `4`。码率目标分别为 1.0、2.2、4.0、14、8 Mbps，帧率目标分别为 15、24、30、120、60 FPS。档位的设备能力限制保持一致。
 
 ## 会话内画质
 
@@ -247,7 +253,7 @@ Android 打开系统文件选择器前经会话通道发送 `file-picker`。在�
 
 ## 手机观看邀请
 
-`romate-view <origin> <room> <seed> <fingerprint>` 为一次性观看用途，房间 ID 和随机种子分别编码 16、32 字节，指纹为 64 个小写十六进制字符。保留既有会合服务的密钥派生和密文格式。仅通过原会合接口交换 offer、answer 和 ICE 配置。仅将原始 offer SDP 的 SHA-256 前 8 个十六进制字符展示给双方核对。它用于确认当前请求，不能代替手机本机授权或服务端权限。拒绝时发送已定义的拒绝应答。
+`remote-view <origin> <room> <seed> <fingerprint>` 为一次性观看用途，房间 ID 和随机种子分别编码 16、32 字节，指纹为 64 个小写十六进制字符。保留既有会合服务的密钥派生和密文格式。仅通过原会合接口交换 offer、answer 和 ICE 配置。仅将原始 offer SDP 的 SHA-256 前 8 个十六进制字符展示给双方核对。它用于确认当前请求，不能代替手机本机授权或服务端权限。拒绝时发送已定义的拒绝应答。
 
 观看端创建一条 recvonly 视频、至多一条 recvonly 音频和有序可靠的 `romate-session/1`，不发布本地媒体。发送端对方向、数量和 Opus 能力逐项检查。远端重复会话通道、方向错误及不可靠会话通道不进入播放，额外通道关闭。双方使用 `recover/1`、`probe/<序号>` 回声和 `stop`。没有桌面授权、保存授权、双连接重启、文件、剪贴板或外设通道。结束后需要新邀请。
 

@@ -8,7 +8,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Microsoft.Win32;
 
-namespace Romate.Desktop
+namespace Remote.Desktop
 {
     // The host never receives an image or a lock request from a controller.
     // This file contains only a bounded thumbnail and a local preference.

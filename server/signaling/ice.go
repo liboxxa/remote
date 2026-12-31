@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"romate/internal/rendezvous"
+	"remote/internal/rendezvous"
 )
 
 type ICE struct {

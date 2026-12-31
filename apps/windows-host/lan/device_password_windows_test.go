@@ -15,8 +15,8 @@ func TestDevicePasswordVerifierSurvivesRestartAndCanRotate(t *testing.T) {
 	if _, err := configureDevicePassword(folder, []byte("weak")); err == nil {
 		t.Fatal("a short device password was accepted")
 	}
-	first := []byte("Romate-verifier-one")
-	second := []byte("Romate-verifier-two")
+	first := []byte("Remote-verifier-one")
+	second := []byte("Remote-verifier-two")
 	original, err := configureDevicePassword(folder, first)
 	if err != nil {
 		t.Fatal(err)

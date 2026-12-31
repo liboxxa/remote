@@ -17,15 +17,15 @@ import xml.etree.ElementTree as ET
 
 
 PACKAGE = "org.romate.probe"
-ACTIVITY = PACKAGE + "/.ControllerActivity"
-WINDOW = "/sdcard/romate-saved-device-test.xml"
+ACTIVITY = PACKAGE + "/org.remote.probe.ControllerActivity"
+WINDOW = "/sdcard/remote-saved-device-test.xml"
 
 
 class Emulator:
     def __init__(self, adb, serial):
         self.arguments = [adb, "-s", serial]
-        if self.run("emu", "avd", "name").splitlines()[0] != "RomateLanApi35":
-            raise RuntimeError("select the isolated RomateLanApi35 emulator")
+        if self.run("emu", "avd", "name").splitlines()[0] != "RemoteLanApi35":
+            raise RuntimeError("select the isolated RemoteLanApi35 emulator")
 
     def run(self, *args):
         try:
@@ -44,7 +44,7 @@ class Emulator:
                                 "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER",
                                 "-p", PACKAGE).strip().splitlines()[-1]
             if not launcher.startswith(PACKAGE + "/"):
-                raise RuntimeError("the installed Romate APK did not expose a launcher")
+                raise RuntimeError("the installed Remote APK did not expose a launcher")
             self.run("shell", "am", "start", "-W", "-n", launcher)
 
     def device_home(self):
@@ -125,7 +125,7 @@ class Emulator:
         if turn_port is None:
             yield "直连"
             return
-        tag = "romate-saved-" + secrets.token_hex(4)
+        tag = "remote-saved-" + secrets.token_hex(4)
         installed = []
         try:
             for chain, port_option in (("OUTPUT", "--dport"), ("INPUT", "--sport")):
@@ -258,10 +258,10 @@ def verify_simplified(android, host_path, environment, settings, name, correct, 
 
 def verify_automatic(android, host_path, settings, relay_port, remembered, rename, device_link):
     environment = os.environ.copy()
-    environment.pop("ROMATE_DEVICE_TOKEN", None)
+    environment.pop("REMOTE_DEVICE_TOKEN", None)
     options = dict(settings, directory=True, automatic=True, temporaryAccess=True, control=True)
     if remembered:
-        options.update(passwordAccess=True, newDevicePassword="Romate-fixed-test-first")
+        options.update(passwordAccess=True, newDevicePassword="Remote-fixed-test-first")
 
     def direct_home():
         android.restart_app()
@@ -307,7 +307,7 @@ def verify_automatic(android, host_path, settings, relay_port, remembered, renam
             android.find(lambda node: "Windows 拒绝了密码连接" in node.get("text", ""), "invalid automatic-device password")
             event("online", forbid="request")
         if device_link:
-            link = "romate://connect/" + code
+            link = "remote://connect/" + code
             direct_home()
             android.run("shell", "am", "start", "-W", "-a", "android.intent.action.VIEW",
                         "-c", "android.intent.category.BROWSABLE", "-d", link, "-p", PACKAGE)
@@ -426,7 +426,7 @@ def verify_automatic(android, host_path, settings, relay_port, remembered, renam
     print("Restarting Windows preserved its ID and Android displayed the saved device.", flush=True)
 
     if remembered:
-        rotated = "Romate-fixed-test-rotated"
+        rotated = "Remote-fixed-test-rotated"
         with desktop(host_path, environment, dict(options, newDevicePassword=rotated)) as (_, event):
             event("online")
             enter_code(first_code)
@@ -450,7 +450,7 @@ def main():
     parser = argparse.ArgumentParser(description="Verify saved-device passwords on the isolated Android emulator")
     parser.add_argument("--signal", required=True)
     parser.add_argument("--signal-ca", required=True)
-    parser.add_argument("--host", default="out/windows/Release/romate-lan-host.exe")
+    parser.add_argument("--host", default="out/windows/Release/remote-lan-host.exe")
     parser.add_argument("--adb", default="adb")
     parser.add_argument("--serial", default="emulator-5586")
     parser.add_argument("--upgrade-apk", type=Path, help="install a rebuilt APK after the first saved-device login")
@@ -471,14 +471,14 @@ def main():
     origin = args.signal.rstrip("/")
     cert = Path(args.signal_ca).resolve()
     if args.automatic:
-        with tempfile.TemporaryDirectory(prefix="romate-automatic-", dir="out") as folder:
+        with tempfile.TemporaryDirectory(prefix="remote-automatic-", dir="out") as folder:
             options = dict(signal=origin, certificate=str(cert), deviceDir=str(Path(folder).resolve()))
             verify_automatic(Emulator(args.adb, args.serial), str(Path(args.host).resolve()), options,
                              args.relay_udp_port, args.remembered, args.rename, args.device_link)
         return
-    signup = os.environ.get("ROMATE_SIGNUP_TOKEN")
+    signup = os.environ.get("REMOTE_SIGNUP_TOKEN")
     if not signup:
-        parser.error("set ROMATE_SIGNUP_TOKEN for the dedicated test account service")
+        parser.error("set REMOTE_SIGNUP_TOKEN for the dedicated test account service")
     cafile = ssl.create_default_context(cafile=str(cert))
     pin = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text(encoding="ascii"))).hexdigest()
 
@@ -494,13 +494,13 @@ def main():
     account_password = "account-" + secrets.token_hex(10)
     correct = "device-" + secrets.token_hex(10)
     wrong = "incorrect-" + secrets.token_hex(10)
-    name = "Romate-" + test_id
+    name = "Remote-" + test_id
     operator = post("/v1/accounts/signup", signup, {"user": username, "password": account_password})
     environment = os.environ.copy()
-    environment["ROMATE_DEVICE_TOKEN"] = post("/v1/devices", operator, {"name": name})
+    environment["REMOTE_DEVICE_TOKEN"] = post("/v1/devices", operator, {"name": name})
     android = Emulator(args.adb, args.serial)
     host_path = str(Path(args.host).resolve())
-    with tempfile.TemporaryDirectory(prefix="romate-password-", dir="out") as folder:
+    with tempfile.TemporaryDirectory(prefix="remote-password-", dir="out") as folder:
         settings = dict(signal=origin, certificate=str(cert), deviceDir=str(Path(folder).resolve()))
         if args.simplified:
             android.restart_app()

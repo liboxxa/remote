@@ -103,7 +103,7 @@ func (i Invitation) GuestToken() (string, error) {
 
 func (i Invitation) Code(origin, pin string) string {
 	return strings.Join([]string{
-		"romate2", origin, i.ID, base64.RawURLEncoding.EncodeToString(i.Seed[:]), pin,
+		"remote2", origin, i.ID, base64.RawURLEncoding.EncodeToString(i.Seed[:]), pin,
 	}, " ")
 }
 

@@ -10,7 +10,7 @@ using System.Windows.Controls;
 using System.Windows.Threading;
 using Microsoft.Web.WebView2.Wpf;
 
-namespace Romate.Desktop
+namespace Remote.Desktop
 {
     internal static class WindowsControllerSmoke
     {
@@ -821,7 +821,7 @@ namespace Romate.Desktop
             }
             await AwaitEvent(events, "left-up");
             CheckEditor(editor, x, y, true);
-            await browser.ExecuteScriptAsync(@"for (const character of 'romate-smoke') {
+            await browser.ExecuteScriptAsync(@"for (const character of 'remote-smoke') {
                 const video = document.querySelector('video');
                 const code = character === '-' ? 'Minus' : 'Key' + character.toUpperCase();
                 for (const type of ['keydown','keyup']) video.dispatchEvent(new KeyboardEvent(type, { code, key: character, bubbles: true }));
@@ -881,8 +881,8 @@ namespace Romate.Desktop
                     if (typeof data === 'string' && data.startsWith('display/')) note(data.split('/').slice(0,2).join('/'));
                 });
                 for (const name of ['sendRestart', 'restartCandidates', 'report']) {
-                    const original = RomateLink[name];
-                    RomateLink[name] = (...args) => {
+                    const original = RemoteLink[name];
+                    RemoteLink[name] = (...args) => {
                         if (name !== 'report' || ['control', 'connected', 'restart-pending', 'restart-accepted',
                             'recovering', 'route-changing', 'control-paused'].includes(args[1])) note(name === 'report' ? args[1] : name);
                         return original(...args);

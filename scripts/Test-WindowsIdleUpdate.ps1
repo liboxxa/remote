@@ -10,8 +10,8 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($RequirePending -and $RemainPaused) { throw 'Choose either the pending request or paused host scenario.' }
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-$product = "Romate Installer Test $TestIdentity"
-$target = Join-Path $env:LOCALAPPDATA "Programs/$product/Romate.exe"
+$product = "Remote Installer Test $TestIdentity"
+$target = Join-Path $env:LOCALAPPDATA "Programs/$product/Remote.exe"
 $settings = Join-Path $env:LOCALAPPDATA "$product/updates"
 
 function Get-TestRegistration {
@@ -49,7 +49,7 @@ function Invoke-Control($Control) {
     $Control.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
 
-$old = Wait-Until { Get-Process -Name Romate -ErrorAction SilentlyContinue | Where-Object Path -eq $target } 'isolated Romate'
+$old = Wait-Until { Get-Process -Name Remote -ErrorAction SilentlyContinue | Where-Object Path -eq $target } 'isolated Remote'
 if ((Get-TestRegistration).DisplayVersion -ne $CurrentVersion.ToString(3)) {
     throw 'Unexpected initial isolated installation version.'
 }
@@ -93,7 +93,7 @@ if ($RequirePending) {
 }
 $new = Wait-Until {
     if ((Get-TestRegistration).DisplayVersion -eq $LatestVersion.ToString(3)) {
-        Get-Process -Name Romate -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $target -and $_.Id -ne $old.Id }
+        Get-Process -Name Remote -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $target -and $_.Id -ne $old.Id }
     }
 } 'MSI upgrade and restarted isolated app' 65
 $expectedState = if ($RemainPaused) { '离线' } else { '在线' }

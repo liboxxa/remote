@@ -11,7 +11,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"romate/internal/rendezvous"
+	"remote/internal/rendezvous"
 )
 
 type hostDevice struct {

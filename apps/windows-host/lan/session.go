@@ -114,7 +114,7 @@ func prepareSessionWithPeer(request, lifetime context.Context, stop context.Canc
 		recovery.files = &sessionFiles{desktop: sources.files, ctx: lifetime, quality: recovery.quality}
 	}
 	if accepts, onDemand, routing := acceptsSystemAudio(offerSDP); sources.audio != nil && accepts {
-		audio, err := webrtc.NewTrackLocalStaticRTP(opusCodec, "system-audio", "romate")
+		audio, err := webrtc.NewTrackLocalStaticRTP(opusCodec, "system-audio", "remote")
 		if err != nil {
 			return "", nil, err
 		}

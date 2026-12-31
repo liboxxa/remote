@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"romate/internal/rendezvous"
+	"remote/internal/rendezvous"
 )
 
 func main() {
@@ -31,8 +31,8 @@ func main() {
 	controller := flag.Bool("controller-ui", false, "read Windows controller commands from standard input")
 	checkNetwork := flag.Bool("network-check", false, "test the configured signaling HTTPS path without a session")
 	address := flag.String("listen", "", "explicit LAN IPv4 address and port, e.g. 192.168.1.30:8443")
-	encoder := flag.String("encoder", "", "local path to romate-nvenc-probe.exe")
-	audio := flag.String("audio-capture", "", "local path to romate-audio-capture.exe for optional system audio approval")
+	encoder := flag.String("encoder", "", "local path to remote-nvenc-probe.exe")
+	audio := flag.String("audio-capture", "", "local path to remote-audio-capture.exe for optional system audio approval")
 	pattern := flag.Bool("test-pattern", false, "use generated video instead of desktop capture")
 	control := flag.Bool("enable-control", false, "offer separate approval for keyboard and mouse")
 	signaling := flag.String("signal", "", "HTTPS signaling origin for an attended cross-network session")
@@ -310,9 +310,9 @@ func readConsole(ctx context.Context, stop context.CancelFunc, input io.Reader, 
 
 func announce(pattern bool) {
 	if pattern {
-		fmt.Println("ROMATE · GENERATED TEST VIDEO. Type 'stop' or press Ctrl+C to end.")
+		fmt.Println("REMOTE · GENERATED TEST VIDEO. Type 'stop' or press Ctrl+C to end.")
 	} else {
-		fmt.Println("ROMATE · DESKTOP SHARING. Type 'stop' or press Ctrl+C to end.")
+		fmt.Println("REMOTE · DESKTOP SHARING. Type 'stop' or press Ctrl+C to end.")
 	}
 }
 

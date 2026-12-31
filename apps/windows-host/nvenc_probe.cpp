@@ -406,7 +406,7 @@ std::vector<CaptureDisplay> captureDisplays() {
 CaptureDisplay selectDisplay(std::string_view name) {
     auto displays = captureDisplays();
     // --list-displays must keep working when a graphics driver hangs.
-    if (!enabled(L"ROMATE_VIDEO_GDI")) attachAdapters(displays);
+    if (!enabled(L"REMOTE_VIDEO_GDI")) attachAdapters(displays);
     if (!displays.empty() && name.empty() && displays.front().primary) {
         return displays.front();
     }
@@ -881,7 +881,7 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
     ComPtr<ID3D11DeviceContext> context;
     if (!desktop || adapter) {
         const auto driver = adapter ? D3D_DRIVER_TYPE_UNKNOWN :
-            enabled(L"ROMATE_VIDEO_MF") ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP;
+            enabled(L"REMOTE_VIDEO_MF") ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP;
         const auto status = D3D11CreateDevice(adapter.Get(), driver, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                                               nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context);
         if (FAILED(status) && (status == E_ACCESSDENIED || !desktop || !software))
@@ -898,19 +898,19 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
     bool gdi = false;
     std::optional<GdiCapture> cpuFrame;
     const auto requestedMode = [commands](const wchar_t* name) { return commands && enabled(name); };
-    const bool highRefreshRequested = requestedMode(L"ROMATE_VIDEO_HFR");
-    const bool fullHDRequested = requestedMode(L"ROMATE_VIDEO_FHD");
-    const bool idlePacing = (desktop || idlePattern || mode == Mode::textPatternStream) && requestedMode(L"ROMATE_VIDEO_IDLE");
-    const bool independent = requestedMode(L"ROMATE_VIDEO_SETTINGS");
-    const bool ultraHDRequested = independent && requestedMode(L"ROMATE_VIDEO_UHD");
-    const bool ultraHD60Requested = ultraHDRequested && requestedMode(L"ROMATE_VIDEO_UHD60");
-    const bool quadHDRequested = independent && requestedMode(L"ROMATE_VIDEO_QHD");
-    const bool resizeRequested = independent && streaming && requestedMode(L"ROMATE_VIDEO_RESOLUTION");
+    const bool highRefreshRequested = requestedMode(L"REMOTE_VIDEO_HFR");
+    const bool fullHDRequested = requestedMode(L"REMOTE_VIDEO_FHD");
+    const bool idlePacing = (desktop || idlePattern || mode == Mode::textPatternStream) && requestedMode(L"REMOTE_VIDEO_IDLE");
+    const bool independent = requestedMode(L"REMOTE_VIDEO_SETTINGS");
+    const bool ultraHDRequested = independent && requestedMode(L"REMOTE_VIDEO_UHD");
+    const bool ultraHD60Requested = ultraHDRequested && requestedMode(L"REMOTE_VIDEO_UHD60");
+    const bool quadHDRequested = independent && requestedMode(L"REMOTE_VIDEO_QHD");
+    const bool resizeRequested = independent && streaming && requestedMode(L"REMOTE_VIDEO_RESOLUTION");
     ComPtr<ID3D11Texture2D> desktopCopy;
     std::array<EncodeSurface, 4> surfaces;
     NvSession session;
     if (!software) openSession(session, library.get(), device.Get());
-    FrameSize quadLimit = quadHDRequested && requestedMode(L"ROMATE_VIDEO_QHD1600")
+    FrameSize quadLimit = quadHDRequested && requestedMode(L"REMOTE_VIDEO_QHD1600")
         ? FrameSize{2560, 1600} : quadHDSize;
     FrameSize desktopSize = ultraHDRequested ? ultraHDSize : quadHDRequested ? quadLimit :
         highRefreshRequested || fullHDRequested ? fullHDSize :
@@ -943,7 +943,7 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
     unsigned modes = 0;
     const bool supports60Hz = !desktop || desktopRefresh >= 59 || (gdi && desktopRefresh <= 1);
     const bool highRefreshSource = !gdi && highRefreshRequested && (!desktop || desktopRefresh >= 119);
-    const bool wantsUHD120 = ultraHD60Requested && highRefreshSource && requestedMode(L"ROMATE_VIDEO_UHD120");
+    const bool wantsUHD120 = ultraHD60Requested && highRefreshSource && requestedMode(L"REMOTE_VIDEO_UHD120");
     const bool supports120 = !software && highRefreshSource &&
         supportsFormat(session, fullHDSize, qualities[highRefreshQuality].fps, NV_ENC_LEVEL_H264_51);
     if (!software && quadLimit != quadHDSize &&
@@ -951,9 +951,9 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
         quadLimit = quadHDSize;
     }
     const FrameSize quadPicture = fitStream(desktopSize, quadLimit);
-    const FrameSize quadLimit120 = requestedMode(L"ROMATE_VIDEO_QHD1600_120") ? quadLimit : quadHDSize;
+    const FrameSize quadLimit120 = requestedMode(L"REMOTE_VIDEO_QHD1600_120") ? quadLimit : quadHDSize;
     const auto quadPicture120 = fitStream(desktopSize, quadLimit120);
-    const bool wantsQuad120 = highRefreshSource && quadHDRequested && requestedMode(L"ROMATE_VIDEO_QHD120") &&
+    const bool wantsQuad120 = highRefreshSource && quadHDRequested && requestedMode(L"REMOTE_VIDEO_QHD120") &&
         quadPicture120 != fitStream(desktopSize, fullHDSize);
     // Level 5.2 covers 2560x1600 at 120 Hz. As for 4K60 below, the driver
     // may report a lower macroblock throughput cap even on supported cards.
@@ -991,7 +991,7 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
     unsigned mfCadence = 30;
     std::vector<CLSID> mfHardware;
     // Explicit software mode is also used for reproducible CPU-only tests.
-    if (software && !enabled(L"ROMATE_VIDEO_GDI") && !enabled(L"ROMATE_VIDEO_SOFTWARE")) {
+    if (software && !enabled(L"REMOTE_VIDEO_GDI") && !enabled(L"REMOTE_VIDEO_SOFTWARE")) {
         try { mfHardware = SoftwareH264::hardwareEncoders(); }
         catch (const std::exception& e) { std::cerr << e.what() << '\n'; }
     }
@@ -1040,15 +1040,15 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
     const FrameSize size = streaming ? fitStream(desktopSize, limit) : desktopSize;
     // Refine the already validated 120 Hz format. Do not infer 144 Hz
     // from the lower display mode or raise the Media Foundation ceiling.
-    if (!software && independent && (modes & supports120Mode) && requestedMode(L"ROMATE_VIDEO_HFR144") &&
+    if (!software && independent && (modes & supports120Mode) && requestedMode(L"REMOTE_VIDEO_HFR144") &&
         (!desktop || desktopRefresh >= 143)) {
         const int maxLevel = encoderCap(session, NV_ENC_CAPS_LEVEL_MAX);
         bool capable = false;
         if (modes & ultraHD120Mode) {
-            capable = requestedMode(L"ROMATE_VIDEO_UHD144") && maxLevel >= NV_ENC_LEVEL_H264_61;
+            capable = requestedMode(L"REMOTE_VIDEO_UHD144") && maxLevel >= NV_ENC_LEVEL_H264_61;
         } else if (modes & quadHD120Mode) {
-            capable = requestedMode(L"ROMATE_VIDEO_QHD144") && maxLevel >= NV_ENC_LEVEL_H264_52 &&
-                (size.height <= 1440 || (requestedMode(L"ROMATE_VIDEO_QHD1600_144") && maxLevel >= NV_ENC_LEVEL_H264_60));
+            capable = requestedMode(L"REMOTE_VIDEO_QHD144") && maxLevel >= NV_ENC_LEVEL_H264_52 &&
+                (size.height <= 1440 || (requestedMode(L"REMOTE_VIDEO_QHD1600_144") && maxLevel >= NV_ENC_LEVEL_H264_60));
         } else if (modes & fullHDMode) {
             capable = maxLevel >= NV_ENC_LEVEL_H264_52;
         }
@@ -1068,7 +1068,7 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
     desc.SampleDesc.Count = 1;
     desc.Usage = D3D11_USAGE_DEFAULT;
     desc.BindFlags = D3D11_BIND_RENDER_TARGET;
-    const bool videoCursor = desktop && streaming && enabled(L"ROMATE_VIDEO_CURSOR");
+    const bool videoCursor = desktop && streaming && enabled(L"REMOTE_VIDEO_CURSOR");
     // Keep the normal video cadence across brief pauses between pointer movements.
     const auto idleAfter = std::chrono::milliseconds(videoCursor ? 1000 : 200);
     DesktopPointer pointer;
@@ -1078,19 +1078,19 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
         desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         checkWin(device->CreateTexture2D(&desc, nullptr, &desktopCopy), "create full-size GPU texture");
     }
-    const bool colorCap = !software && resize && modes && enabled(L"ROMATE_VIDEO_COLOR_CAP") &&
+    const bool colorCap = !software && resize && modes && enabled(L"REMOTE_VIDEO_COLOR_CAP") &&
         encoderCap(session, NV_ENC_CAPS_SUPPORT_YUV444_ENCODE) > 0;
-    const bool color = colorCap && enabled(L"ROMATE_VIDEO_COLOR");
+    const bool color = colorCap && enabled(L"REMOTE_VIDEO_COLOR");
     const bool large = (modes & (quadHDMode | ultraHDMode)) != 0;
     const bool probeMain = !software && resize && (modes & (fullHDMode | quadHDMode | ultraHDMode));
     const bool av1Cap = probeMain && (permitted & 1) &&
-        enabled(L"ROMATE_VIDEO_AV1_CAP") && (!large || ((permitted & 2) && enabled(L"ROMATE_VIDEO_AV1_LARGE"))) &&
+        enabled(L"REMOTE_VIDEO_AV1_CAP") && (!large || ((permitted & 2) && enabled(L"REMOTE_VIDEO_AV1_LARGE"))) &&
         supportsMain(session, size, smallest, NV_ENC_CODEC_AV1_GUID, large ? NV_ENC_LEVEL_AV1_52 : NV_ENC_LEVEL_AV1_41);
     const bool hevcCap = probeMain && (permitted & 4) &&
-        enabled(L"ROMATE_VIDEO_HEVC_CAP") && (!large || ((permitted & 8) && enabled(L"ROMATE_VIDEO_HEVC_LARGE"))) &&
+        enabled(L"REMOTE_VIDEO_HEVC_CAP") && (!large || ((permitted & 8) && enabled(L"REMOTE_VIDEO_HEVC_LARGE"))) &&
         supportsMain(session, size, smallest, NV_ENC_CODEC_HEVC_GUID, large ? NV_ENC_LEVEL_HEVC_51 : NV_ENC_LEVEL_HEVC_41);
-    const bool av1 = av1Cap && !color && enabled(L"ROMATE_VIDEO_AV1");
-    const bool hevc = hevcCap && !color && !av1 && enabled(L"ROMATE_VIDEO_HEVC");
+    const bool av1 = av1Cap && !color && enabled(L"REMOTE_VIDEO_AV1");
+    const bool hevc = hevcCap && !color && !av1 && enabled(L"REMOTE_VIDEO_HEVC");
     const auto& activeCodec = av1 ? NV_ENC_CODEC_AV1_GUID : hevc ? NV_ENC_CODEC_HEVC_GUID : NV_ENC_CODEC_H264_GUID;
     if (!software) {
         // Level 6.1 UHD144 is rejected by drivers that accept UHD120 with
@@ -1104,13 +1104,13 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
     const auto compactSize = scaledStream(size, 3);
     const bool compactSource = (large && (size.width >= 2400 || size.height >= 1400)) ||
         ((modes & fullHDMode) && size.width >= 1800 && size.height >= 1000);
-    const bool compact = resize && enabled(L"ROMATE_VIDEO_COMPACT") && compactSource &&
+    const bool compact = resize && enabled(L"REMOTE_VIDEO_COMPACT") && compactSource &&
         compactSize.width >= 64 && compactSize.height >= 64 &&
         (software || (compactSize.width >= static_cast<UINT>(std::max(2, encoderCap(session, NV_ENC_CAPS_WIDTH_MIN, activeCodec))) &&
                       compactSize.height >= static_cast<UINT>(std::max(2, encoderCap(session, NV_ENC_CAPS_HEIGHT_MIN, activeCodec)))));
     const bool wide = !av1 && !hevc && !software && resize && (modes & (quadHDMode | ultraHDMode | highRefreshMode)) &&
-        enabled(L"ROMATE_VIDEO_WIDE_RATE") && encoderCap(session, NV_ENC_CAPS_SUPPORT_DYN_BITRATE_CHANGE);
-    const bool captureClock = resize && requestedMode(L"ROMATE_VIDEO_CAPTURE_CLOCK");
+        enabled(L"REMOTE_VIDEO_WIDE_RATE") && encoderCap(session, NV_ENC_CAPS_SUPPORT_DYN_BITRATE_CHANGE);
+    const bool captureClock = resize && requestedMode(L"REMOTE_VIDEO_CAPTURE_CLOCK");
     const unsigned pipeModes = modes | (captureClock ? captureClockMode : 0u) |
         (compact ? compactMode : 0u) | (wide ? wideRateMode : 0u) |
         (av1Cap ? av1CapMode : 0u) | (av1 ? av1ActiveMode : 0u) |
@@ -1368,7 +1368,7 @@ int main(int argc, char* argv[]) {
         }
     }
     if (!valid) {
-        std::cerr << "Usage: romate-nvenc-probe [--desktop|--stream [DISPLAYn]|--stream-test-pattern|--stream-test-idle"
+        std::cerr << "Usage: remote-nvenc-probe [--desktop|--stream [DISPLAYn]|--stream-test-pattern|--stream-test-idle"
                      "|--stream-test-text|--stream-test-motion-text|--list-displays]\n";
         return 2;
     }
@@ -1378,8 +1378,8 @@ int main(int argc, char* argv[]) {
         } else {
             bool wroteHeader = false;
             const bool software = (mode == Mode::desktopStream || mode == Mode::patternStream ||
-                mode == Mode::idlePatternStream) && (enabled(L"ROMATE_VIDEO_SOFTWARE") || enabled(L"ROMATE_VIDEO_MF") ||
-                    (mode == Mode::desktopStream && enabled(L"ROMATE_VIDEO_GDI")));
+                mode == Mode::idlePatternStream) && (enabled(L"REMOTE_VIDEO_SOFTWARE") || enabled(L"REMOTE_VIDEO_MF") ||
+                    (mode == Mode::desktopStream && enabled(L"REMOTE_VIDEO_GDI")));
             try {
                 runProbe(mode, display, software, wroteHeader, preparing);
             } catch (const CaptureUnavailable&) {

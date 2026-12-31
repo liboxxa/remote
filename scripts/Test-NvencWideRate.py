@@ -10,10 +10,10 @@ import time
 
 def measure(exe, color, maximum):
     env = {key: value for key, value in os.environ.items()
-           if not key.startswith("ROMATE_VIDEO_") and key != "ROMATE_TEST_MARKER"}
+           if not key.startswith("REMOTE_VIDEO_") and key != "REMOTE_TEST_MARKER"}
     for name in ("FHD", "HFR", "UHD", "UHD60", "UHD120", "RESOLUTION", "SETTINGS", "COLOR_CAP", "WIDE_RATE"):
-        env["ROMATE_VIDEO_" + name] = "1"
-    env["ROMATE_VIDEO_COLOR"] = str(int(color))
+        env["REMOTE_VIDEO_" + name] = "1"
+    env["REMOTE_VIDEO_COLOR"] = str(int(color))
     with subprocess.Popen([str(exe), "--stream-test-motion-text"], env=env,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         watchdog = threading.Timer(30, child.terminate)

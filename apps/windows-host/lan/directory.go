@@ -14,7 +14,7 @@ import (
 
 	"golang.org/x/time/rate"
 
-	"romate/internal/rendezvous"
+	"remote/internal/rendezvous"
 )
 
 const temporaryPasswordLifetime = 10 * time.Minute

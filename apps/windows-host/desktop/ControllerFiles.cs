@@ -10,7 +10,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using Microsoft.Win32;
 
-namespace Romate.Desktop
+namespace Remote.Desktop
 {
     // Handles are scoped to the user's picker selection. A remote offer only
     // supplies the suggested base name. It can never select a local path.
@@ -61,7 +61,7 @@ namespace Romate.Desktop
             if (Incoming) {
                 if (File.Exists(path) || Directory.Exists(path)) throw new IOException();
                 target = path;
-                string scratch = Path.Combine(Path.GetDirectoryName(path), ".romate-" + Guid.NewGuid().ToString("N") + ".part");
+                string scratch = Path.Combine(Path.GetDirectoryName(path), ".remote-" + Guid.NewGuid().ToString("N") + ".part");
                 stream = new FileStream(scratch, FileMode.CreateNew, FileAccess.Write, FileShare.None);
                 partial = scratch;
             } else {

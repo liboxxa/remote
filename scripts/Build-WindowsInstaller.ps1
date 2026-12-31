@@ -15,7 +15,7 @@ if ($parsedVersion.Major -gt 255 -or $parsedVersion.Minor -gt 255 -or $parsedVer
     throw 'Version must fit the Windows Installer major, minor and build fields.'
 }
 $payload = (Resolve-Path -LiteralPath $BinaryDirectory).Path
-$files = @('Romate.exe', 'romate-lan-host.exe', 'romate-nvenc-probe.exe', 'romate-audio-capture.exe', 'libopus-COPYING.txt',
+$files = @('Remote.exe', 'remote-lan-host.exe', 'remote-nvenc-probe.exe', 'remote-audio-capture.exe', 'libopus-COPYING.txt',
     'Microsoft.Web.WebView2.Core.dll', 'Microsoft.Web.WebView2.Wpf.dll', 'WebView2Loader.dll', 'WebView2-LICENSE.txt')
 foreach ($name in $files) {
     if (!(Test-Path -LiteralPath (Join-Path $payload $name) -PathType Leaf)) {
@@ -67,21 +67,25 @@ try {
     $compiler = Join-Path $tools 'tools/net6.0/any/wix.dll'
     $env:DOTNET_ROLL_FORWARD = 'Major'
 
-    $product = 'Romate'
+    $product = 'Remote'
+    $previousProduct = 'Romate'
+    # Existing updaters verify this family and compute the new ProductCode.
+    # The payload and menu components have new key paths and need new IDs.
     $family = 'Romate.Windows.x64.PerUser'
     if ($TestIdentity) {
-        $product = "Romate Installer Test $TestIdentity"
+        $product = "Remote Installer Test $TestIdentity"
+        $previousProduct = "Romate Installer Test $TestIdentity"
         $family += ".Test.$TestIdentity"
     }
     $stem = $product.Replace(' ', '-')
     $output = (New-Item -ItemType Directory -Path $OutputDirectory -Force).FullName
     $name = "$stem-$Version-x64.msi"
     $candidate = Join-Path $scratch $name
-    $source = Join-Path $PSScriptRoot '../apps/windows-host/installer/Romate.wxs'
+    $source = Join-Path $PSScriptRoot '../apps/windows-host/installer/Remote.wxs'
     & dotnet $compiler build $source -arch x64 -b $payload -pdbtype none -out $candidate `
-        -d "ProductName=$product" -d "ProductVersion=$Version" `
+        -d "ProductName=$product" -d "PreviousProductName=$previousProduct" -d "ProductVersion=$Version" `
         -d "ProductCode=$(Get-InstallerId "$family.Product.$Version")" -d "UpgradeCode=$(Get-InstallerId "$family.Upgrade")" `
-        -d "PayloadComponent=$(Get-InstallerId "$family.Payload")" -d "MenuComponent=$(Get-InstallerId "$family.Menu")" | Out-Host
+        -d "PayloadComponent=$(Get-InstallerId "$family.Remote.Payload")" -d "MenuComponent=$(Get-InstallerId "$family.Remote.Menu")" | Out-Host
     if ($LASTEXITCODE -ne 0) {
         throw "WiX $toolVersion failed with exit code $LASTEXITCODE."
     }

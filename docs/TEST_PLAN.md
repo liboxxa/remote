@@ -1,5 +1,12 @@
 # 测试计划
 
+## 0.1.57 覆盖升级与名称迁移
+
+1. 用相同的独立测试身份和测试渠道构建上一版本与当前版本。分别测试自动安装前的暂停接收、正常接收、窗口显示与收进托盘。手动静默安装时验证程序不会自行打开。
+2. 确认 Windows 只有一个当前用户安装项。对照开始菜单、桌面和登录启动选项，核对目标均为 `Remote.exe`。使用独立配置核对设备密钥文件、授权记录和自定义路径。模拟两个配置目录同时存在时，验证原件均未改动。
+3. 隔离 Android 设备先装前版，经系统确认升级后打开原桌面入口。核对标签、应用 ID、签名、版本码和安装包摘要。用新旧格式链接填写同一设备 ID，检查仍需正常授权。
+4. 回读签名清单，以及新旧下载名称下的 MSI 和 APK。核对签名、版本、长度和摘要，测试拒绝不受支持的文件名和同一地址内容冲突的发布。见[新版发布](BUILD_GUIDE.md#已有渠道发布下一版)。
+
 ## 0.1.56 弱网、控制默认值与本机授权
 
 1. 运行 Go 测试和竞态检查。重点覆盖 `TestReceiverPressure`、`TestReceiverBacklog`、`TestSmallRepairs`、`TestStallRecoveryWithLowDelayRetransmissions` 和原有手动档位测试。检查连续缺口、重复与跳号、切路、用户限速、重新选择、码率试探失败、侧流退让和恢复。
@@ -10,7 +17,7 @@
 6. 用 `Build-WindowsDesktop.ps1 -Smoke`、普通主机、编码器和本地信令建立隔离目录。按下方 Windows 合成用例运行 `Test-WindowsController.py --synthetic --native <目录> --signaling <本地信令程序> --playout-network bucket`，再分别替换为 `cleanbucket`、`loss8`、`clear`。仅整形测试进程的 UDP 出口。按[场景说明](LINK_TRIALS.md#0156-持续吞吐与画面积压)检查实际注入、主机按松总数与顺序、保护状态、窗口开头及结尾的冻结、恢复尺寸与手动选择。计时窗口至少 310 次画面回调、最长空档不超过 4 秒为防止长时间停帧的最低回归条件，不代表用户体验已经达标。
 7. 用隔离信令和 TURN 在 `Test-WindowsController.py --synthetic --restart` 后分别不加线路参数、添加 `--turn udp` 和 `--turn tcp` 及对应测试地址。模拟心跳持续中断时，在备用应答到达后继续拦截旧路探测，等对应轮次完成接管才恢复。核对阻断数、实际应答轮数、ICE 策略、显示线路和中继流量。另跑 `--recover-incumbent`，在旧路先恢复时保留原连接。
 8. Android 标记测试分别使用 `--weak-link slowstart` 与 `--weak-link startgap`。两者在模拟输入端启动后均延迟 4.5 秒才放行采集。前者在首个编码帧前应有至少三次有效心跳，不能出现输入暂停。后者只在测试主机丢弃前三轮心跳回复及副本，应有且仅有一次心跳超时和一次因新探测恢复。两组都要等首帧写出才允许操作，核对设备准备、应答、首帧前后的心跳时间、完整按松、标记与主动断开。其余普通场景中的暂停仍按失败处理。
-9. `python scripts/Test-NvencStream.py --encoder <本轮编码器> --prepare --independent --resolution --stable-gop` 使用合成画面，检查设备就绪后 250 毫秒内没有视频、取消与非法指令无输出、收窄可选格式、首帧和后续调节。另运行 `--software --shared-cpu`。将 `ROMATE_TEST_NVENC` 指向同一编码器后执行 `go test ./apps/windows-host/lan -run 'TestPrepar(edVideo|ationEvent)' -count=1 -v`，覆盖取消、超时、显示器或能力变化、仅一次复用和计时边界。保持真实桌面、键鼠、隐私屏测试关闭。桌面界面回归要验证未知状态和越界耗时不进入诊断。
+9. `python scripts/Test-NvencStream.py --encoder <本轮编码器> --prepare --independent --resolution --stable-gop` 使用合成画面，检查设备就绪后 250 毫秒内没有视频、取消与非法指令无输出、收窄可选格式、首帧和后续调节。另运行 `--software --shared-cpu`。将 `REMOTE_TEST_NVENC` 指向同一编码器后执行 `go test ./apps/windows-host/lan -run 'TestPrepar(edVideo|ationEvent)' -count=1 -v`，覆盖取消、超时、显示器或能力变化、仅一次复用和计时边界。保持真实桌面、键鼠、隐私屏测试关闭。桌面界面回归要验证未知状态和越界耗时不进入诊断。
 
 10. 运行 `TestReliableHeartbeatBeforeJitterCrossesDeadline`。第 1002 毫秒收到有效回复，丢掉下一轮，第 3001 毫秒就要同时发送可靠副本。第 3030 毫秒收到回复，重复回包不能延长有效期。第 4003 毫秒仍可用。再丢掉两个通道的回复，第 6030 毫秒必须暂停。另重复运行 `TestPairedPeersTransmitH264/input_recovery`，验证真实数据通道中丢无序回包、可靠备用、双路失联、输入重新同步和旧事件失效。
 
@@ -31,14 +38,14 @@
 3. Android 仅在专用测试模拟器上运行 `Test-IceRecovery.py --synthetic` 和 `--synthetic --manual-route`，真实点击线路菜单，主机接收端使用惰性输入。移动画面反馈测试使用 `Build-FeedbackProbe.ps1`、对应的测试采集器、`Test-LanEmulator.py --weak-link <场景> --feedback --weak-trace`。用同一 RTP 时间戳配对输入标识和呈现，未配对样本单列，不能当成零延迟。发布包禁止加入这些测试替换。
 4. 在已获授权的真实手机上分别记录蜂窝、Wi-Fi、从蜂窝转 Wi-Fi 时的点击、画面和实际线路。区分用户主观反馈、受控端收到事件、画面进入解码器、显示回调和外部相机实测。分项记录[连接回归](LINK_TRIALS.md)。
 5. 对支持 AV1 的 Windows 组合，给 `Test-WindowsController.py --synthetic` 加 `--av1`，分别验证接收统计、手动恢复 H.264、拦下呈现确认后的回退。与 `--manual-route --turn udp` 及 `--manual-route --turn tcp` 合用，检查预热后仍绑定正确编码。给 `Test-NvencTextQuality.py` 指定同一个生产采集器作两份输入、指定 FFmpeg 并传 `--av1 --motion`，按首帧和总字节量、同一灰度区域分帧比较。
-   - H.265 另跑 `--hevc --motion`。分别给两种编码追加 `--ceiling-kbps 1500`，再用 `--recovery` 验证 4K 传输中请求降速、刷新、恢复的连续 100 帧，核对文字画质能恢复。为测试进程设置 `ROMATE_TEST_NVENC` 和 `ROMATE_TEST_HEVC_FFMPEG` 指向生产采集器和本机 FFmpeg，运行 `go test -v -count=1 ./apps/windows-host/lan -run HEVC`。确认 `TestNVENCHEVCWebRTC` 没有跳过，两个尺寸都完成 H.264 → HEVC → H.264，实际接收的 HEVC 经独立解码器还原 12 帧。验证接收器未声明能力时不出现选项。支持的真机还需验证实际显示、功耗与切路。
-6. Android 线路分段可用 `Build-FeedbackProbe.ps1 -AndroidOnly -RouteTiming`。安装测试副本后，在第 3 项加 `--route tcp --route-rounds 3` 或 `--route udp --route-rounds 3`，记录每次往返的主机暂停至启用时间，并查看 `RomateRoute` 的相对时间。两边时钟分别计算。UI 自动化轮询时长不能当作线路切换时长。检查延迟清理、仅观看、主动断开和迟到消息。使用 Node 复核预备线路只有一帧、重复帧、时间戳回绕、迟到回声和停顿超过 750 ms 时的交接。Go 的 `TestHandoffInputRequiresBothProofs` 和 `TestOnlyCommittedRouteCanControl` 检查回执早到、丢失、过期、再次中断与旧端兼容。
+   - H.265 另跑 `--hevc --motion`。分别给两种编码追加 `--ceiling-kbps 1500`，再用 `--recovery` 验证 4K 传输中请求降速、刷新、恢复的连续 100 帧，核对文字画质能恢复。为测试进程设置 `REMOTE_TEST_NVENC` 和 `REMOTE_TEST_HEVC_FFMPEG` 指向生产采集器和本机 FFmpeg，运行 `go test -v -count=1 ./apps/windows-host/lan -run HEVC`。确认 `TestNVENCHEVCWebRTC` 没有跳过，两个尺寸都完成 H.264 → HEVC → H.264，实际接收的 HEVC 经独立解码器还原 12 帧。验证接收器未声明能力时不出现选项。支持的真机还需验证实际显示、功耗与切路。
+6. Android 线路分段可用 `Build-FeedbackProbe.ps1 -AndroidOnly -RouteTiming`。安装测试副本后，在第 3 项加 `--route tcp --route-rounds 3` 或 `--route udp --route-rounds 3`，记录每次往返的主机暂停至启用时间，并查看 `RemoteRoute` 的相对时间。两边时钟分别计算。UI 自动化轮询时长不能当作线路切换时长。检查延迟清理、仅观看、主动断开和迟到消息。使用 Node 复核预备线路只有一帧、重复帧、时间戳回绕、迟到回声和停顿超过 750 ms 时的交接。Go 的 `TestHandoffInputRequiresBothProofs` 和 `TestOnlyCommittedRouteCanControl` 检查回执早到、丢失、过期、再次中断与旧端兼容。
 7. 在指定的隔离模拟器上给 `Test-LanEmulator.py` 传 `--synthetic-files --files`，另用 `--synthetic-files --withhold-files`。只选夹具生成的测试文件。核对双向文件名、长度、摘要、逐次授权、未授权无入口，以及结束后删除临时文件。
 8. 用第 3 项的反馈夹具分别运行 `--weak-link return`、`duplex`、`blackout`、`roam`。仅对夹具套接字双向整形，查看 `Return path` 确实承载并丢弃了回程包。校验操作顺序、松键数量、可归因的画面和心跳。两端全断 4.5 秒时不要注入新输入。可对 `roam` 追加 `--weak-seconds 600` 检查多轮带宽变化与丢包。
 9. 运行 `go test ./apps/windows-host/lan -run 'TestTransferSnapshotSharing|TestFile'`，再走 Windows 合成环境的文件测试。检查 ZIP 清单、隐藏项未出现在包中、PNG 像素、连续两份小文件的接收、拒绝后停止排队、同名目标未覆盖。普通本地文件保留标准共享语义，临时 ZIP 或 PNG 的生命周期不超过发送操作。
 10. 运行 `go test ./apps/windows-host/lan -run 'TestSinglePacketTap|TestRefusedBatch|TestInputBackpressure|TestPairedPeersTransmitH264'` 与 `node scripts/Test-DesktopInput.js`。检查老主机按松分发、完成轻点合并、真实拖动保持、同步后不重放、零送达与部分送达的不同处理。用第 3 项的 `--weak-link ackgap` 在回程间隔丢弃 12 个 DTLS 数据报。核对按下和松开的先后及间隔，区分输入晚到、回调晚到和无独立匹配帧。该夹具不解读 DTLS 负载。
 11. 运行 `go test ./apps/windows-host/lan -run 'Proxy|TestCheckSignalingNetwork'`。在第 2 项的独立信令下核对 `-network-check` 返回值。验证直连、免认证 HTTP、SOCKS5、超大响应、错误证书、拒绝代理、TURN 目的地限制及 TURNS 握手。代理只用于指定流量，不能因代理失败改为跳过证书核验。
-12. 仅在临时创建的 API 35 空白 RomateLanApi35 上执行 `Test-IceRecovery.py --synthetic --wifi-roam --route udp` 或 `--route tcp`，沿用本地信令、TURN 及私网测试地址。开始前要求已连模拟器 AndroidWifi，移动数据开启。脚本切换虚拟 Wi-Fi，并在退出时恢复开关。检查默认网络标识、网络类型、画面推进、授权与单次按松。两种网络都由同一测试机提供，不能模拟运营商的 NAT、DNS 和路由。
+12. 仅在临时创建的 API 35 空白 RemoteLanApi35 上执行 `Test-IceRecovery.py --synthetic --wifi-roam --route udp` 或 `--route tcp`，沿用本地信令、TURN 及私网测试地址。开始前要求已连模拟器 AndroidWifi，移动数据开启。脚本切换虚拟 Wi-Fi，并在退出时恢复开关。检查默认网络标识、网络类型、画面推进、授权与单次按松。两种网络都由同一测试机提供，不能模拟运营商的 NAT、DNS 和路由。
 13. 仅针对专用空白模拟器，在 `Build-ShareFixture.ps1` 的测试目录运行 `Test-AndroidSharing.py --modes windows-audio windows`。指定隔离信令、TURN、FFmpeg 和桌面 Smoke 目录。双模拟器再测 `webview-audio webview`。用 `deny-sound` 在专用测试包拒绝系统录音权限，要求仍能解码视频。检查系统许可、双方分别同意、观看端关闭再开启、发送端撤销后不再能开启、投影仍有效、下一轮默认无声。不得用真实终端自动授权。
 14. 用 `TestCaptureClockIsLocalAndOptIn`、`Test-DesktopInput.js` 及第 2、3 项的真实浏览器核对点击计时。覆盖旧管道、无授权、无变化画面、变化先于点击、回调先于回执、跳过目标帧、时间戳回绕、过期或切路后到达。按输入总量、主机按松、首帧命中、后续帧匹配和合成场景独立标记分别统计。诊断回执缺失时仍须继续正常传输。
 
@@ -62,14 +69,14 @@
 
 1. `go test ./apps/windows-host/lan -run 'TestDelayedNATPunch|TestMixedNATPunch|TestDirectOfferGuards' -count=5 -v` 在两个独立端口受限 NAT 间模拟 2.3 秒阻断与应答延迟、首 550 ms 只能中继、直连持续中断。STUN 不受影响。检查数据通道确实打开，前两组直连，第三组走 TURN。再查单端对称 NAT 和地址过滤组合的两个方向及双端对称 NAT。用 `Test-IceRecovery.py` 在专用 AVD 做两轮端口替换、TURN UDP 和 TURN TCP 兜底。
 2. 用 `node scripts/Test-ReceiverRecovery.js` 检查中继补入、旧应答丢弃、无帧拥塞和最高档组合。Go 回放覆盖排队先兆、长 RTT、严重丢包、手动档、恢复和换路重置。专用 AVD 的 `Test-LanEmulator.py --quality --quality-loss` 检查独立选档、最高与自动预设，以及真实 UDP 丢包。
-3. 在本机空闲且获准移动光标时，令 `ROMATE_TEST_NVENC` 指向采集器，设 `ROMATE_TEST_POINTER=1`，执行 `go test ./apps/windows-host/lan -run TestWindowsMixedDPICursorRoundTrip -v -count=1`。逐屏检查 4 个坐标和负原点。用例会短暂移动光标并恢复，期间不要触碰鼠标。
+3. 在本机空闲且获准移动光标时，令 `REMOTE_TEST_NVENC` 指向采集器，设 `REMOTE_TEST_POINTER=1`，执行 `go test ./apps/windows-host/lan -run TestWindowsMixedDPICursorRoundTrip -v -count=1`。逐屏检查 4 个坐标和负原点。用例会短暂移动光标并恢复，期间不要触碰鼠标。
 4. 在同一隔离 AVD 用 `Test-LanEmulator.py --desktop --control` 及追加 `--virtual-input` 两组测试。核对相对滑动、可轮询的触屏点击、短拖动与抬键、仅观看、双击可编辑控件、虚拟键映射和长按右键。关闭目标必须是独立表单，先确认 `WM_NCHITTEST` 返回 `HTCLOSE`。按下期间强制结束控制端应自动释放。
-5. `python scripts/Test-NvencStream.py --qhd120 --uhd120 --qhd60 --uhd60` 检查测试图 SPS、尺寸、最高档及实际输出。设置 `ROMATE_TEST_NVENC` 后执行 `go test ./apps/windows-host/lan -run 'TestNVENC.*WebRTC|TestQuadHD120Requires' -count=1 -v`，检查协商、帧率和时间戳。在高刷真机分别验证 1440p120、1600p120 和 4K120 声明，核对实际解码帧率与过载回落。首选分辨率时重新连接应维持最高 60 FPS。
+5. `python scripts/Test-NvencStream.py --qhd120 --uhd120 --qhd60 --uhd60` 检查测试图 SPS、尺寸、最高档及实际输出。设置 `REMOTE_TEST_NVENC` 后执行 `go test ./apps/windows-host/lan -run 'TestNVENC.*WebRTC|TestQuadHD120Requires' -count=1 -v`，检查协商、帧率和时间戳。在高刷真机分别验证 1440p120、1600p120 和 4K120 声明，核对实际解码帧率与过载回落。首选分辨率时重新连接应维持最高 60 FPS。
 
 ## 会话隐私屏
 
 1. 先执行 `go test ./apps/windows-host/lan -run TestPrivacy` 和 `node scripts/Test-DesktopInput.js`。检查未获授权、等待输入同步、失联、畸形消息和已取消的会话均不能开启。确认超时只查询一次，不重放开启请求，原来已开启的隐私屏在短时换路和画质调节期间保持。
-2. 在有人看护的空闲 Windows 10 2004 或更新系统上，临时设置 `ROMATE_TEST_PRIVACY=1`，运行 `go test ./apps/windows-host/lan -run TestWindowsPrivacy -v -count=1` 后清除该变量。测试会短暂遮挡所有显示器。确认本机退出、断开按钮未被盖住，退出后本次会话不能再开，断开后窗口消失。
+2. 在有人看护的空闲 Windows 10 2004 或更新系统上，临时设置 `REMOTE_TEST_PRIVACY=1`，运行 `go test ./apps/windows-host/lan -run TestWindowsPrivacy -v -count=1` 后清除该变量。测试会短暂遮挡所有显示器。确认本机退出、断开按钮未被盖住，退出后本次会话不能再开，断开后窗口消失。
 3. 在专用环境分别给 `Test-LanEmulator.py --desktop` 和 `Test-WindowsController.py --restart` 追加 `--privacy`。两端只在已有键鼠权限且收到主机状态时显示开关。核对远程开启和关闭、远端画面持续解码、本机退出后禁止再开、重连后状态同步。在本机另测 `Ctrl+Alt+Shift+P`、仅观看、结束连接、显示器热插拔。状态未确认或失效时不可提示已开启。
 
 ## 0.1.51 跨版本验证
@@ -82,27 +89,27 @@
 ## 试用服务器迁移
 
 1. 使用只读副本检查 bbolt 页和各索引。逐条比对旧账号、设备、九位设备号及自动登记。已记住的登录续期后，确认密钥索引、账号及控制端相同，允许有效期向后延长。核对切换期间的新增或撤销。
-2. 由 `Build-WindowsDesktop.ps1 -Smoke` 传入本次 `-SignalOriginFile`、`-SignalCertificate`、`-SignalMigrationFile`。运行 `Romate.DesktopSmoke.exe <隔离目录> --signal-migration`。覆盖旧渠道、不同地址、不同证书、已有新凭证和原证书文件被改写。检查迁移前后权限、原配置和受保护的登记记录。
+2. 由 `Build-WindowsDesktop.ps1 -Smoke` 传入本次 `-SignalOriginFile`、`-SignalCertificate`、`-SignalMigrationFile`。运行 `Remote.DesktopSmoke.exe <隔离目录> --signal-migration`。覆盖旧渠道、不同地址、不同证书、已有新凭证和原证书文件被改写。检查迁移前后权限、原配置和受保护的登记记录。
 3. 分别从旧、新更新站下载清单和安装包。逐站检查 TLS 身份、签名、版本、长度、摘要及签发原件。测试 Windows 闲时更新和隔离 Android 应用内更新。重启后核对信令目标及版本检查地址。小屏列表超出可视区域时滚动到错误提示，或临时扩大隔离模拟器高度，结束后恢复。
 4. 通过公网信令取得短期 TURN 凭证。强制两端 Pion 分别走 UDP 和 TCP，中继数据通道消息及 H.264 RTP。用 `Test-SavedDeviceEmulator.py --automatic --relay-udp-port 3478` 配合新信令参数复验直连、UDP 中继、拒绝错误密码、仅观看批准、断开和原 ID 重连。
 
 ## 双端直连、换路和纯 CPU 兼容性
 
-使用独立目录和专用测试设备。一次只运行一个桌面、编码或模拟器集成场景，避免测试夹具抢占鼠标、GPU 或同一份应用数据。Windows 侧需要 Release 编码器、主机、音频进程和 `Build-WindowsDesktop.ps1 -Smoke`。另外构建 `romate-signaling.exe` 与[测试 TURN](BUILD_GUIDE.md#在模拟器验证-turn-兜底)。故障注入可执行文件始终与发行制品分开。
+使用独立目录和专用测试设备。一次只运行一个桌面、编码或模拟器集成场景，避免测试夹具抢占鼠标、GPU 或同一份应用数据。Windows 侧需要 Release 编码器、主机、音频进程和 `Build-WindowsDesktop.ps1 -Smoke`。另外构建 `remote-signaling.exe` 与[测试 TURN](BUILD_GUIDE.md#在模拟器验证-turn-兜底)。故障注入可执行文件始终与发行制品分开。
 
 1. 运行 `go test -count=1 ./...`、`go vet ./...`、`go test -race -count=1 ./apps/windows-host/lan ./internal/rendezvous ./server/signaling` 和下节三组 Node 测试。覆盖静默 TURN 下的主机直连、证书和身份错误、同轮次重试、可靠暂停、旧回调、快速滚动、过载反馈、空的 DXGI 输出和首帧中断。确认旧控制端和旧主机都能接收对方支持的反馈格式。
 2. 运行 `python scripts/Test-WindowsController.py --native <目录> --signaling <测试信令> --restart --measure`。先核对仅观看的权限，再用密码授权控制。测试主动丢弃心跳，在原会话核对重协商、输入同步、真实解码尺寸、鼠标像素、点击和键入，最后验证已存授权。加 `--address <本机私有IPv4> --relay <测试中继> --turn udp` 或 `--turn tcp` 验证直连转中继。记录三次首个视频报告、24 次鼠标动作到系统指针和解码画面的时长，以及五秒运动窗口的解码帧率、掉帧、解码和抖动缓冲。`--observe 180` 在仅观看阶段逐秒核对同一连接、权限与解码进展，支持最长 600 秒。
-3. 分别用默认设置、`ROMATE_VIDEO_MF=1`、`ROMATE_VIDEO_SOFTWARE=1` 和 `ROMATE_VIDEO_GDI=1` 运行桌面测试。每次只在测试进程内设置一个变量。核实实际选中的后端。CMake 单独构建 `romate-stream-fixture` 后先运行 `--test-scale`，再在独立测试目录以该程序代替编码器。用 `Test-WindowsController.py --fail-encoders --measure` 核对 NVENC、MF 硬编和软件的顺序。用 `--uhd120 --freeze-after-first --observe 600` 检查 4K 测试图首帧后故障恢复。强制 GDI 时用 `--freeze-after-first --observe 180` 验证自动档下的实际桌面。记录最低一秒帧率、掉帧及最终尺寸。这些模拟不能替代实体显卡兼容测试。
+3. 分别用默认设置、`REMOTE_VIDEO_MF=1`、`REMOTE_VIDEO_SOFTWARE=1` 和 `REMOTE_VIDEO_GDI=1` 运行桌面测试。每次只在测试进程内设置一个变量。核实实际选中的后端。CMake 单独构建 `remote-stream-fixture` 后先运行 `--test-scale`，再在独立测试目录以该程序代替编码器。用 `Test-WindowsController.py --fail-encoders --measure` 核对 NVENC、MF 硬编和软件的顺序。用 `--uhd120 --freeze-after-first --observe 600` 检查 4K 测试图首帧后故障恢复。强制 GDI 时用 `--freeze-after-first --observe 180` 验证自动档下的实际桌面。记录最低一秒帧率、掉帧及最终尺寸。这些模拟不能替代实体显卡兼容测试。
 4. 在普通交互桌面运行 `python scripts/Test-GdiStream.py --motion`，记录 15/24/30 FPS 的实际帧率。在 `Test-EncodedCursor.py` 提供编码器与 FFmpeg 后加 `--gdi`，再加 `--text-cursor` 复测插入光标。检查屏幕消失时等待原屏、几何变化后结束，锁屏及安全桌面不传输画面、不注入输入。
-5. 仅在专用 `RomateLanApi35` 模拟器运行 `python scripts/Test-IceRecovery.py --address <本机私有IPv4> --native <目录> --signaling <测试信令> --relay <测试中继> --route all`。测试使用临时证书与短期凭据，依次验证换端口直连、TURN UDP 和 TURN TCP。再运行局域网 `Test-LanEmulator.py` 的 `--deny-session`、`--loss-seconds 7`、`--loss-seconds 25`、`--quality --quality-loss`、`--resolution --resolution-loss --expected-max-size 2560x1600` 与 `--mouse-latency --fixed-video`。区分应用日志计时、界面轮询和包含 ADB 读回的测量。
+5. 仅在专用 `RemoteLanApi35` 模拟器运行 `python scripts/Test-IceRecovery.py --address <本机私有IPv4> --native <目录> --signaling <测试信令> --relay <测试中继> --route all`。测试使用临时证书与短期凭据，依次验证换端口直连、TURN UDP 和 TURN TCP。再运行局域网 `Test-LanEmulator.py` 的 `--deny-session`、`--loss-seconds 7`、`--loss-seconds 25`、`--quality --quality-loss`、`--resolution --resolution-loss --expected-max-size 2560x1600` 与 `--mouse-latency --fixed-video`。区分应用日志计时、界面轮询和包含 ADB 读回的测量。
 
 `--measure` 的指针到达时间包含 WebView2 调试接口派发与独立线程采样。视频回调从页面收到移动事件开始，以第一幅同时看到新光标、原位置已清空的帧为准。另记包含调试接口和像素读回的时长。三项不能相加，也不能代替两台设备的高帧率相机测量。
 
 ## 跨设备编码和弱网恢复
 
 - 运行 `go test -count=1 ./...` 和 `go vet ./...`。重点检查首帧写到一半卡死、慢传输、重复计时、编码过载、起播缓冲、弱网恢复时分辨率与码率同时上升、手动高帧率救援、临时信令故障及 TURN 传输。另运行 `node scripts/Test-ReceiverRecovery.js`、`node scripts/Test-ReceiverStats.js`、`node scripts/Test-DesktopInput.js`。
-- 构建编码器和测试夹具后，分别运行 `python scripts/Test-NvencStream.py --slow-pipe --pipe-jitter --independent --qhd60 --uhd60` 和 `python scripts/Test-NvencStream.py --slow-pipe --software`。慢读管道时比较墙钟与视频时间。`--pipe-jitter` 还在 4K60 下插入八次短暂停顿，用 RMA7 的本机计数器直接比对媒体时间与采集时间，避免把读管道的时间当作采集时间。`romate-probe` 在编译时检查短停顿、持续堵塞、静止、舍入和旧协议的固定时序。
-- 使用隔离环境执行 `Test-WindowsController.py --uhd120 --freeze-after-first`，仅将测试夹具放在专用目录。分别测试 NVENC、Intel/AMD 硬编及 `ROMATE_VIDEO_SOFTWARE=1`，记录实际选中的编码器、控制端解码方式、首帧恢复与实测帧率。用真实桌面和高刷新 Android 复查持续负载。
+- 构建编码器和测试夹具后，分别运行 `python scripts/Test-NvencStream.py --slow-pipe --pipe-jitter --independent --qhd60 --uhd60` 和 `python scripts/Test-NvencStream.py --slow-pipe --software`。慢读管道时比较墙钟与视频时间。`--pipe-jitter` 还在 4K60 下插入八次短暂停顿，用 RMA7 的本机计数器直接比对媒体时间与采集时间，避免把读管道的时间当作采集时间。`remote-probe` 在编译时检查短停顿、持续堵塞、静止、舍入和旧协议的固定时序。
+- 使用隔离环境执行 `Test-WindowsController.py --uhd120 --freeze-after-first`，仅将测试夹具放在专用目录。分别测试 NVENC、Intel/AMD 硬编及 `REMOTE_VIDEO_SOFTWARE=1`，记录实际选中的编码器、控制端解码方式、首帧恢复与实测帧率。用真实桌面和高刷新 Android 复查持续负载。
 - 在 2560×1600 显示器上，按下文步骤单独运行 `--qhd1600 --clear-60` 场景，实测清晰档的 60 和 30 FPS。另跑 `--resolution --resolution-loss`，恢复全尺寸后还要在 35 秒内看到清晰档、正解码帧率与递增帧号，再确认两个生效档。保留信令和实际媒体路径、注入前及撤销后的丢包和缓冲记录。
 
 ## 公网切画质与解码恢复
@@ -113,7 +120,7 @@
 ## Windows CI 回归
 
 - 共享跑机运行 `python scripts/Test-NvencStream.py --software --shared-cpu`。核对 1080p 码流尺寸、60 FPS 档和连续 180 帧，再在同一分辨率切到 30 FPS 并测量 90 帧。两个档位都检查帧率上限，60 档实际吞吐量必须超过 30 档上限（31.2 FPS），切回后必须实际减速。固定性能机器运行 `--software`，1080p60 的验收区间仍为 55.2–62.4 FPS。
-- `Test-WindowsInstaller.ps1` 用发布文件生成隔离的 MSI，验证安装、升级、修复和卸载。若仓库的 `out` 是目录联接，测试使用实际目标目录，避免安装服务拒绝访问日志或包。更新 WebView2 等随包依赖时，同步检查 MSI 测试输入和 `romate-windows-lan` 工作流产物清单。
+- `Test-WindowsInstaller.ps1` 用发布文件生成隔离的 MSI，验证安装、升级、修复和卸载。若仓库的 `out` 是目录联接，测试使用实际目标目录，避免安装服务拒绝访问日志或包。更新 WebView2 等随包依赖时，同步检查 MSI 测试输入和 `remote-windows-lan` 工作流产物清单。
 
 | 类别 | 执行场景 |
 | --- | --- |
@@ -129,14 +136,14 @@
 
 ## 非 NVIDIA 全高清与无鼠标被控端
 
-- `Test-NvencStream.py --encoder <编码器> --software` 覆盖 1080p60 高清码率档、三档动态尺寸与关键帧，以及未协商 Full HD 的 Level 3.1 路径。以 `ROMATE_VIDEO_SOFTWARE=1` 运行 `Test-LanEmulator.py --listen <局域网地址:端口> --desktop --desktop-events --full-hd60 --expect-path direct`，记录控制端实际解码帧率。
-- 单独构建 CMake 目标 `romate-mouseless-fixture`。该测试编码器模拟无鼠标、隐藏指针、无形状句柄和无 DXGI 指针数据。运行 `Test-EncodedCursor.py --encoder <测试编码器> --ffmpeg <FFmpeg> --software` 核对连接前已静止的指针以及随后移动的新旧位置。将其作为隔离自检目录的 `romate-nvenc-probe.exe` 运行 `Test-WindowsController.py`，核对 WebView2 解码像素和鼠标点击。标准发行包只包含生产编码器。
+- `Test-NvencStream.py --encoder <编码器> --software` 覆盖 1080p60 高清码率档、三档动态尺寸与关键帧，以及未协商 Full HD 的 Level 3.1 路径。以 `REMOTE_VIDEO_SOFTWARE=1` 运行 `Test-LanEmulator.py --listen <局域网地址:端口> --desktop --desktop-events --full-hd60 --expect-path direct`，记录控制端实际解码帧率。
+- 单独构建 CMake 目标 `remote-mouseless-fixture`。该测试编码器模拟无鼠标、隐藏指针、无形状句柄和无 DXGI 指针数据。运行 `Test-EncodedCursor.py --encoder <测试编码器> --ffmpeg <FFmpeg> --software` 核对连接前已静止的指针以及随后移动的新旧位置。将其作为隔离自检目录的 `remote-nvenc-probe.exe` 运行 `Test-WindowsController.py`，核对 WebView2 解码像素和鼠标点击。标准发行包只包含生产编码器。
 
 ## 公网切档与软件编码
 
 - 在 Windows 交互桌面运行 `Test-NvencStream.py --encoder <编码器> --independent --resolution`。确认相邻码率和帧率切换后首帧仍为预测帧，分辨率切换后首帧包含 IDR、SPS 和 PPS。追加 `--software` 覆盖系统 H.264 三档与旧版固定尺寸协议。
 - `go test ./apps/windows-host/lan` 和 `node scripts/Test-ReceiverRecovery.js` 验证控制通道积压、新标记覆盖旧标记、时间戳回绕及呈现确认重试。
-- 在隔离 API 35 模拟器运行 `Test-LanEmulator.py --listen <局域网地址:端口> --desktop --desktop-events --resolution --resolution-loss --expect-path direct`。设置 `ROMATE_VIDEO_SOFTWARE=1` 可测试软件编码。核对手动切档后解码帧号增长、8% 随机 UDP 丢包时仍能切换，以及撤销丢包后自动回到初始分辨率。
+- 在隔离 API 35 模拟器运行 `Test-LanEmulator.py --listen <局域网地址:端口> --desktop --desktop-events --resolution --resolution-loss --expect-path direct`。设置 `REMOTE_VIDEO_SOFTWARE=1` 可测试软件编码。核对手动切档后解码帧号增长、8% 随机 UDP 丢包时仍能切换，以及撤销丢包后自动回到初始分辨率。
 
 ## Phase 0 复现顺序
 
@@ -149,12 +156,12 @@
 
 ## Phase 1 模拟器验证
 
-- 在独立 `RomateLanApi35` AVD 上执行 [局域网测试](BUILD_GUIDE.md#局域网观看与键鼠)。验证错误证书被拒绝、双方确认码相同、主机批准后出现非零 H.264 解码帧数，以及 Android 请求断开后 Windows 进程退出。
+- 在独立 `RemoteLanApi35` AVD 上执行 [局域网测试](BUILD_GUIDE.md#局域网观看与键鼠)。验证错误证书被拒绝、双方确认码相同、主机批准后出现非零 H.264 解码帧数，以及 Android 请求断开后 Windows 进程退出。
 - 通过应用文件选择器打开 90 帧 Windows H.264 测试 MP4，记录模拟器解码组件及实际提交到 Surface 的帧数。真机硬解和实体网络测量独立记录。
 
 ### 控制与断线释放
 
-对隔离 `RomateLanApi35` 模拟器，执行 `scripts/Test-LanEmulator.py --desktop` 和 `--desktop --control`。分别验证 `allow` 与 `control` 的差异。控制测试启动专用 Windows 窗口，验证状态窗口可见、模拟器点击与预期文字抵达，再在鼠标仍按下时强制终止 Android 进程，确认宿主收到鼠标抬起并退出。Go Pion 测试验证可靠键盘释放、错误权限拒绝及陈旧移动包丢弃。
+对隔离 `RemoteLanApi35` 模拟器，执行 `scripts/Test-LanEmulator.py --desktop` 和 `--desktop --control`。分别验证 `allow` 与 `control` 的差异。控制测试启动专用 Windows 窗口，验证状态窗口可见、模拟器点击与预期文字抵达，再在鼠标仍按下时强制终止 Android 进程，确认宿主收到鼠标抬起并退出。Go Pion 测试验证可靠键盘释放、错误权限拒绝及陈旧移动包丢弃。
 
 ## Phase 2 跨网信令与中继
 
@@ -171,7 +178,7 @@
 
 ## 临时断网恢复
 
-- 使用已有的 `RomateLanApi35` 测试虚拟机和 LAN 观察会话。向 `scripts/Test-LanEmulator.py` 追加 `--loss-seconds 7`，脚本只临时丢弃该虚拟机与测试 Windows 主机之间的 UDP。核查中断状态、屏幕重新解码和 Android 手动断开。
+- 使用已有的 `RemoteLanApi35` 测试虚拟机和 LAN 观察会话。向 `scripts/Test-LanEmulator.py` 追加 `--loss-seconds 7`，脚本只临时丢弃该虚拟机与测试 Windows 主机之间的 UDP。核查中断状态、屏幕重新解码和 Android 手动断开。
 - 使用同一命令和 `--loss-seconds 26` 验证恢复时间用尽时自动结束已批准会话。脚本在两种情况下都清除自己添加的测试规则。
 - Go 双端 Pion 测试停止再恢复会话心跳，验证 Windows 释放当前持有的按键，丢弃屏蔽期间排队的输入，并在有序同步后再次接收输入。
 
@@ -183,13 +190,13 @@
 ## TURN 中继兜底
 
 - 用独立的本机 TURN 测试进程和短期信令凭证启动会话。先等待 Android 在 Windows 对照核对码并批准后显示直连 H.264 画面。
-- 在 `RomateLanApi35` 内封堵到该 Windows 测试进程 IPv4 地址的直连 UDP。UDP 用例保留测试 TURN 监听端口，TCP 用例保持该地址的 UDP 封堵。旧路径继续封堵时，连续读取两次增加的解码帧数，要求状态栏显示预期的 `中继 UDP` 或 `中继 TCP`，且仅观看权限依然生效。Android 主动断开后检查 Windows 正常退出，脚本清理测试规则。
+- 在 `RemoteLanApi35` 内封堵到该 Windows 测试进程 IPv4 地址的直连 UDP。UDP 用例保留测试 TURN 监听端口，TCP 用例保持该地址的 UDP 封堵。旧路径继续封堵时，连续读取两次增加的解码帧数，要求状态栏显示预期的 `中继 UDP` 或 `中继 TCP`，且仅观看权限依然生效。Android 主动断开后检查 Windows 正常退出，脚本清理测试规则。
 - 在实际部署环境另测 Coturn、TURN TLS 及两端跨公网的可达性。 [复现命令](BUILD_GUIDE.md#在模拟器验证-turn-兜底)
 
 ## Windows 图形被控端
 
-- `./scripts/Build-WindowsDesktop.ps1 -Smoke` 编译 WPF 自检。运行生成的 `Romate.DesktopSmoke.exe out/windows/desktop-smoke`，检查布局、核对码、权限默认未选、审批只能消费一次、以及恢复后的权限文字。自检同时在环回地址启动真实主机，验证读取邀请以及停止和回收。
-- 以 `Romate.DesktopSmoke.exe <隔离配置目录> <信令地址> <PEM>` 验证图形版首次上线、重启保留设备 ID、关窗驻留、托盘还原和主动退出。启用 `ROMATE_AUTO_REGISTER=1` 的信令可直接验证自动登记。旧账号路径通过进程变量 `ROMATE_DEVICE_TOKEN` 提供测试凭证。带试用地址和证书编译自检可额外复现旧 LAN 配置覆盖预设地址的升级场景。
+- `./scripts/Build-WindowsDesktop.ps1 -Smoke` 编译 WPF 自检。运行生成的 `Remote.DesktopSmoke.exe out/windows/desktop-smoke`，检查布局、核对码、权限默认未选、审批只能消费一次、以及恢复后的权限文字。自检同时在环回地址启动真实主机，验证读取邀请以及停止和回收。
+- 以 `Remote.DesktopSmoke.exe <隔离配置目录> <信令地址> <PEM>` 验证图形版首次上线、重启保留设备 ID、关窗驻留、托盘还原和主动退出。启用 `REMOTE_AUTO_REGISTER=1` 的信令可直接验证自动登记。旧账号路径通过进程变量 `REMOTE_DEVICE_TOKEN` 提供测试凭证。带试用地址和证书编译自检可额外复现旧 LAN 配置覆盖预设地址的升级场景。
 - 使用 `python scripts/Test-LanEmulator.py --listen <Windows地址和端口> --desktop --desktop-events --stop-on-host`。脚本使用相同的本地管道连接隔离 Android 模拟器，核对实际 H.264 解码和 Windows 主动断开。另以 `--deny-session` 验证拒绝。`--signal <HTTPS地址> --signal-ca <测试证书>` 可代替 `--listen` 验证跨网邀请协议。
 - Windows 10 兼容和不同 DPI 下的窗口布局、系统 Acrylic 视觉效果以及托盘交互需要分别检查。 [图形版构建](BUILD_GUIDE.md#windows-图形被控端)
 
@@ -205,27 +212,27 @@
 
 ## 签名更新验收
 
-使用隔离的 HTTPS 更新服务、同一个发布签名公钥和两个连续版本。Windows 用 `Build-WindowsDesktop.ps1 -Smoke -Version <旧版> -UpdateConfig <公开配置>` 构建自检，启动 `Romate.DesktopSmoke.exe <测试目录> --release-feed <新版>`。检查双版本显示、安装动作及 MSI 摘要、产品族和版本校验。用独立目录分别修改签名过的清单字节或原长度 MSI 的字节，切换到对应地址重新构建自检并传入 `reject-manifest` 或 `reject-package`。
+使用隔离的 HTTPS 更新服务、同一个发布签名公钥和两个连续版本。Windows 用 `Build-WindowsDesktop.ps1 -Smoke -Version <旧版> -UpdateConfig <公开配置>` 构建自检，启动 `Remote.DesktopSmoke.exe <测试目录> --release-feed <新版>`。检查双版本显示、安装动作及 MSI 摘要、产品族和版本校验。用独立目录分别修改签名过的清单字节或原长度 MSI 的字节，切换到对应地址重新构建自检并传入 `reject-manifest` 或 `reject-package`。
 
 在隔离 Android 模拟器安装旧 APK，运行 `python scripts/Test-ReleaseUpdateEmulator.py --current <旧版> --latest <新版>`。脚本验证后台更新提示、双版本显示、系统安装确认、覆盖后实际版本与重新检查状态。只有模拟器运行在环回 HTTPS 测试环境时，使用 adb reverse 连接主机测试端口。正式发布另验公网证书信任、旧版接入及覆盖安装保留的真实配置。 [发布步骤](BUILD_GUIDE.md#签名更新包)
 
 ### 版本界面
 
-运行 `Romate.DesktopSmoke.exe <测试目录> --version-appearance`。自检令主窗口启用透明背景，再打开实际的「版本与更新」弹窗，核对浅色背景的渲染像素、正文颜色和当前版本。自检核对首页版本号的内容与右下角位置，并输出两张界面图。Android 在模拟器打开首页，用 `uiautomator dump` 检查右下角文字，并与 `dumpsys package org.romate.probe` 的 `versionName` 比对。
+运行 `Remote.DesktopSmoke.exe <测试目录> --version-appearance`。自检令主窗口启用透明背景，再打开实际的「版本与更新」弹窗，核对浅色背景的渲染像素、正文颜色和当前版本。自检核对首页版本号的内容与右下角位置，并输出两张界面图。Android 在模拟器打开首页，用 `uiautomator dump` 检查右下角文字，并与 `dumpsys package org.remote.probe` 的 `versionName` 比对。
 
 ### 试用更新证书续签
 
-在隔离的 HTTPS 更新地址准备两张有效期或序列号不同但公钥相同的证书、同主机不同公钥的证书、同公钥不同主机名的证书和同公钥的过期证书。用同一份有效的签名发布目录分别运行 `romate-release serve`。用首张证书和 `config -spki-cert` 构建两端旧版客户端，随后只替换测试服务端证书。Windows 用 `--release-feed <新版>` 检查前两张证书，拒绝用例传入 `reject-tls`。Android 通过 `Test-ReleaseUpdateEmulator.py --check-only` 验证前两张证书，用 `--reject-tls` 检查其余证书。仅在环回夹具使用 adb reverse。另用旧的叶证书 SHA-256 配置验证原证书仍可用、同公钥续签后被拒绝。
+在隔离的 HTTPS 更新地址准备两张有效期或序列号不同但公钥相同的证书、同主机不同公钥的证书、同公钥不同主机名的证书和同公钥的过期证书。用同一份有效的签名发布目录分别运行 `remote-release serve`。用首张证书和 `config -spki-cert` 构建两端旧版客户端，随后只替换测试服务端证书。Windows 用 `--release-feed <新版>` 检查前两张证书，拒绝用例传入 `reject-tls`。Android 通过 `Test-ReleaseUpdateEmulator.py --check-only` 验证前两张证书，用 `--reject-tls` 检查其余证书。仅在环回夹具使用 adb reverse。另用旧的叶证书 SHA-256 配置验证原证书仍可用、同公钥续签后被拒绝。
 
 ### Windows 闲时自动安装
 
-在独立信令与更新服务上使用测试产品。用相同的八位十六进制 `-TestIdentity` 给 `Build-WindowsDesktop.ps1` 和 `Build-WindowsInstaller.ps1` 构建两个版本，Windows 桌面同时预置测试信令和更新配置。旧 MSI 安装后启动，供测试源发布同一产品族的新版。测试产品的 MSI 复制为更新服务使用的 `Romate-<新版>-x64.msi` 后重新签发清单。该产品使用独立的安装路径、单实例锁和用户配置。
+在独立信令与更新服务上使用测试产品。用相同的八位十六进制 `-TestIdentity` 给 `Build-WindowsDesktop.ps1` 和 `Build-WindowsInstaller.ps1` 构建两个版本，Windows 桌面同时预置测试信令和更新配置。旧 MSI 安装后启动，供测试源发布同一产品族的新版。测试产品的 MSI 复制为更新服务使用的 `Remote-<新版>-x64.msi` 后重新签发清单。该产品使用独立的安装路径、单实例锁和用户配置。
 
 从隔离模拟器对测试主机发起无密码申请，保持待确认，再运行 `Test-WindowsIdleUpdate.ps1 -TestIdentity <标识> -CurrentVersion <旧版> -LatestVersion <新版> -RequirePending`。脚本通过 UI Automation 确认默认关闭，开启后检查待批准请求和旧安装仍在，拒绝请求后核对真实 MSI 升级结果、新进程及恢复在线。用连续的下一版和 `-RemainPaused -PreviouslyEnabled` 验证更新后仍保持暂停接收。Go 另覆盖本地更新命令的状态互斥，核对活跃请求不会被取消。
 
 ## 已保存设备密码连接
 
-在独立的本机 HTTPS 信令实例启用 `-accounts-db`，设置临时 `ROMATE_SIGNUP_TOKEN`，并安装新版 Android APK。用已构建的图形主机内核运行：
+在独立的本机 HTTPS 信令实例启用 `-accounts-db`，设置临时 `REMOTE_SIGNUP_TOKEN`，并安装新版 Android APK。用已构建的图形主机内核运行：
 
 ```powershell
 python scripts/Test-SavedDeviceEmulator.py --signal https://192.168.1.30:4852 --signal-ca out/signaling-test/server.pem
@@ -269,7 +276,7 @@ Windows WPF 自检用临时配置验证显示名称、目录刷新、重启还�
 
 0.1.37 在 2560×1600 主屏运行 `Test-NativeDesktopQuality.py <0.1.36编码器> <新版编码器> --ffmpeg <FFmpeg>`，需要 Python 的 Tk 及 Pillow。用 `Test-NvencStream.py --qhd60` 测试原有 1440p 和 1600p 的 SPS、换档和编码节拍。隔离 Android 模拟器运行 `Test-LanEmulator.py --listen <Windows局域网地址:端口> --desktop --qhd1600`，要求实际原生尺寸及 60、30 FPS 解码切换。
 
-运行 `python scripts/Test-NvencStream.py --qhd60 --uhd60 --independent`，解析真实 SPS 尺寸及 Level，验证独立 30/60 FPS 调节与原有 1080p120 档。设置 `ROMATE_TEST_NVENC` 后运行 `TestNVENCQuadHD60WebRTC` 和 `TestNVENCUltraHD60WebRTC`，检查双端的协商级别、到达帧率与 RTP 时间戳。`TestLarge60RequiresResolutionSpecificNegotiation` 和 `TestLargeFormat60FrameRequiresMatchingCapabilities` 验证不完整声明、超限尺寸与高刷能力冲突的拒绝。
+运行 `python scripts/Test-NvencStream.py --qhd60 --uhd60 --independent`，解析真实 SPS 尺寸及 Level，验证独立 30/60 FPS 调节与原有 1080p120 档。设置 `REMOTE_TEST_NVENC` 后运行 `TestNVENCQuadHD60WebRTC` 和 `TestNVENCUltraHD60WebRTC`，检查双端的协商级别、到达帧率与 RTP 时间戳。`TestLarge60RequiresResolutionSpecificNegotiation` 和 `TestLargeFormat60FrameRequiresMatchingCapabilities` 验证不完整声明、超限尺寸与高刷能力冲突的拒绝。
 
 用支持相应 H.264 解码的 Android 设备或隔离模拟器运行 `Test-LanEmulator.py --desktop --qhd60` 或 `--desktop --uhd60`，要求 60 FPS 档下持续解码，再在原会话切回 30 FPS。省略 `--desktop` 的 `--uhd60` 可用 4K 合成 Windows 测试纹理检查接收端。实体测试记录屏幕原始尺寸、可用刷新率、实际解码速度和设备类型。
 
@@ -283,13 +290,13 @@ Android 模拟器使用 `Test-LanEmulator.py --listen <Windows私有地址:端�
 
 运行 Go 用例 `TestCaptureReopensOnlyWithinOriginalGeometry`，复现一次暂时性的捕获失败，检查重开原显示器及拒绝已改变坐标的显示器。真实显示模式变化中断后，观察状态提示和恢复时的输入同步。
 
-Windows 用 `romate-nvenc-probe.exe --list-displays` 核对活动显示器的名称、物理位置和宽高。至少连接一块副屏，分别放在主屏右边和左边。通过 `Test-LanEmulator.py --listen <Windows私有地址:端口> --desktop --displays` 检查 Android 当前屏幕随选择更新、同一会话持续解码并切回主屏。用 Windows 专用测试窗口复验副屏的点击、按住鼠标时切屏及断开后释放。追加竖屏和不同 DPI 布局以检查画面与指针匹配。
+Windows 用 `remote-nvenc-probe.exe --list-displays` 核对活动显示器的名称、物理位置和宽高。至少连接一块副屏，分别放在主屏右边和左边。通过 `Test-LanEmulator.py --listen <Windows私有地址:端口> --desktop --displays` 检查 Android 当前屏幕随选择更新、同一会话持续解码并切回主屏。用 Windows 专用测试窗口复验副屏的点击、按住鼠标时切屏及断开后释放。追加竖屏和不同 DPI 布局以检查画面与指针匹配。
 
-没有副屏时，可构建 `go build -o out/windows/display-test/display-encoder.exe ./scripts/fixtures/display-encoder`，并将 `ROMATE_DISPLAY_FIXTURE` 指向 NVENC 测试图案输出的 `RMA1` 头、第一帧长度和第一帧 IDR 数据。以 `--encoder out/windows/display-test/display-encoder.exe --desktop --displays` 运行同一脚本。夹具模拟两块同分辨率显示器，可核对 WebView 的 RTP 呈现确认和切回流程。Go 用例验证负坐标、边缘像素和跨编码器的 RTP 时间戳。设置 `ROMATE_TEST_NVENC` 后运行 `TestWindowsDisplayPointMatchesActiveMonitor`，可以核对 Win32 实际物理坐标和显示器名称。
+没有副屏时，可构建 `go build -o out/windows/display-test/display-encoder.exe ./scripts/fixtures/display-encoder`，并将 `REMOTE_DISPLAY_FIXTURE` 指向 NVENC 测试图案输出的 `RMA1` 头、第一帧长度和第一帧 IDR 数据。以 `--encoder out/windows/display-test/display-encoder.exe --desktop --displays` 运行同一脚本。夹具模拟两块同分辨率显示器，可核对 WebView 的 RTP 呈现确认和切回流程。Go 用例验证负坐标、边缘像素和跨编码器的 RTP 时间戳。设置 `REMOTE_TEST_NVENC` 后运行 `TestWindowsDisplayPointMatchesActiveMonitor`，可以核对 Win32 实际物理坐标和显示器名称。
 
 ### 最高 120 FPS
 
-在 NVIDIA Windows 主机运行 `python scripts/Test-NvencStream.py --high-refresh`，验证 1920×1080 H.264 Level 5.1 的实际输出帧率和会话内切回 30 FPS。设置 `ROMATE_TEST_NVENC` 为编码器的绝对路径后运行以下测试，核对接收端真实收到的 WebRTC 视频访问单元速率和 RTP 时间戳。设置 `ROMATE_TEST_NVENC_DESKTOP=1` 可在运行于高刷新率主显示器的 Windows 交互桌面上验证 DXGI 链路。
+在 NVIDIA Windows 主机运行 `python scripts/Test-NvencStream.py --high-refresh`，验证 1920×1080 H.264 Level 5.1 的实际输出帧率和会话内切回 30 FPS。设置 `REMOTE_TEST_NVENC` 为编码器的绝对路径后运行以下测试，核对接收端真实收到的 WebRTC 视频访问单元速率和 RTP 时间戳。设置 `REMOTE_TEST_NVENC_DESKTOP=1` 可在运行于高刷新率主显示器的 Windows 交互桌面上验证 DXGI 链路。
 
 ```powershell
 go test -v ./apps/windows-host/lan -run '^TestNVENCHighRefreshWebRTC$' -count=1
@@ -331,7 +338,7 @@ python scripts/Test-LanEmulator.py --listen 192.168.1.30:8443 --desktop --deskto
 
 在首页和紧凑窗口检查顶栏「控制另一台 Windows」按钮，设备列表收起时该入口仍应可见。进入控制会话后，打开「会话设置」，取消勾选「播放远端声音」并核对 WebView2 的视频元素已静音。关闭侧栏后继续验证点击和键盘输入。
 
-把 `romate-lan-host.exe`、媒体探针和 `Build-WindowsDesktop.ps1 -Smoke` 输出放在同一目录。运行 `python scripts/Test-WindowsController.py --native <目录> --signaling <当前构建的信令程序>`。脚本启动隔离的 TLS 信令、Windows 被控端和 Windows WPF/WebView2 控制端。
+把 `remote-lan-host.exe`、媒体探针和 `Build-WindowsDesktop.ps1 -Smoke` 输出放在同一目录。运行 `python scripts/Test-WindowsController.py --native <目录> --signaling <当前构建的信令程序>`。脚本启动隔离的 TLS 信令、Windows 被控端和 Windows WPF/WebView2 控制端。
 
 先无密码申请，仅批准观看并验证真实桌面和直连状态。再用固定密码连接，从 Windows 控制窗口向专用编辑器发送点击和指定文本。关闭控制窗口后检查被控端重新上线。最后用保存的授权直接重连。测试仅向可见的专用编辑器注入测试输入。
 
@@ -401,19 +408,19 @@ Android 侧栏顶部应显示本次声音动作。Windows 共享并自动转播�
 ## 4K120、弱网与首帧冻结
 
 - 用 `scripts/Test-NvencStream.py --uhd120` 和 `--uhd120 --software` 分别验证参数集、帧尺寸与实际编码速度。Go 的 `TestNVENCUltraHD120WebRTC` 通过 RTP 收包计数与时间戳测量传输帧率。
-- 将隔离构建的 `romate-stream-fixture.exe` 放入测试主机目录并命名为 `romate-nvenc-probe.exe`。用 `Test-WindowsController.py --uhd120 --freeze-after-first` 测试授权观看、第一帧之后停止输出、原会话继续解码及 4K 实际帧率。此夹具仅用于测试。
+- 将隔离构建的 `remote-stream-fixture.exe` 放入测试主机目录并命名为 `remote-nvenc-probe.exe`。用 `Test-WindowsController.py --uhd120 --freeze-after-first` 测试授权观看、第一帧之后停止输出、原会话继续解码及 4K 实际帧率。此夹具仅用于测试。
 - Android 可用隔离模拟器限速并增加延迟后验证首帧，使用 `Test-LanEmulator.py --resolution --resolution-loss` 验证切档、持续解码及撤销丢包后的恢复。
 - 低带宽直连起播回归在隔离模拟器为测试主机的入站 UDP 配置每秒 65 包、突发 16 包的限流规则。添加 `--watch-frames 6`，核对配对、首帧和六轮解码进展。每轮先等待八秒，再等候界面轮询，不允许把轮询间隔当作实际帧率。保存放行与丢弃计数并删除测试规则。省略轮数时检查一轮。
 
 ## 手机屏幕共享验收
 
-只可在自建的空白 RomateLanApi35 和 RomateViewerApi35 运行以下测试。两台都应关闭快照，以免保存投影令牌或邀请。默认 ADB 端口分别为 5586 和 5590。使用临时私网证书、专用测试包和只接受本机地址的测试中继。禁止将调试包当作正式包发布。真实手机的系统授权由用户操作。
+只可在自建的空白 RemoteLanApi35 和 RemoteViewerApi35 运行以下测试。两台都应关闭快照，以免保存投影令牌或邀请。默认 ADB 端口分别为 5586 和 5590。使用临时私网证书、专用测试包和只接受本机地址的测试中继。禁止将调试包当作正式包发布。真实手机的系统授权由用户操作。
 
 1. 使用固定 Android NDK，`./scripts/Build-ShareFixture.ps1 -Directory ./out/share-check -Address <私网地址> -Port <空闲端口>`。脚本仅在输出副本中启用不同的测试包名、私有文件读写和 debug 标记。正式 Android 源码不读取测试邀请。
 2. `python scripts/Test-AndroidSharing.py --directory ./out/share-check --signaling <信令测试程序> --ffmpeg <ffmpeg>` 验证拒绝、取消、手机停止、观看端停止、息屏。Pion 测试端通过标准输入接收邀请，测试程序比较核对码，解码到空输出。五组结束后都要求 MediaProjection 为空。
 3. 增加 `--modes webview --relay <turn-relay测试程序>` 使用第二台 Android。核对可见的只读状态和帧数递增、工具栏不显示桌面控制、断开后系统停止投影。另用新目录构建 `-RelayOnly` 测试副本，分别传 `--transport udp` 和 `--transport tcp`，要求实际选中的线路相符。
 4. Windows 使用 `Build-WindowsDesktop.ps1 -Smoke` 和同目录的测试主机，增加 `--modes windows --native <测试主机目录> --relay <turn-relay测试程序>`，核对仅接收一个视频流、无新桌面绑定、无剪贴板与控制权限。可加 `--rotate` 检验同一授权内竖屏切横屏并恢复原设置。可加 `--stun-only` 单测反射候选。测试结束移除独立共享测试包。
-5. 正式包回读后检查包名、签名和版本，四个 ABI 分别包含 `libromate_share.so`，含依赖说明，无调试开关、测试包名和私有邀请文件读写。手机端的入口只在打入本机共享库的构建中显示。
+5. 正式包回读后检查包名、签名和版本，四个 ABI 分别包含 `libremote_share.so`，含依赖说明，无调试开关、测试包名和私有邀请文件读写。手机端的入口只在打入本机共享库的构建中显示。
 6. 使用第 3、4 项的同一夹具，运行 `--modes webview-pointer`、`--modes windows-pointer`。观看端在授权前无标注入口。手机端批准后向画面中心发一个指点，核对系统仅短暂出现一个不可交互红圈，自动清除后由手机撤销。撤销后入口消失，观看和停止仍有效。禁止为通过测试而给用户手机授予悬浮权限。用 `go test ./apps/android-controller/share -run 'TestPhonePointer|TestSharePeer'` 检查过期心跳、撤销、会话关闭和 TURN 无应答。
 
 ## 持续操作

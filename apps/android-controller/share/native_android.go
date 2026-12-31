@@ -30,8 +30,8 @@ func mobileShare(id C.int64_t) *share {
 	return mobile.current
 }
 
-//export romateShareNew
-func romateShareNew(playback C.int) C.int64_t {
+//export remoteShareNew
+func remoteShareNew(playback C.int) C.int64_t {
 	mobile.Lock()
 	defer mobile.Unlock()
 	if mobile.current != nil {
@@ -42,46 +42,46 @@ func romateShareNew(playback C.int) C.int64_t {
 	return C.int64_t(mobile.id)
 }
 
-//export romateAudioRequest
-func romateAudioRequest(id C.int64_t) C.int {
+//export remoteAudioRequest
+func remoteAudioRequest(id C.int64_t) C.int {
 	if s := mobileShare(id); s != nil {
 		return C.int(s.audioRequest())
 	}
 	return 0
 }
 
-//export romateSetPointer
-func romateSetPointer(id C.int64_t, enabled C.int) C.int {
+//export remoteSetPointer
+func remoteSetPointer(id C.int64_t, enabled C.int) C.int {
 	if s := mobileShare(id); s != nil && s.setPointer(enabled == 1) {
 		return 1
 	}
 	return 0
 }
 
-//export romateTakePointer
-func romateTakePointer(id C.int64_t) C.int64_t {
+//export remoteTakePointer
+func remoteTakePointer(id C.int64_t) C.int64_t {
 	if s := mobileShare(id); s != nil && s.status() > 0 {
 		return C.int64_t(s.pointer.take(time.Now()))
 	}
 	return 0
 }
 
-//export romateAudioError
-func romateAudioError(id C.int64_t, request C.int) {
+//export remoteAudioError
+func remoteAudioError(id C.int64_t, request C.int) {
 	if s := mobileShare(id); s != nil && request > 0 {
 		s.failAudio(uint32(request))
 	}
 }
 
-//export romateRevokeAudio
-func romateRevokeAudio(id C.int64_t) {
+//export remoteRevokeAudio
+func remoteRevokeAudio(id C.int64_t) {
 	if s := mobileShare(id); s != nil {
 		s.revokeAudio()
 	}
 }
 
-//export romateShareAudio
-func romateShareAudio(id C.int64_t, request C.int, data unsafe.Pointer, n C.int, pts C.int64_t) C.int {
+//export remoteShareAudio
+func remoteShareAudio(id C.int64_t, request C.int, data unsafe.Pointer, n C.int, pts C.int64_t) C.int {
 	s := mobileShare(id)
 	if s == nil || request <= 0 || data == nil || n < 1 || n > maxOpusPacket || !s.sampleAudio(uint32(request), unsafe.Slice((*byte)(data), n), int64(pts)) {
 		return 0
@@ -89,8 +89,8 @@ func romateShareAudio(id C.int64_t, request C.int, data unsafe.Pointer, n C.int,
 	return 1
 }
 
-//export romateShareClose
-func romateShareClose(id C.int64_t) {
+//export remoteShareClose
+func remoteShareClose(id C.int64_t) {
 	mobile.Lock()
 	defer mobile.Unlock()
 	if mobile.id == int64(id) && mobile.current != nil {
@@ -99,8 +99,8 @@ func romateShareClose(id C.int64_t) {
 	}
 }
 
-//export romateShareAnswer
-func romateShareAnswer(id C.int64_t, servers unsafe.Pointer, n C.int, offer unsafe.Pointer, k C.int, result unsafe.Pointer) C.int {
+//export remoteShareAnswer
+func remoteShareAnswer(id C.int64_t, servers unsafe.Pointer, n C.int, offer unsafe.Pointer, k C.int, result unsafe.Pointer) C.int {
 	s := mobileShare(id)
 	if s == nil || n < 2 || n > 8192 || k <= 0 || k > 48<<10 {
 		return 0
@@ -112,8 +112,8 @@ func romateShareAnswer(id C.int64_t, servers unsafe.Pointer, n C.int, offer unsa
 	return C.int(copy(unsafe.Slice((*byte)(result), len(answer)), answer))
 }
 
-//export romateShareState
-func romateShareState(id C.int64_t) C.int {
+//export remoteShareState
+func remoteShareState(id C.int64_t) C.int {
 	s := mobileShare(id)
 	if s == nil {
 		return -1
@@ -125,8 +125,8 @@ func romateShareState(id C.int64_t) C.int {
 	return C.int(value)
 }
 
-//export romateShareFrame
-func romateShareFrame(id C.int64_t, data unsafe.Pointer, n C.int, pts C.int64_t) C.int {
+//export remoteShareFrame
+func remoteShareFrame(id C.int64_t, data unsafe.Pointer, n C.int, pts C.int64_t) C.int {
 	s := mobileShare(id)
 	if s == nil || n < 1 || n > maxAccessUnit || !s.frame(unsafe.Slice((*byte)(data), n), int64(pts)) {
 		return 0

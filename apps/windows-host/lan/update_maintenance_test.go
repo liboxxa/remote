@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"romate/internal/rendezvous"
+	"remote/internal/rendezvous"
 )
 
 func TestUpdatePauseDefersActiveDirectoryRequest(t *testing.T) {

@@ -150,7 +150,7 @@
             send('file-block', operation, { file, epoch: fileEpoch, sequence, payload });
         });
     }
-    window.RomateFiles = {
+    window.RemoteFiles = {
         state(id, epoch, limit) {
             if (!running || id !== connectionAttempt || epoch === fileEpoch) return;
             releaseBlock();
@@ -247,7 +247,7 @@
     };
     // All receiver callbacks include the originating session ID. Check it
     // before changing local state or attaching the current attempt to a post.
-    window.RomateLink = Object.fromEntries(Object.entries(callbacks).map(([name, callback]) =>
+    window.RemoteLink = Object.fromEntries(Object.entries(callbacks).map(([name, callback]) =>
         [name, (id, ...args) => {
             if (running && id === connectionAttempt) callback(...args);
         }]));

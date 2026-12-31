@@ -32,7 +32,7 @@ class ReceiverFiles {
     }
 
     ready() {
-        if (this.epoch && this.connected()) RomateFiles.state(this.id, this.epoch, this.limit);
+        if (this.epoch && this.connected()) RemoteFiles.state(this.id, this.epoch, this.limit);
     }
 
     pause() {
@@ -41,7 +41,7 @@ class ReceiverFiles {
         this.picking = false;
         this.finish('');
         this.limit = fileTransferLimit;
-        RomateFiles.state(this.id, '', this.limit);
+        RemoteFiles.state(this.id, '', this.limit);
     }
 
     close() {
@@ -61,7 +61,7 @@ class ReceiverFiles {
 
     event(kind) {
         const t = this.transfer;
-        RomateFiles.event(this.id, this.epoch, kind, t.id, t.name, t.size, t.offset);
+        RemoteFiles.event(this.id, this.epoch, kind, t.id, t.name, t.size, t.offset);
     }
 
     progress() {
@@ -77,7 +77,7 @@ class ReceiverFiles {
         if (!t) return;
         clearTimeout(t.timer);
         clearInterval(t.pump);
-        RomateFiles.remove(this.id, t.id);
+        RemoteFiles.remove(this.id, t.id);
         if (kind) this.event(kind);
         this.transfer = null;
     }
@@ -189,7 +189,7 @@ class ReceiverFiles {
                 return;
             }
             t.state = 'verifying';
-            this.storage(() => RomateFiles.verify(this.id, t.id, signal.digest), () => {
+            this.storage(() => RemoteFiles.verify(this.id, t.id, signal.digest), () => {
                 t.state = 'received';
                 clearTimeout(t.timer);
                 this.send({ op: 'done', id: t.id });
@@ -214,7 +214,7 @@ class ReceiverFiles {
         }
         if (!t || message.id !== t.id) return false;
         if (message.op === 'accept' && t.state === 'offered-receive') {
-            if (!RomateFiles.begin(this.id, t.id, t.size) || !this.send({ op: 'accept', id: t.id, v: t.credit > 1 ? 2 : undefined })) {
+            if (!RemoteFiles.begin(this.id, t.id, t.size) || !this.send({ op: 'accept', id: t.id, v: t.credit > 1 ? 2 : undefined })) {
                 this.abort('error');
                 return false;
             }
@@ -279,7 +279,7 @@ class ReceiverFiles {
         const end = Math.min(from + fileTransferWindow, t.size);
         if (end > t.acked + width * fileTransferWindow) return;
         if (!t.uploadBlock) {
-            this.storage(() => RomateFiles.read(this.id, t.id, end - from), encoded => {
+            this.storage(() => RemoteFiles.read(this.id, t.id, end - from), encoded => {
                 if (typeof encoded !== 'string' || encoded.length > 21336) return false;
                 t.uploadBlock = Uint8Array.from(atob(encoded), value => value.charCodeAt(0));
                 if (t.uploadBlock.length !== end - from) return false;
@@ -330,7 +330,7 @@ class ReceiverFiles {
     writeNext(t) {
         if (t.busy || !t.writes.length) return;
         const { end, bytes } = t.writes.shift();
-        this.storage(() => RomateFiles.write(this.id, t.id, btoa(String.fromCharCode(...bytes))), () => {
+        this.storage(() => RemoteFiles.write(this.id, t.id, btoa(String.fromCharCode(...bytes))), () => {
             if (!this.send({ op: 'ack', id: t.id, offset: end })) return false;
             t.acked = end;
             this.timeout();

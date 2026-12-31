@@ -17,7 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"romate/internal/rendezvous"
+	"remote/internal/rendezvous"
 )
 
 // Only desktop-local choices reach this parser. A path can never come from

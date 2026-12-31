@@ -10,7 +10,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 
-namespace Romate.Desktop
+namespace Remote.Desktop
 {
     internal sealed partial class DesktopHost
     {

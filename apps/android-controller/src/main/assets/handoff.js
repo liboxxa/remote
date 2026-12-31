@@ -240,7 +240,7 @@ function rejectStandby(receiver, path, outcome = 'unverified') {
     if (session !== receiver || receiver.standby !== path) return;
     if (path.committing) {
         // A lost commit reply cannot safely be interpreted as a rollback.
-        RomateLink.report(receiver.id, 'ended');
+        RemoteLink.report(receiver.id, 'ended');
         return;
     }
     if (receiver.warming === 'direct') receiver.directOutcome = outcome;
@@ -320,9 +320,9 @@ function promoteStandby(receiver, path) {
     updatePlayout(receiver);
     retirePrevious(receiver, previous);
     if (!sendSession(receiver.control, 'path/ack/' + path.token)) {
-        RomateLink.report(receiver.id, 'ended');
+        RemoteLink.report(receiver.id, 'ended');
     } else {
-        RomateLink.report(receiver.id, 'restart-accepted');
+        RemoteLink.report(receiver.id, 'restart-accepted');
     }
 }
 
@@ -488,7 +488,7 @@ async function prepareStandby(receiver, round, configuration) {
         const sync = path.parallelInput ? 'a=x-romate-path-sync:1\r\n' : '';
         const sdp = describeReceiver(complete.sdp, receiver).replace(/^m=/m, 'a=x-romate-standby:' + round + '\r\n' + direct + sync + 'm=');
         path.sent = true;
-        RomateLink.sendRestart(receiver.id, round, sdp);
+        RemoteLink.sendRestart(receiver.id, round, sdp);
     } catch {
         rejectStandby(receiver, path);
     }
@@ -505,7 +505,7 @@ async function acceptStandby(receiver, path, sdp) {
     }
     if (!receiver.remoteSDP || !sameSessionRestart(receiver.remoteSDP, sdp)) {
         disposeStandby(receiver);
-        RomateLink.report(receiver.id, '备用连接身份不一致');
+        RemoteLink.report(receiver.id, '备用连接身份不一致');
         return;
     }
     path.remoteSDP = sdp;

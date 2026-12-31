@@ -14,7 +14,7 @@ import (
 
 	bolt "go.etcd.io/bbolt"
 
-	"romate/internal/rendezvous"
+	"remote/internal/rendezvous"
 )
 
 var (

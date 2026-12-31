@@ -51,7 +51,7 @@ type limitedSocket struct {
 }
 
 func labInt(key string, low, high int) int {
-	value, err := strconv.Atoi(os.Getenv("ROMATE_TEST_" + key))
+	value, err := strconv.Atoi(os.Getenv("REMOTE_TEST_" + key))
 	if err != nil || value < low || value > high {
 		panic("invalid network test setting: " + key)
 	}
@@ -69,8 +69,8 @@ var (
 	frameCode  atomic.Uint32
 	videoPT    atomic.Uint32
 	omitDrain  atomic.Bool
-	condition  = os.Getenv("ROMATE_TEST_CONDITION")
-	playout    = os.Getenv("ROMATE_TEST_PLAYOUT") == "1"
+	condition  = os.Getenv("REMOTE_TEST_CONDITION")
+	playout    = os.Getenv("REMOTE_TEST_PLAYOUT") == "1"
 )
 
 func labProtection(clock, pt uint32, enabled bool) {
@@ -260,7 +260,7 @@ func (s *limitedSocket) sample() {
 					now := time.Now().UnixMilli()
 					fmt.Fprintln(os.Stderr, "lab-return", now, max(0, s.backlog.Load()-now), s.received.Load(), s.lost.Load())
 				}
-				if os.Getenv("ROMATE_TEST_FILE_SCENE") == "1" && firstFrame.Load() > 0 {
+				if os.Getenv("REMOTE_TEST_FILE_SCENE") == "1" && firstFrame.Load() > 0 {
 					labRoute("queue", wait, sent, dropped)
 				}
 				fmt.Fprintln(os.Stderr, "lab-queue", time.Now().UnixMilli(), wait, sent, dropped)
@@ -495,13 +495,13 @@ func labRefresh(now time.Time) {
 }
 
 func labStamp(stamp uint32) {
-	if os.Getenv("ROMATE_TEST_MARKER") != "" {
+	if os.Getenv("REMOTE_TEST_MARKER") != "" {
 		fmt.Fprintln(os.Stderr, "lab-stamp", stamp, frameCode.Load())
 	}
 }
 
 func labRoute(label string, args ...any) {
-	if path := os.Getenv("ROMATE_TEST_ROUTE_LOG"); path != "" {
+	if path := os.Getenv("REMOTE_TEST_ROUTE_LOG"); path != "" {
 		if f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600); err == nil {
 			fmt.Fprintln(f, time.Now().UnixMilli(), label, args)
 			f.Close()
@@ -527,7 +527,7 @@ func labDisplays() []captureDisplay {
 }
 
 func labInput(context.Context, context.CancelFunc) (inputDevice, error) {
-	if os.Getenv("ROMATE_TEST_FILE_SCENE") == "1" {
+	if os.Getenv("REMOTE_TEST_FILE_SCENE") == "1" {
 		firstFrame.Store(time.Now().UnixMilli())
 		labRoute("file-scene", condition)
 	}
@@ -535,7 +535,7 @@ func labInput(context.Context, context.CancelFunc) (inputDevice, error) {
 }
 func (inertInput) key(code byte, down bool) (bool, error) {
 	labRoute("key", code, down)
-	if code == 66 && !down && os.Getenv("ROMATE_TEST_DROP_DRAIN") == "1" {
+	if code == 66 && !down && os.Getenv("REMOTE_TEST_DROP_DRAIN") == "1" {
 		omitDrain.Store(true)
 	}
 	fmt.Fprintln(os.Stderr, "lab-key", time.Now().UnixMilli(), code, down)
@@ -545,7 +545,7 @@ func (inertInput) button(button byte, down bool, at *inputPoint) (bool, error) {
 	if playout {
 		labRoute("tap", button, down)
 	}
-	if at != nil && button == 0 && down && os.Getenv("ROMATE_TEST_MARKER") != "" {
+	if at != nil && button == 0 && down && os.Getenv("REMOTE_TEST_MARKER") != "" {
 		fmt.Fprintln(os.Stderr, "lab-marker", at.x>>12)
 	}
 	fmt.Fprintln(os.Stderr, "lab-button", time.Now().UnixMilli(), button, down)

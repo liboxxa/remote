@@ -9,7 +9,7 @@ const context = vm.createContext({
     window,
     document: { querySelector: () => ({}) },
     performance: { now: () => 10_000 },
-    RomateLink: {
+    RemoteLink: {
         report: (id, state) => reports.push([id, state]),
         clipboardState: () => {},
         restartCandidates: (id, round) => reports.push([id, round])
@@ -23,7 +23,7 @@ const script = readFileSync(resolve(__dirname, '../apps/android-controller/src/m
     const r = { id: 3, channels: { createDataChannel: () => c }, seenVideo: true,
         displays: ['DISPLAY1','DISPLAY2'], displayActive: 'DISPLAY1' };
     const env = vm.createContext({ window: {}, document: {querySelector:()=>({})}, fixture: r,
-        performance: { now: () => 1000 }, ArrayBuffer, btoa, RomateLink: bridge });
+        performance: { now: () => 1000 }, ArrayBuffer, btoa, RemoteLink: bridge });
     vm.runInContext(script + '\nsession=fixture; attachPreview(fixture);',env);
     const ask = env.window.requestReceiverPreview;
     const block = (...b) => c.onmessage({data: new Uint8Array(b).buffer});
@@ -76,7 +76,7 @@ assert.equal(vm.runInContext('visibleDesktopEdge(1920,1080,{width:8192,height:41
     vm.runInContext('session.pendingLimit = null;', context);
 }
 
-context.RomateLink.switchingDisplay = () => {};
+context.RemoteLink.switchingDisplay = () => {};
 const refreshTimers = [];
 context.setTimeout = (callback, ms) => { refreshTimers.push({ callback, ms }); return refreshTimers.length; };
 context.clearTimeout = index => { refreshTimers[index - 1].cancelled = true; };
@@ -334,7 +334,7 @@ function verifyManualRoute() {
     const calls = [];
     const runtime = vm.createContext({
         window: {}, document: {querySelector: () => ({})}, performance: { now: () => 10000 },
-        RomateLink: { restartCandidates: (_, round) => calls.push(round), report: (_, event) => calls.push(event),
+        RemoteLink: { restartCandidates: (_, round) => calls.push(round), report: (_, event) => calls.push(event),
             routeOptions: (_, options) => calls.push('routes/' + options) },
         iceServers: [...retry.iceServers, {urls:'turns:secure.example.com'}]
     });
@@ -563,11 +563,11 @@ async function verifyWindowsDecoderProbes() {
     assert.deepEqual(offers[1], { hfr: false, fullHD: true, uhd: false, qhd: false, uhd60: false, tall: false, uhd120: false, av1: 0, hevc: 0 },
         'old WebView2 builds retain the Full HD fallback');
     assert.equal(expire, null);
-    browser.RomateLink.sendOffer(1, 'late offer');
-    browser.RomateLink.clipboardState(1, 'previous');
-    browser.RomateLink.updateVideo(1, 8, 1280, 720, 'direct', 'udp', 2, 30);
-    browser.RomateLink.report(1, 'ended');
-    browser.RomateLink.sendOffer(2, 'active offer');
+    browser.RemoteLink.sendOffer(1, 'late offer');
+    browser.RemoteLink.clipboardState(1, 'previous');
+    browser.RemoteLink.updateVideo(1, 8, 1280, 720, 'direct', 'udp', 2, 30);
+    browser.RemoteLink.report(1, 'ended');
+    browser.RemoteLink.sendOffer(2, 'active offer');
     assert.deepEqual(sent.map(({ attempt, type, value }) => [attempt, type, value]),
         [[2, 'offer', 'active offer']], 'a prior WebView2 connection must not speak for a new attempt');
     mediaCapabilities.decodingInfo = () => new Promise(() => {});
@@ -653,7 +653,7 @@ async function verifyVideoStart() {
             congested = args[8];
             return { close() {}, transport: enabled => calls.push(enabled) };
         },
-        RomateLink: {
+        RemoteLink: {
             sendOffer() {}, clipboardState() {}, report: (_, status) => calls.push(status),
             restartCandidates: () => calls.push('fetching'),
             updateVideo: (_, frames) => calls.push(frames)
@@ -757,9 +757,9 @@ async function verifyVideoStart() {
     peer.onconnectionstatechange();
     assert.equal(calls.includes('ended'), false, 'an old peer must not end another Windows session with the same id');
     const samples = [];
-    runtime.RomateLink.updateVideo = (...args) => samples.push(JSON.parse(args.at(-1)));
+    runtime.RemoteLink.updateVideo = (...args) => samples.push(JSON.parse(args.at(-1)));
     let offer;
-    runtime.RomateLink.sendOffer = (_, sdp) => { offer = sdp; };
+    runtime.RemoteLink.sendOffer = (_, sdp) => { offer = sdp; };
     await runtime.window.watchPhone(2, []);
     const viewer = peers.at(-1);
     assert.deepEqual(viewer.labels, ['romate-session/1']);
@@ -856,7 +856,7 @@ async function verifyVideoStart() {
     ];
     const sent = [];
     runtime.RTCRtpReceiver.getCapabilities = kind => ({ codecs: kind === 'video' ? extra : [{ mimeType: 'audio/opus' }] });
-    Object.assign(runtime.RomateLink, {
+    Object.assign(runtime.RemoteLink, {
         updateAV1() {}, updateHEVC() {}, updateColor() {}, sendOffer(id, sdp) { sent.push({ id, sdp }); }
     });
     let rejectCount, legacy, cancel, security;
@@ -953,7 +953,7 @@ async function verifyRestartRollback() {
     };
     const runtime = vm.createContext({
         window: {}, document: { querySelector: () => ({}) }, peer, performance: { now: () => 12345 },
-        RomateLink: { report: (_, state) => statuses.push(state), sendRestart: (_, round) => offers.push(round) },
+        RemoteLink: { report: (_, state) => statuses.push(state), sendRestart: (_, round) => offers.push(round) },
         setTimeout, clearTimeout
     });
     vm.runInContext(script + `\nsession = { id: 2, peer, restartRound: 1, restartPreparing: true, recovering: 5000, retriedDirect: true };`, runtime);

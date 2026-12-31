@@ -18,38 +18,43 @@
             <data android:mimeType="application/octet-stream" />
         </intent>
     </queries>
-    <application android:label="Romate" android:allowBackup="false"
+    <application android:label="Remote" android:allowBackup="false"
         android:usesCleartextTraffic="false">
-        <activity android:name=".ProbeActivity" android:exported="false" />
-        <activity android:name=".ShareActivity" android:exported="false" android:process=":sharing"
+        <activity android:name="org.remote.probe.ProbeActivity" android:exported="false" />
+        <activity android:name="org.remote.probe.ShareActivity" android:exported="false" android:process=":sharing"
             android:launchMode="singleTask" android:excludeFromRecents="true"
-            android:taskAffinity="org.romate.probe.sharing"
+            android:taskAffinity="org.remote.probe.sharing"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|touchscreen"
             android:theme="@android:style/Theme.Material.Light.NoActionBar" />
-        <service android:name=".ShareService" android:exported="false" android:process=":sharing"
+        <service android:name="org.remote.probe.ShareService" android:exported="false" android:process=":sharing"
             android:foregroundServiceType="mediaProjection" />
-        <activity android:name=".AccountActivity" android:exported="true"
+        <activity android:name="org.remote.probe.AccountActivity" android:exported="true"
             android:launchMode="singleTop"
             android:theme="@android:style/Theme.Material.Light.NoActionBar">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="remote" android:host="connect" />
                 <data android:scheme="romate" android:host="connect" />
             </intent-filter>
         </activity>
-        <activity android:name=".DirectorySessionActivity" android:exported="false"
+        <!-- Keep existing home screen icons pointing at the same launcher component. -->
+        <activity-alias android:name="org.romate.probe.AccountActivity"
+            android:targetActivity="org.remote.probe.AccountActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity android:name="org.remote.probe.DirectorySessionActivity" android:exported="false"
             android:supportsPictureInPicture="true" android:resizeableActivity="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|touchscreen"
             android:theme="@android:style/Theme.Material.Light.NoActionBar" />
-        <activity android:name=".ControllerActivity" android:exported="true"
+        <activity android:name="org.remote.probe.ControllerActivity" android:exported="true"
             android:supportsPictureInPicture="true" android:resizeableActivity="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|touchscreen"
             android:theme="@android:style/Theme.Material.Light.NoActionBar" />
-        <receiver android:name=".UpdateInstallReceiver" android:exported="false" />
+        <receiver android:name="org.remote.probe.UpdateInstallReceiver" android:exported="false" />
     </application>
 </manifest>

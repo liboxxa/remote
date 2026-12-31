@@ -45,7 +45,7 @@ func isTransferSnapshot(root, path string) bool {
 	id := filepath.Base(dir)
 	ext := strings.ToLower(filepath.Ext(path))
 	if len(id) != 32 || (ext != ".zip" && ext != ".png") ||
-		!strings.EqualFold(filepath.Dir(dir), filepath.Join(root, "Romate", "Transfer")) {
+		!strings.EqualFold(filepath.Dir(dir), filepath.Join(root, "Remote", "Transfer")) {
 		return false
 	}
 	_, err := hex.DecodeString(id)

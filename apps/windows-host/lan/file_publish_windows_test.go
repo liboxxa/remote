@@ -12,7 +12,7 @@ import (
 func TestTransferSnapshotSharing(t *testing.T) {
 	root := t.TempDir()
 	id := "6f7b1e79da354b4e9248087f874652b4"
-	dir := filepath.Join(root, "Romate", "Transfer", id)
+	dir := filepath.Join(root, "Remote", "Transfer", id)
 	for _, name := range []string{"选择的文件夹.zip", "paste.png"} {
 		if !isTransferSnapshot(root, filepath.Join(dir, name)) {
 			t.Fatal("rejected desktop transfer location")
@@ -23,7 +23,7 @@ func TestTransferSnapshotSharing(t *testing.T) {
 		filepath.Join(dir, "sub", "file.png"),
 		filepath.Join(dir, "file.txt"),
 		filepath.Join(dir, "..", "wrong", "file.zip"),
-		filepath.Join(root, "Romate", "Transfer", id[:31]+"q", "file.png"),
+		filepath.Join(root, "Remote", "Transfer", id[:31]+"q", "file.png"),
 		dir + "\\..\\" + id + "\\file.zip",
 	} {
 		if isTransferSnapshot(root, path) {

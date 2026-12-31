@@ -23,7 +23,7 @@ $staging = (New-Item -ItemType Directory -Path (Join-Path $root ('.staging-' + [
 try {
     $buildPayload = New-Item -ItemType Directory -Path (Join-Path $staging 'payload')
     $payload = (Resolve-Path -LiteralPath $BinaryDirectory).Path
-    foreach ($file in @('romate-lan-host.exe', 'romate-nvenc-probe.exe', 'romate-audio-capture.exe', 'libopus-COPYING.txt')) {
+    foreach ($file in @('remote-lan-host.exe', 'remote-nvenc-probe.exe', 'remote-audio-capture.exe', 'libopus-COPYING.txt')) {
         Copy-Item -LiteralPath (Join-Path $payload $file) -Destination $buildPayload.FullName
     }
     $windowsArgs = @{
@@ -55,7 +55,7 @@ try {
         finally { $sha.Dispose() }
         $origin = $SignalOrigin.GetLeftPart([UriPartial]::Authority)
         $originFile = Join-Path $staging 'signal-origin.txt'
-        $properties = Join-Path $staging 'romate-signal.properties'
+        $properties = Join-Path $staging 'remote-signal.properties'
         Set-Content -LiteralPath $originFile -Encoding ascii -Value $origin
         $signalSettings = @("origin=$origin","fingerprint=$pin")
         if ($PreviousSignalOrigin -or $PreviousSignalCertificate) {
@@ -88,7 +88,7 @@ try {
     $apk = & (Join-Path $PSScriptRoot 'Build-AndroidProbe.ps1') @androidArgs
     & (Join-Path $PSScriptRoot 'Test-AndroidPayload.ps1') -Apk $apk -AndroidSdk $AndroidSdk -IncludeScreenSharing:$IncludeScreenSharing
     $windowsName = Split-Path -Leaf $msi
-    $androidName = "Romate-$Version-Android.apk"
+    $androidName = "Remote-$Version-Android.apk"
     $stagedAndroid = Join-Path $staging $androidName
     Copy-Item -LiteralPath $apk -Destination $stagedAndroid
     $manifest = Join-Path $staging 'SHA256SUMS.txt'

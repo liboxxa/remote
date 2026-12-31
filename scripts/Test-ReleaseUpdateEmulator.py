@@ -10,7 +10,7 @@ PACKAGE = "org.romate.probe"
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Verify the signed update of an isolated Romate APK")
+    parser = argparse.ArgumentParser(description="Verify the signed update of an isolated Remote APK")
     parser.add_argument("--current", required=True, help="version already installed in the isolated emulator")
     parser.add_argument("--latest", required=True, help="version available on the configured feed")
     parser.add_argument("--adb", default="adb")

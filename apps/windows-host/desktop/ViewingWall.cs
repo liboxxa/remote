@@ -8,7 +8,7 @@ using System.Windows.Data;
 using System.Windows.Media;
 using System.Windows.Threading;
 
-namespace Romate.Desktop
+namespace Remote.Desktop
 {
     internal sealed partial class DesktopHost
     {
@@ -137,7 +137,7 @@ namespace Romate.Desktop
         internal ViewingWall(Window theme, Func<ControllerWindow[]> sessions, Action<ContextMenu> devices)
         {
             controllers = sessions;
-            Title = "Romate · 屏幕墙";
+            Title = "Remote · 屏幕墙";
             Width = 1080; Height = 700; MinWidth = 712; MinHeight = 410;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             FontFamily = theme.FontFamily; FontSize = 14;

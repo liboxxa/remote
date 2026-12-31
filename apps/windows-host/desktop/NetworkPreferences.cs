@@ -12,7 +12,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Automation;
 
-namespace Romate.Desktop
+namespace Remote.Desktop
 {
     // This preference belongs to one local Windows user and one service.
     // No proxy address or secret is accepted from a remote device.
@@ -168,7 +168,7 @@ namespace Romate.Desktop
         {
             string endpoint = Ui<TextBox>("SignalAddress").Text.Trim();
             string ca = Ui<TextBox>("CertificatePath").Text.Trim();
-            string program = ProgramPath("romate-lan-host.exe");
+            string program = ProgramPath("remote-lan-host.exe");
             var dialog = new Window {
                 Title = "网络与连接检测", Owner = window, Width = 478, ShowInTaskbar = false,
                 FontFamily = window.FontFamily, FontSize = 14, WindowStartupLocation = WindowStartupLocation.CenterOwner,

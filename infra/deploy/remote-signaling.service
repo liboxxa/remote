@@ -1,0 +1,23 @@
+[Unit]
+Description=Remote HTTPS signaling
+After=network.target
+
+[Service]
+User=remote
+Group=remote
+EnvironmentFile=/etc/remote/signaling.env
+ExecStart=/usr/local/bin/remote-signaling -listen :8443 -cert /etc/remote/tls/server.pem -key /etc/remote/tls/server-key.pem -accounts-db /var/lib/remote/accounts.db
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=15s
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ReadWritePaths=/var/lib/remote
+
+[Install]
+WantedBy=multi-user.target

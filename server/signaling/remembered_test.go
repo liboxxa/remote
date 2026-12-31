@@ -14,7 +14,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"romate/internal/rendezvous"
+	"remote/internal/rendezvous"
 )
 
 func TestRememberedLoginSurvivesRestartAndRequiresFreshDeviceProof(t *testing.T) {

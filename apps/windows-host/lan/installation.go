@@ -6,7 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"romate/internal/rendezvous"
+	"remote/internal/rendezvous"
 )
 
 func installationCredential(directory, origin string) (string, error) {

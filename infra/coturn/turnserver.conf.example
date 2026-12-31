@@ -9,7 +9,7 @@ pkey=/etc/turn/tls/privkey.pem
 # 位于 NAT 后时，配置 external-ip=公网地址/本地中继地址。
 fingerprint
 use-auth-secret
-# 取消下一行的注释并写入 ROMATE_TURN_SECRET 的实际值。
+# 取消下一行的注释并写入 REMOTE_TURN_SECRET 的实际值。
 # static-auth-secret=
 no-cli
 no-dtls

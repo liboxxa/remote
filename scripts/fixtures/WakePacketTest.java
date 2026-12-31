@@ -1,4 +1,4 @@
-package org.romate.probe;
+package org.remote.probe;
 
 import java.net.InetAddress;
 import java.util.Arrays;

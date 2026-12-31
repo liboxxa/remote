@@ -15,7 +15,7 @@ function setup(handlers, v) {
         begin: () => true, write: () => true, verify: () => true, ...handlers
     };
     const context = vm.createContext({
-        RomateFiles: bridge, TextDecoder, TextEncoder, ArrayBuffer, Uint8Array, atob, btoa, performance,
+        RemoteFiles: bridge, TextDecoder, TextEncoder, ArrayBuffer, Uint8Array, atob, btoa, performance,
         setInterval() { return 1; }, clearInterval() {}, setTimeout() { return 1; }, clearTimeout() {}
     });
     const Receiver = vm.runInContext(source + '\nReceiverFiles', context);

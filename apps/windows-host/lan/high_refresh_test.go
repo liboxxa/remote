@@ -236,9 +236,9 @@ func TestNVENCUltraHD60WebRTC(t *testing.T) {
 
 func testNVENCWebRTC(t *testing.T, tier int, level, ceiling, highResolution string) {
 	t.Helper()
-	executable := os.Getenv("ROMATE_TEST_NVENC")
+	executable := os.Getenv("REMOTE_TEST_NVENC")
 	if executable == "" {
-		t.Skip("set ROMATE_TEST_NVENC to the Windows NVENC executable")
+		t.Skip("set REMOTE_TEST_NVENC to the Windows NVENC executable")
 	}
 	executable, err := filepath.Abs(executable)
 	if err != nil {
@@ -325,7 +325,7 @@ func testNVENCWebRTC(t *testing.T, tier int, level, ceiling, highResolution stri
 		local = strings.Replace(local, "m=video", highResolution+"a=x-romate-video-settings:1\r\nm=video", 1)
 	}
 	option := "--stream-test-pattern"
-	if highResolution == "" && os.Getenv("ROMATE_TEST_NVENC_DESKTOP") == "1" {
+	if highResolution == "" && os.Getenv("REMOTE_TEST_NVENC_DESKTOP") == "1" {
 		option = "--stream"
 	}
 	sources := sessionSources{encoder: processEncoder(executable, os.Stderr, option)}

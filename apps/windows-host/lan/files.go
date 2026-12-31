@@ -546,7 +546,7 @@ func (f *sessionFiles) accept(t *fileTransfer, path string) {
 		f.abort("file-exists")
 		return
 	}
-	file, err := os.CreateTemp(filepath.Dir(path), ".romate-*.part")
+	file, err := os.CreateTemp(filepath.Dir(path), ".remote-*.part")
 	if err != nil {
 		f.abort("file-error")
 		return

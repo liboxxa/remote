@@ -23,7 +23,7 @@ using System.Windows.Threading;
 using Automation = System.Windows.Automation;
 using Dialogs = System.Windows.Forms;
 
-namespace Romate.Desktop
+namespace Remote.Desktop
 {
     internal sealed partial class DesktopHost
     {
@@ -58,6 +58,12 @@ namespace Romate.Desktop
         [DllImport("user32.dll")]
         private static extern uint GetClipboardSequenceNumber();
 
+        private static string DeviceTokenFromEnvironment()
+        {
+            return Environment.GetEnvironmentVariable("REMOTE_DEVICE_TOKEN") ??
+                Environment.GetEnvironmentVariable("ROMATE_DEVICE_TOKEN");
+        }
+
         [STAThread]
         private static void Main(string[] arguments)
         {
@@ -73,8 +79,18 @@ namespace Romate.Desktop
                     Environment.ExitCode = WindowsUpdateInstall.ApplyReadyUpdate(arguments, typeof(DesktopHost).Assembly.Location);
                     return;
                 }
-                if (!InstallChoices.Run(arguments, ProgramPath("Romate.exe"))) return;
-                bool resumed = arguments.Length == 3 && arguments[0] == "--after-auto-update";
+                if (arguments.Length != 0 && arguments[0] == "--migrate-install")
+                {
+                    try { WindowsUpdateInstall.MigrateInstallation(arguments, typeof(DesktopHost).Assembly.Location); }
+                    catch (SystemException) { Environment.ExitCode = 1; }
+                    return;
+                }
+                if (!InstallChoices.Run(arguments, ProgramPath("Remote.exe"))) return;
+                bool resumed = arguments.Length != 0 && arguments[0] == "--after-auto-update";
+                if (resumed && ((arguments.Length != 3 && arguments.Length != 4) ||
+                    (arguments[1] != "resume" && arguments[1] != "pause") ||
+                    (arguments[2] != "show" && arguments[2] != "hide") ||
+                    (arguments.Length == 4 && !WindowsUpdateInstall.WaitForPreviousUpdate(arguments[3])))) return;
                 using (var activate = new EventWaitHandle(false, EventResetMode.AutoReset, WindowsUpdateInstall.ActivateName))
                 using (var instance = new Mutex(false, WindowsUpdateInstall.InstanceName))
                 {
@@ -88,13 +104,20 @@ namespace Romate.Desktop
                     }
                     try
                     {
+                        WindowsUpdateInstall.MigrateProfile(WindowsUpdateInstall.PreviousProfile, DefaultProfileDirectory);
                         var app = new Application();
                         var view = LoadWindow();
                         var host = new DesktopHost(view, launchOnline: !resumed || arguments[1] == "resume");
                         if (resumed && arguments[2] == "hide")
                         {
                             view.ShowActivated = false;
-                            view.Loaded += delegate { view.Hide(); view.ShowActivated = true; };
+                            // Let Application.Run finish the initial Show before returning to the tray.
+                            view.Loaded += delegate {
+                                view.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(delegate {
+                                    view.Hide();
+                                    view.ShowActivated = true;
+                                }));
+                            };
                         }
                         app.SessionEnding += delegate { host.exitRequested = true; host.StopShare(); };
                         var waiter = ThreadPool.RegisterWaitForSingleObject(activate, delegate {
@@ -109,7 +132,7 @@ namespace Romate.Desktop
             }
             catch (Exception error)
             {
-                MessageBox.Show("无法打开 Romate。\n" + error.Message, "Romate", MessageBoxButton.OK, MessageBoxImage.Error);
+                MessageBox.Show("无法打开 Remote。\n" + error.Message, "Remote", MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
 
@@ -140,7 +163,7 @@ namespace Romate.Desktop
 
         internal static Window LoadWindow()
         {
-            using (var stream = typeof(DesktopHost).Assembly.GetManifestResourceStream("Romate.MainWindow.xaml"))
+            using (var stream = typeof(DesktopHost).Assembly.GetManifestResourceStream("Remote.MainWindow.xaml"))
                 return (Window)XamlReader.Load(stream);
         }
 
@@ -167,7 +190,7 @@ namespace Romate.Desktop
             var addresses = Ui<ComboBox>("LanAddress");
             addresses.ItemsSource = LocalAddresses();
             if (addresses.Items.Count != 0) addresses.SelectedIndex = 0;
-            Ui<CheckBox>("EnableAudio").IsEnabled = File.Exists(ProgramPath("romate-audio-capture.exe"));
+            Ui<CheckBox>("EnableAudio").IsEnabled = File.Exists(ProgramPath("remote-audio-capture.exe"));
             Ui<CheckBox>("EnableAudio").IsChecked = rememberSettings && Ui<CheckBox>("EnableAudio").IsEnabled;
             Ui<CheckBox>("PasswordAccess").Checked += delegate { SelectMode(); };
             Ui<CheckBox>("PasswordAccess").Unchecked += delegate { SelectMode(); };
@@ -196,7 +219,7 @@ namespace Romate.Desktop
                 if (deviceCode != null) CopyPrivateText(deviceCode, "已复制设备 ID。");
             };
             Ui<Button>("CopyDeviceLink").Click += delegate {
-                if (deviceCode != null) CopyPrivateText("romate://connect/" + deviceCode, "已复制邀请链接。");
+                if (deviceCode != null) CopyPrivateText("remote://connect/" + deviceCode, "已复制邀请链接。");
             };
             Ui<Button>("CopyTemporaryPassword").Click += delegate {
                 if (Ui<Button>("CopyTemporaryPassword").IsEnabled)
@@ -227,9 +250,9 @@ namespace Romate.Desktop
             window.SourceInitialized += delegate { ApplyBackdrop(); };
             window.Closing += CloseWindow;
 
-            tray = new Dialogs.NotifyIcon { Icon = System.Drawing.SystemIcons.Application, Text = "Romate · 未共享" };
+            tray = new Dialogs.NotifyIcon { Icon = System.Drawing.SystemIcons.Application, Text = "Remote · 未共享" };
             var trayMenu = new Dialogs.ContextMenuStrip();
-            trayMenu.Items.Add("打开 Romate", null, delegate { window.Dispatcher.BeginInvoke(new Action(Activate)); });
+            trayMenu.Items.Add("打开 Remote", null, delegate { window.Dispatcher.BeginInvoke(new Action(Activate)); });
             trayStop = (Dialogs.ToolStripMenuItem)trayMenu.Items.Add("暂停接收连接", null,
                 delegate { window.Dispatcher.BeginInvoke(new Action(StopShare)); });
             trayMenu.Items.Add("连接诊断", null, delegate {
@@ -238,7 +261,7 @@ namespace Romate.Desktop
             trayMenu.Items.Add("版本与更新", null, delegate {
                 window.Dispatcher.BeginInvoke(new Action(() => { Activate(); OpenUpdates(); }));
             });
-            trayMenu.Items.Add("退出 Romate", null, delegate { window.Dispatcher.BeginInvoke(new Action(Exit)); });
+            trayMenu.Items.Add("退出 Remote", null, delegate { window.Dispatcher.BeginInvoke(new Action(Exit)); });
             trayStop.Enabled = false;
             tray.ContextMenuStrip = trayMenu;
             tray.DoubleClick += delegate { window.Dispatcher.BeginInvoke(new Action(Activate)); };
@@ -288,7 +311,7 @@ namespace Romate.Desktop
                     "关闭剪贴板共享" : "启用剪贴板共享", IsEnabled = idle };
                 clipboard.Click += delegate { EditSharingOption("EnableClipboard"); };
                 var audio = new MenuItem { Header = Ui<CheckBox>("EnableAudio").IsChecked == true ?
-                    "关闭系统声音共享" : "启用系统声音共享", IsEnabled = idle && File.Exists(ProgramPath("romate-audio-capture.exe")) };
+                    "关闭系统声音共享" : "启用系统声音共享", IsEnabled = idle && File.Exists(ProgramPath("remote-audio-capture.exe")) };
                 audio.Click += delegate { EditSharingOption("EnableAudio"); };
                 var autoPlay = Ui<CheckBox>("AutoPlayRemoteAudio");
                 var playback = new MenuItem { Header = "控制其他电脑时在本机播放声音", IsCheckable = true,
@@ -468,7 +491,7 @@ namespace Romate.Desktop
                 identity = Ui<TextBox>("DeviceDirectory").Text.Trim();
                 pair = !directoryMode && Ui<CheckBox>("PairDevice").IsChecked == true;
                 if (identity.Length == 0 && (directoryMode || pair || Ui<PasswordBox>("DeviceToken").Password.Length != 0 ||
-                                             !String.IsNullOrEmpty(Environment.GetEnvironmentVariable("ROMATE_DEVICE_TOKEN"))))
+                                             !String.IsNullOrEmpty(DeviceTokenFromEnvironment())))
                     identity = Path.Combine(ProfileDirectory, "identity");
             }
             bool passwordAccess = directoryMode && Ui<CheckBox>("PasswordAccess").IsChecked == true;
@@ -515,16 +538,16 @@ namespace Romate.Desktop
                 try
                 {
                     host.StartInfo = new ProcessStartInfo {
-                        FileName = ProgramPath("romate-lan-host.exe"), Arguments = "-desktop-ui",
+                        FileName = ProgramPath("remote-lan-host.exe"), Arguments = "-desktop-ui",
                         WorkingDirectory = AppDomain.CurrentDomain.BaseDirectory, UseShellExecute = false, CreateNoWindow = true,
                         RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
                         StandardOutputEncoding = Encoding.UTF8
                     };
                     string registration = Ui<ComboBox>("ConnectionMode").SelectedIndex == 0
                         ? "" : Ui<PasswordBox>("DeviceToken").Password.Trim();
-                    host.StartInfo.EnvironmentVariables["ROMATE_PRIVACY_PROFILE"] = rememberSettings ? ProfileDirectory : "";
+                    host.StartInfo.EnvironmentVariables["REMOTE_PRIVACY_PROFILE"] = rememberSettings ? ProfileDirectory : "";
                     if (registration.Length != 0)
-                        host.StartInfo.EnvironmentVariables["ROMATE_DEVICE_TOKEN"] = registration;
+                        host.StartInfo.EnvironmentVariables["REMOTE_DEVICE_TOKEN"] = registration;
                     started = host.Start();
                     if (!started) throw new InvalidOperationException("未能启动共享程序。");
                     host.BeginErrorReadLine();
@@ -978,7 +1001,7 @@ namespace Romate.Desktop
                 if (!notifiedAboutTray)
                 {
                     notifiedAboutTray = true;
-                    tray.ShowBalloonTip(3500, "Romate 正在后台运行", "可从系统托盘打开或退出 Romate。", Dialogs.ToolTipIcon.Info);
+                    tray.ShowBalloonTip(3500, "Remote 正在后台运行", "可从系统托盘打开或退出 Remote。", Dialogs.ToolTipIcon.Info);
                 }
                 return;
             }
@@ -1046,7 +1069,7 @@ namespace Romate.Desktop
             Ui<TextBlock>("StateLabel").Text = state;
             Ui<TextBlock>("PanelTitle").Text = title;
             Ui<TextBlock>("SessionText").Text = description;
-            tray.Text = "Romate · " + state;
+            tray.Text = "Remote · " + state;
             UpdateHomeStatus(state);
         }
 

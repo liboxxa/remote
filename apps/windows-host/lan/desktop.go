@@ -12,7 +12,8 @@ import (
 	"path/filepath"
 	"sync"
 
-	"romate/internal/rendezvous"
+	"remote/internal/configenv"
+	"remote/internal/rendezvous"
 )
 
 const maxDesktopSettings = 16 * 1024
@@ -143,7 +144,7 @@ func startDesktopSession(ctx context.Context, input *bufio.Reader, report hostEv
 		}
 		device.temporaryAccess = options.TemporaryAccess
 	}
-	if options.Automatic && os.Getenv("ROMATE_DEVICE_TOKEN") == "" {
+	if options.Automatic && configenv.Get("REMOTE_DEVICE_TOKEN") == "" {
 		origin, err := rendezvous.Origin(options.Signal)
 		if err != nil {
 			return err
@@ -154,7 +155,7 @@ func startDesktopSession(ctx context.Context, input *bufio.Reader, report hostEv
 		}
 	}
 	if options.PasswordAccess {
-		token := os.Getenv("ROMATE_DEVICE_TOKEN")
+		token := configenv.Get("REMOTE_DEVICE_TOKEN")
 		if _, _, ok := rendezvous.SplitDeviceToken(token); !ok && device.registration == "" {
 			return errors.New("device password connections require a registered host credential")
 		}
@@ -176,9 +177,9 @@ func startDesktopSession(ctx context.Context, input *bufio.Reader, report hostEv
 	folder := filepath.Dir(path)
 	audio := ""
 	if options.Audio {
-		audio = filepath.Join(folder, "romate-audio-capture.exe")
+		audio = filepath.Join(folder, "remote-audio-capture.exe")
 	}
-	return run(ctx, options.Address, options.Signal, options.Certificate, options.Proxy, filepath.Join(folder, "romate-nvenc-probe.exe"),
+	return run(ctx, options.Address, options.Signal, options.Certificate, options.Proxy, filepath.Join(folder, "remote-nvenc-probe.exe"),
 		audio, false, options.Control, options.Directory, device, input, report, options.Clipboard, options.Files)
 }
 

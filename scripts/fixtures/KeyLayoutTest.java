@@ -1,4 +1,4 @@
-package org.romate.probe;
+package org.remote.probe;
 
 import java.util.Arrays;
 

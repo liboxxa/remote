@@ -4,7 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Windows.Controls;
 
-namespace Romate.Desktop
+namespace Remote.Desktop
 {
     internal sealed partial class DesktopHost
     {
@@ -43,7 +43,7 @@ namespace Romate.Desktop
             string next = Ui<TextBox>("SignalAddress").Text;
             string certificate = Ui<TextBox>("CertificatePath").Text;
             if (next.Length == 0 || certificate.Length == 0 || String.IsNullOrEmpty(saved.Signal)) return;
-            using (var resource = typeof(DesktopHost).Assembly.GetManifestResourceStream("Romate.SignalMigration"))
+            using (var resource = typeof(DesktopHost).Assembly.GetManifestResourceStream("Remote.SignalMigration"))
             {
                 if (resource == null) return;
                 using (var reader = new StreamReader(resource, Encoding.ASCII))
@@ -63,7 +63,7 @@ namespace Romate.Desktop
                     previousTrialOrigin = origin;
                     migratedTrialOrigin = next;
                     if (!legacy) return;
-                    if (String.IsNullOrEmpty(saved.Registration) && String.IsNullOrEmpty(Environment.GetEnvironmentVariable("ROMATE_DEVICE_TOKEN"))) {
+                    if (String.IsNullOrEmpty(saved.Registration) && String.IsNullOrEmpty(DeviceTokenFromEnvironment())) {
                         string directory = String.IsNullOrWhiteSpace(saved.DeviceDirectory)
                             ? Path.Combine(ProfileDirectory, "identity") : saved.DeviceDirectory;
                         CopyTrialCredential(directory, "registration-", "");
@@ -77,8 +77,8 @@ namespace Romate.Desktop
         private void ApplyTrialSignal()
         {
             var assembly = typeof(DesktopHost).Assembly;
-            using (var origin = assembly.GetManifestResourceStream("Romate.SignalOrigin"))
-            using (var certificate = assembly.GetManifestResourceStream("Romate.SignalCertificate"))
+            using (var origin = assembly.GetManifestResourceStream("Remote.SignalOrigin"))
+            using (var certificate = assembly.GetManifestResourceStream("Remote.SignalCertificate"))
             {
                 if (origin == null || certificate == null) return;
                 try
@@ -152,6 +152,8 @@ namespace Romate.Desktop
                 try { saved = json.Deserialize<HostProfile>(Encoding.UTF8.GetString(clear)); }
                 finally { Array.Clear(clear, 0, clear.Length); }
                 if (saved == null || saved.Mode < 0 || saved.Mode > 2) throw new InvalidDataException();
+                if (String.Equals(ProfileDirectory, DefaultProfileDirectory, StringComparison.OrdinalIgnoreCase))
+                    WindowsUpdateInstall.RelocateDefaults(saved, WindowsUpdateInstall.PreviousProfile, ProfileDirectory);
                 try { MigrateTrialProfile(saved); }
                 catch (Exception error) {
                     if (!ProfileError(error)) throw;

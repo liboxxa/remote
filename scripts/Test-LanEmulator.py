@@ -17,8 +17,8 @@ import uuid
 import wave
 import xml.etree.ElementTree as ET
 
-ACTIVITY = "org.romate.probe/.ControllerActivity"
-WINDOW_XML = "/sdcard/romate-verification.xml"
+ACTIVITY = "org.romate.probe/org.remote.probe.ControllerActivity"
+WINDOW_XML = "/sdcard/remote-verification.xml"
 VIDEO_STATS = re.compile(r"H\.264 (\d+)×(\d+) · 已解码 (\d+) 帧")
 
 
@@ -273,21 +273,21 @@ def verify_clipboard(adb, find_node, tap, host_event, host_command, previous_epo
             raise RuntimeError("Android did not advertise automatic synchronization on connection")
         host_command(f"clipboard-sync {epoch}/1")
     outgoing = find_node(lambda node: node.get("class") == "android.widget.EditText")
-    from_android = "Romate-Android-synthetic"
+    from_android = "Remote-Android-synthetic"
     tap(outgoing)
     adb("shell", "input", "text", from_android)
     adb("shell", "input", "keyevent", "KEYCODE_BACK")
     tap(find_node(lambda node: node.get("text") == "发送文字"))
     if host_event("clipboard-text")["text"] != from_android:
         raise RuntimeError("Windows did not receive the synthetic Android text")
-    from_windows = "Romate Windows · 合成文字 🧪"
+    from_windows = "Remote Windows · 合成文字 🧪"
     encoded = base64.b64encode(from_windows.encode("utf-8")).decode("ascii")
     host_command(f"clipboard-send {epoch} {encoded}")
     host_event("clipboard-sent")
     find_node(lambda node: node.get("text") == from_windows)
     find_node(lambda node: node.get("text") == "复制收到的文字" and node.get("enabled") == "true")
     if sync:
-        automatic = "Romate-new-clipboard-" + uuid.uuid4().hex[:8]
+        automatic = "Remote-new-clipboard-" + uuid.uuid4().hex[:8]
         tap(find_node(lambda node: node.get("class") == "android.widget.EditText"))
         adb("shell", "input", "text", automatic)
         adb("shell", "input", "keycombination", "KEYCODE_CTRL_LEFT", "KEYCODE_A")
@@ -295,7 +295,7 @@ def verify_clipboard(adb, find_node, tap, host_event, host_command, previous_epo
         if host_event("clipboard-text")["text"] != automatic:
             raise RuntimeError("Android did not transmit its newly copied plain text")
         adb("shell", "input", "keyevent", "KEYCODE_BACK")
-        synced_text = "Romate-Windows-auto-" + uuid.uuid4().hex[:8]
+        synced_text = "Remote-Windows-auto-" + uuid.uuid4().hex[:8]
         encoded = base64.b64encode(synced_text.encode("utf-8")).decode("ascii")
         host_command(f"clipboard-send {epoch} {encoded}")
         host_event("clipboard-sent")
@@ -305,7 +305,7 @@ def verify_clipboard(adb, find_node, tap, host_event, host_command, previous_epo
         tap(find_node(lambda node: node.get("text") == "同步本次会话中新复制的文本" and node.get("checked") == "true"))
         if host_event("clipboard-sync").get("clipboard", False):
             raise RuntimeError("The controller did not send the explicit clipboard off preference")
-        preview_only = "Romate-Windows-preview-" + uuid.uuid4().hex[:8]
+        preview_only = "Remote-Windows-preview-" + uuid.uuid4().hex[:8]
         encoded = base64.b64encode(preview_only.encode("utf-8")).decode("ascii")
         host_command(f"clipboard-send {epoch} {encoded}")
         host_event("clipboard-sent")
@@ -337,13 +337,13 @@ def verify_files(adb, nodes, find_node, tap, host_event, host_command):
 
     epoch = host_event("file-ready")["code"]
     unique = uuid.uuid4().hex[:8]
-    windows_name = f"romate-win-{unique}.bin"
-    android_name = f"romate-android-{unique}.bin"
+    windows_name = f"remote-win-{unique}.bin"
+    android_name = f"remote-android-{unique}.bin"
     android_sent = f"/sdcard/Download/{android_name}"
     android_saved = f"/sdcard/Download/{windows_name}"
-    payload = bytes(range(256)) * 264 + b"Romate fixture"
+    payload = bytes(range(256)) * 264 + b"Remote fixture"
     digest = hashlib.sha256(payload).hexdigest()
-    with tempfile.TemporaryDirectory(prefix="romate-transfer-", dir="out") as folder:
+    with tempfile.TemporaryDirectory(prefix="remote-transfer-", dir="out") as folder:
         directory = Path(folder)
         source = directory / windows_name
         source.write_bytes(payload)
@@ -397,7 +397,7 @@ def verify_audio(adb, find_node, tap, host, executable, resumed=False, legacy=Fa
         raise RuntimeError("could not identify the Android controller process")
 
     def audio_log():
-        return adb("logcat", "-d", f"--pid={pid}", "-s", "RomateAudio:I")
+        return adb("logcat", "-d", f"--pid={pid}", "-s", "RemoteAudio:I")
 
     log = audio_log()
     baseline = log.count("Decoded system audio playing")
@@ -409,7 +409,7 @@ def verify_audio(adb, find_node, tap, host, executable, resumed=False, legacy=Fa
     if not auto and not legacy and audio_processes(host, executable):
         raise RuntimeError("Windows was capturing system audio while the switch was off")
     Path("out").mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="romate-audio-", dir="out") as directory:
+    with tempfile.TemporaryDirectory(prefix="remote-audio-", dir="out") as directory:
         fixture = (Path(directory) / "tone.wav").resolve()
         with wave.open(str(fixture), "wb") as output:
             output.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
@@ -417,8 +417,8 @@ def verify_audio(adb, find_node, tap, host, executable, resumed=False, legacy=Fa
             output.writeframes(struct.pack("<48000h", *tone) * 5)
         with subprocess.Popen([
             "powershell.exe", "-NoProfile", "-Command",
-            "(New-Object System.Media.SoundPlayer $env:ROMATE_TEST_SOUND).PlaySync()",
-        ], env={**os.environ, "ROMATE_TEST_SOUND": str(fixture)},
+            "(New-Object System.Media.SoundPlayer $env:REMOTE_TEST_SOUND).PlaySync()",
+        ], env={**os.environ, "REMOTE_TEST_SOUND": str(fixture)},
                 creationflags=subprocess.CREATE_NO_WINDOW) as player:
             try:
                 if not auto:
@@ -466,7 +466,7 @@ def verify_bluetooth_mouse(adb_command, allow_control, check_hover, click_bounds
         return point.x, point.y
 
     original = position()
-    device = {"command": "register", "id": 1, "name": "Romate hover test mouse", "vid": 6353, "pid": 514,
+    device = {"command": "register", "id": 1, "name": "Remote hover test mouse", "vid": 6353, "pid": 514,
               "bus": "bluetooth", "configuration": [{"type": 100, "data": [1, 2]},
               {"type": 101, "data": [272, 273]}, {"type": 102, "data": [0, 1]}]}
     with subprocess.Popen([*adb_command, "shell", "su", "0", "uinput", "-"], stdin=subprocess.PIPE, text=True) as mouse:
@@ -604,14 +604,14 @@ def verify_privacy(find_node, tap, host):
         tap(button("开启隐私屏"))
         button("关闭隐私屏")
         found = windows()
-        panes = found.get("RomatePrivacyScreen", [])
-        if len(panes) != win.GetSystemMetrics(80) or not panes or len(found.get("RomateActiveControl", [])) != 1:
+        panes = found.get("RemotePrivacyScreen", [])
+        if len(panes) != win.GetSystemMetrics(80) or not panes or len(found.get("RemoteActiveControl", [])) != 1:
             raise RuntimeError("missing per-display curtains or control status")
         for pane in panes:
             affinity = w.DWORD()
             if not win.GetWindowDisplayAffinity(pane, c.byref(affinity)) or affinity.value != 0x11:
                 raise RuntimeError("a privacy pane was not excluded from remote capture")
-        status = found["RomateActiveControl"][0]
+        status = found["RemoteActiveControl"][0]
         leave = win.GetDlgItem(status, 101)
         if not leave or not win.GetDlgItem(status, 102):
             raise RuntimeError("local privacy controls missing")
@@ -622,7 +622,7 @@ def verify_privacy(find_node, tap, host):
             if not win.PostMessageW(w.HWND(leave), 0xf5, 0, 0):
                 raise RuntimeError("could not use the test host's local exit button")
             button("本机已退出隐私屏", False)
-        if windows().get("RomatePrivacyScreen"):
+        if windows().get("RemotePrivacyScreen"):
             raise RuntimeError("a privacy pane remained after exit")
     print("Android verified privacy on every Windows display, remote off and final local exit.", flush=True)
 
@@ -694,7 +694,7 @@ def verify_control(adb, find_node, tap, host, dimensions, virtual_input=False):
 
     work = Path("out")
     work.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="romate-input-", dir=work) as path:
+    with tempfile.TemporaryDirectory(prefix="remote-input-", dir=work) as path:
         events = (Path(path) / "events.txt").resolve()
 
         def read_events():
@@ -720,7 +720,7 @@ def verify_control(adb, find_node, tap, host, dimensions, virtual_input=False):
                     tap(find_node(lambda item: item.get("text") == "关闭设置"))
                 window = await_event(lambda entries: next((x for x in entries if x.startswith("window ")), None))
                 handle = int(window.split()[1])
-                status = win.FindWindowW(None, "Romate: Remote control active - close to stop")
+                status = win.FindWindowW(None, "Remote: Remote control active - close to stop")
                 if not status or not win.IsWindowVisible(c_void_p(status)):
                     raise RuntimeError("the Windows control status window is not visible")
 
@@ -831,7 +831,7 @@ def verify_control(adb, find_node, tap, host, dimensions, virtual_input=False):
                 adb("shell", "input", "mouse", "tap", *center)
 
                 if virtual_input:
-                    probe = Path(host.args[0]).resolve().with_name("Romate.exe")
+                    probe = Path(host.args[0]).resolve().with_name("Remote.exe")
                     result = subprocess.run([str(probe), "--probe-editable-focus"], timeout=4,
                                             creationflags=subprocess.CREATE_NO_WINDOW)
                     if result.returncode != 0:
@@ -845,7 +845,7 @@ def verify_control(adb, find_node, tap, host, dimensions, virtual_input=False):
                     print("Android opened the native keyboard after tapping the Windows editor twice.", flush=True)
                 if win.GetForegroundWindow() != handle:
                     raise RuntimeError("the Windows test window lost focus")
-                adb("shell", "input", "text", "romate-smoke")
+                adb("shell", "input", "text", "remote-smoke")
                 await_event(lambda entries: "expected-text" in entries)
                 adb("shell", "input", "keyevent", "KEYCODE_BACK")
                 wait_for_ime(adb, False)
@@ -1001,7 +1001,7 @@ def verify_quality(adb, find_node, tap, loss_host=None):
     if loss_host is None:
         return
 
-    token = "romate-quality-" + uuid.uuid4().hex
+    token = "remote-quality-" + uuid.uuid4().hex
     rule = ("INPUT", "-s", str(loss_host), "-p", "udp", "-m", "statistic", "--mode", "random",
             "--probability", "0.22", "-m", "comment", "--comment", token, "-j", "DROP")
     adb("shell", "su", "0", "iptables", "-I", *rule)
@@ -1057,7 +1057,7 @@ def verify_resolution(adb, find_node, tap, base_size, loss_host):
         print(f"Android rendered {width}x{height} in the original WebRTC session.", flush=True)
     if loss_host is not None:
         choose("分辨率", "自动")
-        token = "romate-resolution-" + uuid.uuid4().hex
+        token = "remote-resolution-" + uuid.uuid4().hex
         rule = ("INPUT", "-s", str(loss_host), "-p", "udp", "-m", "statistic", "--mode", "random",
                 "--probability", "0.08", "-m", "comment", "--comment", token, "-j", "DROP")
         adb("shell", "su", "0", "iptables", "-I", *rule)
@@ -1304,7 +1304,7 @@ def verify_session_ui(adb, find_node, tap, virtual_ui=False):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Verify Romate video using the isolated Android emulator")
+    parser = argparse.ArgumentParser(description="Verify Remote video using the isolated Android emulator")
     parser.add_argument("--adb", default="adb")
     parser.add_argument("--serial", default="emulator-5586")
     target = parser.add_mutually_exclusive_group(required=True)
@@ -1314,8 +1314,8 @@ def main():
     parser.add_argument("--device-dir")
     parser.add_argument("--pair-device", action="store_true")
     parser.add_argument("--expect-revoked", action="store_true")
-    parser.add_argument("--host", default="out/windows/Release/romate-lan-host.exe")
-    parser.add_argument("--encoder", default="out/windows/Release/romate-nvenc-probe.exe")
+    parser.add_argument("--host", default="out/windows/Release/remote-lan-host.exe")
+    parser.add_argument("--encoder", default="out/windows/Release/remote-nvenc-probe.exe")
     parser.add_argument("--audio-capture", help="verify an opted-in Windows system audio session")
     parser.add_argument("--routed-audio", action="store_true", help="approve control and verify automatic sound routing")
     parser.add_argument("--manual-route", action="store_true", help="expect the controller's automatic sound preference to be off")
@@ -1493,8 +1493,8 @@ def main():
             [args.adb, "-s", args.serial, *command], text=True, encoding="utf-8", timeout=15
         )
 
-    if adb("emu", "avd", "name").splitlines()[0] != "RomateLanApi35":
-        raise RuntimeError("select the isolated RomateLanApi35 emulator")
+    if adb("emu", "avd", "name").splitlines()[0] != "RemoteLanApi35":
+        raise RuntimeError("select the isolated RemoteLanApi35 emulator")
     adb("shell", "am", "force-stop", "org.romate.probe")
     adb("shell", "am", "start", "-W", "-n", ACTIVITY)
 
@@ -1529,7 +1529,7 @@ def main():
                 if predicate(node.attrib):
                     return node.attrib
             time.sleep(0.3)
-        raise RuntimeError("expected Romate screen state did not appear") from last_error
+        raise RuntimeError("expected Remote screen state did not appear") from last_error
 
     def tap(node):
         x1, y1, x2, y2 = map(int, re.findall(r"\d+", node["bounds"]))
@@ -1634,14 +1634,14 @@ def main():
 
         try:
             if args.weak_link:
-                host_line(lambda line: line == "Romate synthetic link fixture")
+                host_line(lambda line: line == "Remote synthetic link fixture")
             if args.desktop_events:
                 host_command(json.dumps(settings, ensure_ascii=False))
                 invitation = host_event("invitation")["text"]
             else:
-                invitation = host_line(lambda line: line.startswith(("romate1 ", "romate2 ", "romate3 ")))
+                invitation = host_line(lambda line: line.startswith(("remote1 ", "remote2 ", "remote3 ")))
             fields = invitation.split()
-            pin_index = 3 if fields[0] == "romate1" else 4
+            pin_index = 3 if fields[0] == "remote1" else 4
             pin = fields[pin_index]
             if pin != "-":
                 fields[pin_index] = pin[:-1] + ("0" if pin[-1] != "0" else "1")
@@ -1834,7 +1834,7 @@ def main():
             if not allow_control and video["text"].startswith("键鼠已授权"):
                 raise RuntimeError("view-only approval enabled the Android input controls")
             if args.loss_seconds or args.restart_ports or args.restart_relay:
-                rule_id = "romate-test-" + uuid.uuid4().hex
+                rule_id = "remote-test-" + uuid.uuid4().hex
                 def endpoints():
                     output = subprocess.check_output([
                         "powershell.exe", "-NoProfile", "-Command",
@@ -1931,17 +1931,17 @@ def main():
             if args.loss_seconds:
                 restored = time.monotonic()
                 marker = "UDP_restored_" + rule_id
-                adb("shell", "log", "-p", "i", "-t", "RomateTest", marker)
+                adb("shell", "log", "-p", "i", "-t", "RemoteTest", marker)
                 result = find_node(fresh, 17)
                 observed = time.monotonic() - restored
                 host_line(lambda line: "Network recovered" in line)
-                log = adb("logcat", "-d", "-v", "monotonic", "-s", "RomateTest:I", "RomateRecovery:I")
+                log = adb("logcat", "-d", "-v", "monotonic", "-s", "RemoteTest:I", "RemoteRecovery:I")
                 samples = list(re.finditer(r"(?m)^\s*(\d+\.\d+)\s+\d+\s+\d+\s+I\s+"
-                                           r"(RomateTest|RomateRecovery): (.*)$", log))
+                                           r"(RemoteTest|RemoteRecovery): (.*)$", log))
                 timestamp = next((float(item[1]) for item in reversed(samples)
-                                  if item[2] == "RomateTest" and item[3] == marker), None)
+                                  if item[2] == "RemoteTest" and item[3] == marker), None)
                 if timestamp is not None:
-                    resumed = next((float(item[1]) for item in samples if item[2] == "RomateRecovery"
+                    resumed = next((float(item[1]) for item in samples if item[2] == "RemoteRecovery"
                                     and item[3] == "Video resumed" and float(item[1]) >= timestamp), None)
                     if resumed is not None:
                         print(f"Android monotonic log confirmed recovery after {resumed - timestamp:.2f}s.", flush=True)

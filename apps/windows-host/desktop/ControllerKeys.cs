@@ -8,7 +8,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 
-namespace Romate.Desktop
+namespace Remote.Desktop
 {
     // Local commands only. A shortcut cannot contain text, paths or an input sequence.
     internal sealed class ControllerKeys

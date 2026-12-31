@@ -11,7 +11,7 @@ import (
 
 	bolt "go.etcd.io/bbolt"
 
-	"romate/internal/rendezvous"
+	"remote/internal/rendezvous"
 )
 
 var numericDeviceCode = regexp.MustCompile(`^[1-9][0-9]{8}$`)

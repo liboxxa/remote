@@ -1,4 +1,4 @@
-"""Exercise one-use projection on the dedicated empty Romate test AVD only."""
+"""Exercise one-use projection on the dedicated empty Remote test AVD only."""
 import argparse
 import contextlib
 import hashlib
@@ -16,7 +16,7 @@ import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 
-PACKAGE = "org.romate.sharingtest"
+PACKAGE = "org.remote.sharingtest"
 ROOT = Path(__file__).resolve().parents[1]
 SYSTEM = "com.android.systemui"
 PERMISSIONS = "com.google.android.permissioncontroller"
@@ -35,7 +35,7 @@ def child(*args, **kwargs):
 
 class Device:
     def __init__(self, serial, *, viewing=False):
-        name = "RomateViewerApi35" if viewing else "RomateLanApi35"
+        name = "RemoteViewerApi35" if viewing else "RemoteLanApi35"
         self.serial = serial
         if not serial.startswith("emulator-") or self.adb("emu", "avd", "name").splitlines()[0] != name:
             raise ValueError("Use the dedicated test emulator")
@@ -63,12 +63,12 @@ class Device:
                     return text
             time.sleep(.18)
         visible = [n.get("text", "")[:32] for n in tree if n.get("package") in (PACKAGE, SYSTEM)
-                   and n.get("text", "") and not re.search("[0-9a-f]{8}|romate(?:2|-view)", n.get("text", ""))]
+                   and n.get("text", "") and not re.search("[0-9a-f]{8}|remote(?:2|-view)", n.get("text", ""))]
         raise RuntimeError("Expected test control " + (labels[0] if tap else "state") + ", visible " + str(visible[:11]))
 
     def open(self):
         self.adb("shell", "am", "force-stop", PACKAGE)
-        self.adb("shell", "am", "start", "-W", "-n", PACKAGE + "/org.romate.probe.AccountActivity")
+        self.adb("shell", "am", "start", "-W", "-n", PACKAGE + "/org.remote.probe.AccountActivity")
         self.find(["设置"])
         self.find(["共享本机屏幕"])
         self.find(["生成观看邀请"])
@@ -116,7 +116,7 @@ class Device:
 
     def verify_pointer(self):
         def visible():
-            return "Romate · 远端标注" in self.adb("shell", "dumpsys", "window", "windows")
+            return "Remote · 远端标注" in self.adb("shell", "dumpsys", "window", "windows")
         deadline = time.monotonic() + 4
         while not visible():
             if time.monotonic() >= deadline:
@@ -171,7 +171,7 @@ def verify(device, directory, origin, ffmpeg, mode):
         device.adb("shell", "pm", "clear-permission-flags", PACKAGE, "android.permission.RECORD_AUDIO",
                    "user-set", "user-fixed")
     invitation = device.open()
-    if not invitation.startswith("romate-view " + origin + " "):
+    if not invitation.startswith("remote-view " + origin + " "):
         raise AssertionError("Wrong test channel")
     with child(directory / "viewer.exe", origin, directory / "server.pem", mode,
                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as viewer, child(
@@ -257,7 +257,7 @@ def viewer_text(device, pattern, timeout=24):
 
 def verify_webview(sender, viewer, origin, expected, playback=False, pointer=False):
     invitation = sender.open()
-    if not invitation.startswith("romate-view " + origin + " ") or len(invitation) > 512:
+    if not invitation.startswith("remote-view " + origin + " ") or len(invitation) > 512:
         raise RuntimeError("Unexpected sharing invitation")
     viewer.adb("shell", "am", "force-stop", PACKAGE)
     viewer.adb("shell", "run-as", PACKAGE, "mkdir", "-p", "files")
@@ -265,7 +265,7 @@ def verify_webview(sender, viewer, origin, expected, playback=False, pointer=Fal
     # No invitation on the command line, system clipboard or shared storage.
     subprocess.run(["adb", "-s", viewer.serial, "shell", "-T", "run-as", PACKAGE, "tee", "files/viewer-test"],
                    input=invitation.encode("ascii"), stdout=subprocess.DEVNULL, timeout=8, check=True)
-    viewer.adb("shell", "am", "start", "-W", "-n", PACKAGE + "/org.romate.probe.ControllerActivity")
+    viewer.adb("shell", "am", "start", "-W", "-n", PACKAGE + "/org.remote.probe.ControllerActivity")
     challenge = viewer_text(viewer, r"等待手机确认 · 仅观看 · 核对码 ([0-9a-f]{8})")
     sender.approve("viewer", challenge.group(1), playback)
     sample = r"手机共享 · 仅观看 · H\.264 (\d+)×(\d+) · 已解码 (\d+) 帧.*? · (直连|中继)( UDP| TCP| TLS)?"
@@ -314,13 +314,13 @@ def verify_webview(sender, viewer, origin, expected, playback=False, pointer=Fal
 
 def verify_windows(sender, directory, native, origin, rotate, playback=False, pointer=False):
     invitation = sender.open()
-    if not invitation.startswith("romate-view " + origin + " ") or len(invitation) > 512:
+    if not invitation.startswith("remote-view " + origin + " ") or len(invitation) > 512:
         raise RuntimeError("Unexpected sharing invitation")
     profile = directory / ("viewer-" + secrets.token_hex(8))
     profile.mkdir()
     options = dict(signal=origin, certificate=str(directory / "server.pem"), profile=str(profile),
                    synthetic=True, phone=invitation, rotate=rotate, playback=playback, pointer=pointer)
-    with child(native / "Romate.DesktopSmoke.exe", native / "romate-lan-host.exe", "--controller-session",
+    with child(native / "Remote.DesktopSmoke.exe", native / "remote-lan-host.exe", "--controller-session",
                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as viewer:
         events = queue.Queue()
         threading.Thread(target=results, args=(viewer.stdout, events), daemon=True).start()
@@ -405,8 +405,8 @@ def main():
     if not re.search(r"(?:Media Projection:\s*|mProjectionGrant=)null\s*$",
                      device.adb("shell", "dumpsys", "media_projection")):
         raise RuntimeError("Expected an idle emulator projection")
-    env = {k: v for k, v in os.environ.items() if not k.startswith("ROMATE_")}
-    env.update(ROMATE_ENROLLMENT_TOKEN=secrets.token_urlsafe(32), ROMATE_AUTO_REGISTER="1")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("REMOTE_")}
+    env.update(REMOTE_ENROLLMENT_TOKEN=secrets.token_urlsafe(32), REMOTE_AUTO_REGISTER="1")
     apk = folder / "fixture.apk"
     install(device, apk)
     with contextlib.ExitStack() as stack:
@@ -420,13 +420,13 @@ def main():
             with socket.socket() as listener:
                 listener.bind((uri.hostname, 0))
                 host = uri.hostname + ":" + str(listener.getsockname()[1])
-            env.update(ROMATE_TURN_SECRET=secrets.token_urlsafe(32),
-                       ROMATE_TURN_URLS=f"turn:{host}?transport={args.transport}")
+            env.update(REMOTE_TURN_SECRET=secrets.token_urlsafe(32),
+                       REMOTE_TURN_URLS=f"turn:{host}?transport={args.transport}")
             relay = stack.enter_context(child(args.relay, "-listen", host, env=env))
             if args.stun_only:
-                env.pop("ROMATE_TURN_URLS")
-                env.pop("ROMATE_TURN_SECRET")
-                env["ROMATE_STUN_URLS"] = "stun:" + host
+                env.pop("REMOTE_TURN_URLS")
+                env.pop("REMOTE_TURN_SECRET")
+                env["REMOTE_STUN_URLS"] = "stun:" + host
         server = stack.enter_context(child(args.signaling, "-listen", uri.netloc, "-cert", folder / "server.pem", "-key",
                        folder / "server-key.pem", "-accounts-db", folder / "test.db", env=env))
         for _ in range(50):

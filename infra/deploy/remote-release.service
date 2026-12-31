@@ -1,0 +1,24 @@
+[Unit]
+Description=Remote HTTPS update distribution
+After=network.target
+
+[Service]
+User=remote-release
+Group=remote-release
+ExecStart=/usr/local/bin/remote-release serve -listen :8444 -dir /srv/remote-updates -cert /etc/remote-updates/tls-cert.pem -tls-key /etc/remote-updates/tls-key.pem
+Restart=on-failure
+RestartSec=3s
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=multi-user.target

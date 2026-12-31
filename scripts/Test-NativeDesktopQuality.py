@@ -13,8 +13,8 @@ from PIL import Image, ImageDraw, ImageFont, ImageGrab, ImageTk
 
 
 def sample(encoder, ffmpeg, screen, box):
-    env = {k: v for k, v in os.environ.items() if not k.startswith("ROMATE_VIDEO_")}
-    env.update(ROMATE_VIDEO_SETTINGS="1", ROMATE_VIDEO_QHD="1", ROMATE_VIDEO_QHD1600="1")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("REMOTE_VIDEO_")}
+    env.update(REMOTE_VIDEO_SETTINGS="1", REMOTE_VIDEO_QHD="1", REMOTE_VIDEO_QHD1600="1")
     with subprocess.Popen([encoder, "--stream"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         watchdog = threading.Timer(15, child.kill)
         watchdog.start()

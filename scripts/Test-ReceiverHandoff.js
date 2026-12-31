@@ -8,7 +8,7 @@ const context = vm.createContext({
     window: {}, document: { querySelector: () => ({}) },
     EventTarget, Event, MessageEvent, setTimeout, clearTimeout, clearInterval,
     performance: { now: () => 3000 },
-    RomateLink: {
+    RemoteLink: {
         report: (id, state) => reports.push(state),
         restartCandidates: (id, round) => reports.push(round)
     }
@@ -151,7 +151,7 @@ for (const mode of ['live', 'delayed', 'late-echo', 'withdrawn', 'outage', 'no-s
     const { receiver, path, receive } = fixture();
     let now = 3000, callback, serial = 0;
     context.performance.now = () => now;
-    context.RomateLink.clipboardState = () => {};
+    context.RemoteLink.clipboardState = () => {};
     Object.assign(receiver, {
         stats: { reset() {} }, files: { pause() {} }, warming: 'network',
         input: { active: true, release() {}, transport(on) { this.active = on; } }
@@ -216,7 +216,7 @@ for (const mode of ['live', 'delayed', 'late-echo', 'withdrawn', 'outage', 'no-s
     } finally {
         clearTimeout(path.timeout);
         context.performance.now = () => 3000;
-        delete context.RomateLink.clipboardState;
+        delete context.RemoteLink.clipboardState;
     }
 }
 // A radio change can be announced while the old route is still carrying a
@@ -224,7 +224,7 @@ for (const mode of ['live', 'delayed', 'late-echo', 'withdrawn', 'outage', 'no-s
 for (const end of ['release', 'receipt', 'expiry', 'offline', 'stale', 'transfer', 'direct']) {
     const { receiver, path } = fixture();
     let now = 3000, scheduled, serial = 0, released = 0;
-    context.RomateLink.clipboardState = () => {};
+    context.RemoteLink.clipboardState = () => {};
     context.performance.now = () => now;
     context.setTimeout = (fn, ms) => {
         assert.equal(scheduled, undefined, 'one handoff retry at a time');
@@ -303,13 +303,13 @@ for (const end of ['release', 'receipt', 'expiry', 'offline', 'stale', 'transfer
     } finally {
         Object.assign(context, { setTimeout, clearTimeout });
         context.performance.now = () => 3000;
-        delete context.RomateLink.clipboardState;
+        delete context.RemoteLink.clipboardState;
     }
 }
 {
     const { receiver, path } = fixture();
     const stopped = [];
-    context.RomateLink.clipboardState = (id, epoch) => stopped.push(['clipboard', id, epoch]);
+    context.RemoteLink.clipboardState = (id, epoch) => stopped.push(['clipboard', id, epoch]);
     Object.assign(receiver, {
         stats: { reset() {} }, clipboardEpoch: "old",
         input: {
@@ -330,7 +330,7 @@ for (const end of ['release', 'receipt', 'expiry', 'offline', 'stale', 'transfer
         assert.equal(receiver.previousClipboardEpoch, 'old');
     } finally {
         clearTimeout(path.timeout);
-        delete context.RomateLink.clipboardState;
+        delete context.RemoteLink.clipboardState;
     }
 }
 for (const frameFirst of [true, false]) {

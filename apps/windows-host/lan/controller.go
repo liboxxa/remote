@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"romate/internal/rendezvous"
+	"remote/internal/rendezvous"
 )
 
 var controllerCode = regexp.MustCompile(`^[1-9][0-9]{8}$`)
@@ -282,7 +282,7 @@ func preparePhoneViewer(options controllerOptions) (*windowsController, error) {
 	}
 	fields := strings.Fields(options.PhoneInvitation)
 	origin, err := rendezvous.Origin(options.Signal)
-	if err != nil || len(fields) != 5 || fields[0] != "romate-view" || fields[1] != origin ||
+	if err != nil || len(fields) != 5 || (fields[0] != "remote-view" && fields[0] != "romate-view") || fields[1] != origin ||
 		!rendezvous.ValidToken(fields[2], 16) || !rendezvous.ValidToken(fields[3], 32) {
 		return nil, invalid
 	}

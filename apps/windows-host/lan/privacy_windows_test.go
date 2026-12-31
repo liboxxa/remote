@@ -11,7 +11,7 @@ import (
 
 func TestPrivacyPictureHasBoundedSizeAndBrightness(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("ROMATE_PRIVACY_PROFILE", dir)
+	t.Setenv("REMOTE_PRIVACY_PROFILE", dir)
 	if localPrivacyPicture() != nil {
 		t.Fatal("unexpected background")
 	}
@@ -66,8 +66,8 @@ func TestPrivacyLocalExitTakesPrecedence(t *testing.T) {
 // buttons, never send desktop input. Context cancellation tears down the
 // windows even when an assertion fails.
 func TestWindowsPrivacyScreen(t *testing.T) {
-	if os.Getenv("ROMATE_TEST_PRIVACY") != "1" {
-		t.Skip("set ROMATE_TEST_PRIVACY=1 on an idle supervised desktop")
+	if os.Getenv("REMOTE_TEST_PRIVACY") != "1" {
+		t.Skip("set REMOTE_TEST_PRIVACY=1 on an idle supervised desktop")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
 	defer cancel()
@@ -126,8 +126,8 @@ func verifyPrivacyActions(t *testing.T, window uintptr) {
 }
 
 func TestWindowsPrivacyStop(t *testing.T) {
-	if os.Getenv("ROMATE_TEST_PRIVACY") != "1" {
-		t.Skip("set ROMATE_TEST_PRIVACY=1 on an idle supervised desktop")
+	if os.Getenv("REMOTE_TEST_PRIVACY") != "1" {
+		t.Skip("set REMOTE_TEST_PRIVACY=1 on an idle supervised desktop")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()

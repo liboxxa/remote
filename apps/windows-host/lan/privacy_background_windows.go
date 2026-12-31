@@ -25,7 +25,7 @@ const maxPrivacyBytes = 1280*720*4 + 10 + 4096
 // The desktop application supplies a local profile directory. No image,
 // path, or system lock preference is accepted through any remote channel.
 func localPrivacyPicture() *privacyPicture {
-	local := os.Getenv("ROMATE_PRIVACY_PROFILE")
+	local := os.Getenv("REMOTE_PRIVACY_PROFILE")
 	if !filepath.IsAbs(local) || len(local) > 2048 || len(filepath.VolumeName(local)) != 2 {
 		return nil
 	}

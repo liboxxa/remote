@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"romate/internal/rendezvous"
+	"remote/internal/rendezvous"
 )
 
 const directoryRequestTTL = 90 * time.Second

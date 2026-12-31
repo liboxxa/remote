@@ -15,13 +15,13 @@
 
 会合 ID 是 16 个随机字节的无填充 Base64url，角色凭证为同样格式的 32 字节值。初始会合有效三分钟。每个方向接受一次发布，完全相同的重试返回 `204`，覆盖返回 `409`。读取成功返回 `200`，单次等待超时返回 `204`，会合过期或不存在返回 `404`。服务限制为 256 个有效会合、128 个初始等待请求和 256 个恢复等待请求。发布正文为 `application/octet-stream`。 [部署](DEPLOYMENT.md)
 
-邀请格式为 `romate2 <HTTPS origin> <id> <seed> <SHA-256 证书指纹或 ->`。种子为 32 个随机字节。双方用 HKDF-SHA256 生成 32 字节密钥，salt 是 ID 的 ASCII 字节，info 分别是 `romate2/guest`、`romate2/offer`、`romate2/answer`。访客密钥编码为访客凭证。每个方向使用 AES-256-GCM，附加数据为 `romate2/<id>/<offer 或 answer>`，正文按 12 字节随机 nonce、密文和 16 字节标签排列。SDP 明文上限 48 KiB，拒绝消息使用一个单独的保留值。
+邀请格式为 `remote2 <HTTPS origin> <id> <seed> <SHA-256 证书指纹或 ->`。种子为 32 个随机字节。双方用 HKDF-SHA256 生成 32 字节密钥，salt 是 ID 的 ASCII 字节，info 分别是 `romate2/guest`、`romate2/offer`、`romate2/answer`。访客密钥编码为访客凭证。每个方向使用 AES-256-GCM，附加数据为 `romate2/<id>/<offer 或 answer>`，正文按 12 字节随机 nonce、密文和 16 字节标签排列。SDP 明文上限 48 KiB，拒绝消息使用一个单独的保留值。
 
 支持 ICE Restart 的主机约每 15 秒续期，租约有效期 60 秒，最长持续 24 小时。轮次从 `1` 开始，以规范的十进制无符号 32 位整数表示。服务保留当前轮的提议和应答，接受下一轮提议时替换。恢复消息使用独立的 32 字节会话种子。HKDF info 和 AES-GCM 附加数据里的消息用途为 `restart/<轮次>/<offer 或 answer>`，其余封装与初始消息相同。两端在换路前刷新 ICE 配置和 TURN 凭证。 [恢复协议](PROTOCOL.md#原会话恢复)
 
 ## 绑定设备的邀请
 
-`romate3 <HTTPS origin> <id> <seed> <证书指纹或 -> <Windows设备ID> <pair或bound>` 复用同一会合 API 和加密格式。设备 ID 是 P-256 SPKI DER 的 SHA-256 小写十六进制。加密前的正文由三部分组成，用两个 LF 分隔。依次是无填充 Base64url 的 SPKI DER、同样编码的 ASN.1 DER ECDSA 签名，以及原始 SDP。签名为 ECDSA-SHA256。
+`remote3 <HTTPS origin> <id> <seed> <证书指纹或 -> <Windows设备ID> <pair或bound>` 复用同一会合 API 和加密格式。设备 ID 是 P-256 SPKI DER 的 SHA-256 小写十六进制。加密前的正文由三部分组成，用两个 LF 分隔。依次是无填充 Base64url 的 SPKI DER、同样编码的 ASN.1 DER ECDSA 签名，以及原始 SDP。签名为 ECDSA-SHA256。
 
 签名输入按 UTF-8 编码，字段间以 LF 分隔且结尾无 LF。字段顺序为 `romate-device/1`、消息用途、`pair` 或 `bound`、会合 ID、发送方设备 ID、接收方设备 ID、当前 SDP 的 SHA-256 小写十六进制。提议的用途为 `offer`，应答的用途为 `answer/<提议原始 SDP 的 SHA-256 小写十六进制>`。双方核对码取提议签名输入的 SHA-256 前四字节，以小写十六进制展示。整个签名正文受 48 KiB 限制。
 
@@ -60,13 +60,13 @@ Windows 的目录模式在租约 `PUT` 时附带 `{"proof":"…"}`。该签名�
 
 目录请求 ID 是独立的 16 字节随机 Base64url 值，同时作为会合 ID。Android 以 `directory-request` 和 `bound` 签名，接收方为 Windows 持久身份。签名正文包含 Android 临时 P-256 SPKI DER 和密文，两部分均为无填充 Base64url，以 LF 分隔。ECDH 共享秘密以 HKDF-SHA256 派生 32 字节 AES 密钥，info 为 `romate-directory-seed/1`。salt 与 AES-GCM 的附加数据均为 UTF-8 串 `romate-directory-seed/1\n<租约>\n<会合ID>\n<Windows身份ID>\n<Android身份ID>` 的 SHA-256。密文结构为 12 字节 nonce、32 字节加密种子和 16 字节认证标签。
 
-密码模式使用固定长度的加密正文，包含 32 字节种子、1 字节密码长度及 128 字节密码区域，未使用部分补零。加密和签名绑定同一个租约、会合和双方身份。主机核验绑定关系和密码后才开始会合，并使用本机启用时选择的权限。已绑定 Android 在同一个支持密码的租约上也可发送只有种子的信封，进入逐次本机审批。服务器保留目录请求 90 秒，每个租约只处理一项请求。Windows 返回 `ready` 后，Android 使用原有 `romate3` 签名会合。
+密码模式使用固定长度的加密正文，包含 32 字节种子、1 字节密码长度及 128 字节密码区域，未使用部分补零。加密和签名绑定同一个租约、会合和双方身份。主机核验绑定关系和密码后才开始会合，并使用本机启用时选择的权限。已绑定 Android 在同一个支持密码的租约上也可发送只有种子的信封，进入逐次本机审批。服务器保留目录请求 90 秒，每个租约只处理一项请求。Windows 返回 `ready` 后，Android 使用原有 `remote3` 签名会合。
 
-新控制端在同账号内首次连接时用 `directory-pair` 签发只有种子的信封。目录会合批准后沿用 `romate3` 的 `pair` 模式，请求还须在 Windows 本地按同一核对码批准才建立持久绑定。
+新控制端在同账号内首次连接时用 `directory-pair` 签发只有种子的信封。目录会合批准后沿用 `remote3` 的 `pair` 模式，请求还须在 Windows 本地按同一核对码批准才建立持久绑定。
 
 ## 自动登记和按设备 ID 连接
 
-信令配置 `ROMATE_AUTO_REGISTER=1` 后提供以下入口。Windows 首次启动生成并保存随机的逐安装凭证，格式与设备凭证相同。信令分配一个九位数字 ID，配合同一凭证重试可保留该 ID。自动登记设备的面板只返回本机 ID，不列出其他设备。
+信令配置 `REMOTE_AUTO_REGISTER=1` 后提供以下入口。Windows 首次启动生成并保存随机的逐安装凭证，格式与设备凭证相同。信令分配一个九位数字 ID，配合同一凭证重试可保留该 ID。自动登记设备的面板只返回本机 ID，不列出其他设备。
 
 | 路径 | 方法 | 凭证 | 请求与结果 |
 | --- | --- | --- | --- |

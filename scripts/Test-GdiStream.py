@@ -10,10 +10,10 @@ import time
 
 
 def verify(encoder, motion=None):
-    env = {key: value for key, value in os.environ.items() if not key.startswith("ROMATE_VIDEO_")}
-    env.update(ROMATE_VIDEO_GDI="1", ROMATE_VIDEO_SETTINGS="1", ROMATE_VIDEO_RESOLUTION="1",
-               ROMATE_VIDEO_CURSOR="1", ROMATE_VIDEO_FHD="1", ROMATE_VIDEO_HFR="1",
-               ROMATE_VIDEO_QHD="1", ROMATE_VIDEO_UHD="1", ROMATE_VIDEO_UHD60="1", ROMATE_VIDEO_UHD120="1")
+    env = {key: value for key, value in os.environ.items() if not key.startswith("REMOTE_VIDEO_")}
+    env.update(REMOTE_VIDEO_GDI="1", REMOTE_VIDEO_SETTINGS="1", REMOTE_VIDEO_RESOLUTION="1",
+               REMOTE_VIDEO_CURSOR="1", REMOTE_VIDEO_FHD="1", REMOTE_VIDEO_HFR="1",
+               REMOTE_VIDEO_QHD="1", REMOTE_VIDEO_UHD="1", REMOTE_VIDEO_UHD60="1", REMOTE_VIDEO_UHD120="1")
     displays = subprocess.check_output([encoder, "--list-displays"], env=env, timeout=5, text=True).splitlines()
     if not displays or not re.fullmatch(r"DISPLAY\d{1,4} -?\d+ -?\d+ \d+ \d+ 1", displays[0]):
         raise RuntimeError("Missing primary desktop in the Win32 display list")
@@ -70,18 +70,18 @@ def verify(encoder, motion=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--encoder", type=Path, default=Path("out/windows/Release/romate-nvenc-probe.exe"))
+    parser.add_argument("--encoder", type=Path, default=Path("out/windows/Release/remote-nvenc-probe.exe"))
     parser.add_argument("--motion", action="store_true", help="measure each tier during five seconds of moving text")
     args = parser.parse_args()
     if args.motion:
         import tkinter as tk
         window = tk.Tk()
         try:
-            window.title("Romate CPU capture test")
+            window.title("Remote CPU capture test")
             window.attributes("-topmost", True)
             canvas = tk.Canvas(window, width=740, height=240, bg="white")
             canvas.pack()
-            line = canvas.create_text(20, 120, anchor="w", text="Romate 0123456789 " * 24, font=("Consolas", 18))
+            line = canvas.create_text(20, 120, anchor="w", text="Remote 0123456789 " * 24, font=("Consolas", 18))
 
             def animate(i):
                 canvas.coords(line, -(i * 5) % 300 - 300, 120)

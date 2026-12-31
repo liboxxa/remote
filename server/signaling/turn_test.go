@@ -16,7 +16,7 @@ import (
 	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media"
 
-	"romate/internal/rendezvous"
+	"remote/internal/rendezvous"
 )
 
 func TestTemporaryTURNCredentialsRelayWebRTC(t *testing.T) {
@@ -28,7 +28,7 @@ func TestTemporaryTURNCredentialsRelayWebRTC(t *testing.T) {
 	secret := token(t)
 	logs := logging.NewDefaultLoggerFactory()
 	server, err := turn.NewServer(turn.ServerConfig{
-		Realm:         "romate-test",
+		Realm:         "remote-test",
 		LoggerFactory: logs,
 		AuthHandler:   turn.LongTermTURNRESTAuthHandler(secret, logs.NewLogger("test")),
 		PacketConnConfigs: []turn.PacketConnConfig{{
@@ -47,11 +47,11 @@ func TestTemporaryTURNCredentialsRelayWebRTC(t *testing.T) {
 }
 
 func TestExternalTURNRelayWebRTC(t *testing.T) {
-	urls := strings.Fields(os.Getenv("ROMATE_TEST_TURN_URLS"))
+	urls := strings.Fields(os.Getenv("REMOTE_TEST_TURN_URLS"))
 	if len(urls) == 0 {
-		t.Skip("set ROMATE_TEST_TURN_URLS to run against a dedicated TURN server")
+		t.Skip("set REMOTE_TEST_TURN_URLS to run against a dedicated TURN server")
 	}
-	secret := os.Getenv("ROMATE_TEST_TURN_SECRET")
+	secret := os.Getenv("REMOTE_TEST_TURN_SECRET")
 	for _, relayURL := range urls {
 		t.Run(relayURL, func(t *testing.T) {
 			verifyTURNRelayWebRTC(t, relayURL, secret)
@@ -115,7 +115,7 @@ func verifyTURNRelayWebRTC(t *testing.T, relayURL, secret string) {
 
 	caller, callee := setup(guest), setup(host)
 	video, err := webrtc.NewTrackLocalStaticSample(
-		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: 90000}, "screen", "romate-test",
+		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: 90000}, "screen", "remote-test",
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -145,7 +145,7 @@ func verifyTURNRelayWebRTC(t *testing.T, relayURL, secret string) {
 			}
 		})
 	})
-	channel, err := caller.CreateDataChannel("romate-relay-test", nil)
+	channel, err := caller.CreateDataChannel("remote-relay-test", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

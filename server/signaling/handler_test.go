@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"romate/internal/rendezvous"
+	"remote/internal/rendezvous"
 )
 
 func token(t *testing.T) string {

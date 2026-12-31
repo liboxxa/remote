@@ -1,4 +1,4 @@
-name: Romate checks
+name: Remote checks
 
 on:
   push:
@@ -15,7 +15,7 @@ jobs:
       - name: Build native Windows probe
         run: |
           $headers = ./scripts/Get-NvencProbeHeader.ps1
-          cmake -S apps/windows-host -B out/windows -A x64 "-DROMATE_NVENC_INCLUDE_DIR:PATH=$headers" -DROMATE_BUILD_AUDIO:BOOL=ON
+          cmake -S apps/windows-host -B out/windows -A x64 "-DREMOTE_NVENC_INCLUDE_DIR:PATH=$headers" -DREMOTE_BUILD_AUDIO:BOOL=ON
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build out/windows --config Release
       - name: Encode and decode test fixture
@@ -56,9 +56,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go test -count=1 ./...
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go build -trimpath -o out/windows/Release/romate-lan-host.exe ./apps/windows-host/lan
+          go build -trimpath -o out/windows/Release/remote-lan-host.exe ./apps/windows-host/lan
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go build -trimpath -o out/windows/Release/romate-signaling.exe ./cmd/romate-signaling
+          go build -trimpath -o out/windows/Release/remote-signaling.exe ./cmd/remote-signaling
       - name: Build the Windows desktop app
         run: |
           ./scripts/Build-WindowsDesktop.ps1
@@ -70,27 +70,27 @@ jobs:
           ./scripts/Test-WindowsInstaller.ps1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: romate-windows-installer
+          name: remote-windows-installer
           path: out/windows/installer/
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: romate-windows-lan
+          name: remote-windows-lan
           path: |
-            out/windows/Release/Romate.exe
+            out/windows/Release/Remote.exe
             out/windows/Release/Microsoft.Web.WebView2.Core.dll
             out/windows/Release/Microsoft.Web.WebView2.Wpf.dll
             out/windows/Release/WebView2Loader.dll
             out/windows/Release/WebView2-LICENSE.txt
-            out/windows/Release/romate-lan-host.exe
-            out/windows/Release/romate-nvenc-probe.exe
-            out/windows/Release/romate-audio-capture.exe
+            out/windows/Release/remote-lan-host.exe
+            out/windows/Release/remote-nvenc-probe.exe
+            out/windows/Release/remote-audio-capture.exe
             out/windows/Release/libopus-COPYING.txt
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: romate-signaling-windows
-          path: out/windows/Release/romate-signaling.exe
+          name: remote-signaling-windows
+          path: out/windows/Release/remote-signaling.exe
           if-no-files-found: error
 
   signaling-linux:
@@ -105,11 +105,11 @@ jobs:
         run: |
           go mod verify
           go test -race -count=1 ./server/signaling ./internal/rendezvous
-          CGO_ENABLED=0 go build -trimpath -o out/romate-signaling ./cmd/romate-signaling
+          CGO_ENABLED=0 go build -trimpath -o out/remote-signaling ./cmd/remote-signaling
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: romate-signaling-linux
-          path: out/romate-signaling
+          name: remote-signaling-linux
+          path: out/remote-signaling
           if-no-files-found: error
 
   android:
@@ -126,6 +126,6 @@ jobs:
           ./scripts/Test-AndroidPayload.ps1 -Apk $apk
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: romate-android-debug
-          path: out/android/*/romate-probe-debug.apk
+          name: remote-android-debug
+          path: out/android/*/remote-probe-debug.apk
           if-no-files-found: error

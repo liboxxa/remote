@@ -20,7 +20,7 @@ try {
     $reader = [IO.StreamReader]::new($code[0].Open(), [Text.Encoding]::ASCII, $false)
     try {
         $contents = $reader.ReadToEnd()
-        if ($contents -match 'invite-test|viewer-test|org\.romate\.sharingtest|RomateRoute|RomateLab|RomateMarker|RomateRepair|testRouteTiming|lab-marker') {
+        if ($contents -match 'invite-test|viewer-test|org\.remote\.sharingtest|RemoteRoute|RemoteLab|RemoteMarker|RemoteRepair|testRouteTiming|lab-marker') {
             throw 'Test-only hook in Android DEX.'
         }
     } finally { $reader.Dispose() }
@@ -42,7 +42,7 @@ try {
             throw 'Expected four Android sender libraries and their license notices.'
         }
         foreach ($abi in 'arm64-v8a','armeabi-v7a','x86','x86_64') {
-            $lib = $files.GetEntry("lib/$abi/libromate_share.so")
+            $lib = $files.GetEntry("lib/$abi/libremote_share.so")
             if (!$lib -or $lib.Length -lt 1MB) { throw "Missing Android media runtime for $abi." }
         }
     } elseif ($libraries.Count -or $notices) {
@@ -51,11 +51,17 @@ try {
 } finally { $files.Dispose() }
 
 $badging = & "$tools/aapt.exe" dump badging $apkPath
-if ($LASTEXITCODE -or !($badging -cmatch "^package: name='org.romate.probe' ") -or ($badging -match '^application-debuggable')) {
+if ($LASTEXITCODE -or !($badging -cmatch "^package: name='org\.romate\.probe' ") -or ($badging -match '^application-debuggable')) {
     throw 'Unexpected package ID or debuggable Android application.'
 }
 $manifest = & "$tools/aapt.exe" dump xmltree $apkPath AndroidManifest.xml
 if ($LASTEXITCODE) { throw 'Cannot decode Android manifest.' }
+# The launcher is an alias so old Android home screen shortcuts still work.
+# aapt's badging summary omits aliases and inline labels.
+foreach ($expected in 'android:label\([^)]+\)="Remote"', 'android:name\([^)]+\)="org\.romate\.probe\.AccountActivity"',
+         'android:targetActivity\([^)]+\)="org\.remote\.probe\.AccountActivity"', 'android\.intent\.category\.LAUNCHER') {
+    if (!($manifest -cmatch $expected)) { throw "Missing Android label or launcher entry: $expected." }
+}
 foreach ($required in 'android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION','android.permission.RECORD_AUDIO',
          'android.permission.SYSTEM_ALERT_WINDOW','ShareService','ShareActivity') {
     if ([bool]($manifest -cmatch [regex]::Escape($required)) -ne [bool]$IncludeScreenSharing) {

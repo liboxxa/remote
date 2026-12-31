@@ -15,7 +15,7 @@ import (
 )
 
 func TestCaptureBackendFailureKeepsApprovedSession(t *testing.T) {
-	if os.Getenv("ROMATE_TEST_ENCODER_FALLBACK") == "1" {
+	if os.Getenv("REMOTE_TEST_ENCODER_FALLBACK") == "1" {
 		os.Stdout.WriteString("RMA1")
 		binary.Write(os.Stdout, binary.LittleEndian, []uint32{640, 360, 5})
 		os.Stdout.Write([]byte{0, 0, 1, 0x65, 1})
@@ -23,18 +23,18 @@ func TestCaptureBackendFailureKeepsApprovedSession(t *testing.T) {
 		os.Stdout.Close()
 		time.Sleep(40 * time.Millisecond)
 		switch {
-		case os.Getenv("ROMATE_VIDEO_SOFTWARE") == "1":
+		case os.Getenv("REMOTE_VIDEO_SOFTWARE") == "1":
 			os.Exit(0)
-		case os.Getenv("ROMATE_VIDEO_MF") == "1":
+		case os.Getenv("REMOTE_VIDEO_MF") == "1":
 			os.Exit(44)
 		default:
 			os.Exit(43)
 		}
 	}
-	t.Setenv("ROMATE_TEST_ENCODER_FALLBACK", "1")
+	t.Setenv("REMOTE_TEST_ENCODER_FALLBACK", "1")
 	t.Setenv("GORACE", "atexit_sleep_ms=0")
-	t.Setenv("ROMATE_VIDEO_MF", "0")
-	t.Setenv("ROMATE_VIDEO_SOFTWARE", "0")
+	t.Setenv("REMOTE_VIDEO_MF", "0")
+	t.Setenv("REMOTE_VIDEO_SOFTWARE", "0")
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -58,7 +58,7 @@ func TestCaptureBackendFailureKeepsApprovedSession(t *testing.T) {
 }
 
 func TestEncoderCommandRaceRetainsFailureReason(t *testing.T) {
-	if os.Getenv("ROMATE_TEST_CLOSED_COMMANDS") == "1" {
+	if os.Getenv("REMOTE_TEST_CLOSED_COMMANDS") == "1" {
 		os.Stdin.Close()
 		os.Stdout.WriteString("RMA2")
 		binary.Write(os.Stdout, binary.LittleEndian, []uint32{640, 360, 5, qualityHigh})
@@ -66,7 +66,7 @@ func TestEncoderCommandRaceRetainsFailureReason(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 		os.Exit(nvencFailureExit)
 	}
-	t.Setenv("ROMATE_TEST_CLOSED_COMMANDS", "1")
+	t.Setenv("REMOTE_TEST_CLOSED_COMMANDS", "1")
 	t.Setenv("GORACE", "atexit_sleep_ms=0")
 	exe, err := os.Executable()
 	if err != nil {
@@ -88,7 +88,7 @@ func TestEncoderCommandRaceRetainsFailureReason(t *testing.T) {
 }
 
 func TestEmptyDuplicationRetriesWithoutGPUOnlyOnFrameTimeout(t *testing.T) {
-	if reason := os.Getenv("ROMATE_TEST_DXGI_UNAVAILABLE"); reason != "" {
+	if reason := os.Getenv("REMOTE_TEST_DXGI_UNAVAILABLE"); reason != "" {
 		os.Stdout.WriteString("RMA1")
 		binary.Write(os.Stdout, binary.LittleEndian, []uint32{640, 360})
 		if reason == "empty" {
@@ -103,7 +103,7 @@ func TestEmptyDuplicationRetriesWithoutGPUOnlyOnFrameTimeout(t *testing.T) {
 	}
 	encoder := processEncoder(exe, os.Stderr, "-test.run=^TestEmptyDuplicationRetriesWithoutGPUOnlyOnFrameTimeout$")
 	for _, reason := range []string{"access-lost", "empty"} {
-		t.Setenv("ROMATE_TEST_DXGI_UNAVAILABLE", reason)
+		t.Setenv("REMOTE_TEST_DXGI_UNAVAILABLE", reason)
 		q := newVideoQuality()
 		err := encoder(0, q, nil)(t.Context(), func(media.Sample) error {
 			t.Fatal("delivered a frame despite an empty capture")
@@ -116,9 +116,9 @@ func TestEmptyDuplicationRetriesWithoutGPUOnlyOnFrameTimeout(t *testing.T) {
 }
 
 func TestCaptureStalledDuringFirstFrame(t *testing.T) {
-	if os.Getenv("ROMATE_TEST_PARTIAL_IDR") == "1" {
+	if os.Getenv("REMOTE_TEST_PARTIAL_IDR") == "1" {
 		os.Stdout.WriteString("RMA1")
-		if os.Getenv("ROMATE_VIDEO_GDI") == "1" {
+		if os.Getenv("REMOTE_VIDEO_GDI") == "1" {
 			binary.Write(os.Stdout, binary.LittleEndian, []uint32{1280, 720, 5})
 			os.Stdout.Write([]byte{0, 0, 1, 0x65, 1})
 			os.Exit(0)
@@ -128,8 +128,8 @@ func TestCaptureStalledDuringFirstFrame(t *testing.T) {
 		time.Sleep(30 * time.Second)
 		return
 	}
-	t.Setenv("ROMATE_TEST_PARTIAL_IDR", "1")
-	t.Setenv("ROMATE_VIDEO_GDI", "0")
+	t.Setenv("REMOTE_TEST_PARTIAL_IDR", "1")
+	t.Setenv("REMOTE_VIDEO_GDI", "0")
 	t.Setenv("GORACE", "atexit_sleep_ms=0")
 	executable, err := os.Executable()
 	if err != nil {

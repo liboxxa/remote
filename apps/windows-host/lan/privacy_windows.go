@@ -140,7 +140,7 @@ func (s *privacyLayer) open() bool {
 	}
 	var client winRect
 	gotArea, _, _ := privacyClientRect.Call(s.status, uintptr(unsafe.Pointer(&client)))
-	if gotArea == 0 || client.right < 284 || client.bottom < 34 || !s.title("Romate · 正在远程控制 · 隐私屏已开启") {
+	if gotArea == 0 || client.right < 284 || client.bottom < 34 || !s.title("Remote · 正在远程控制 · 隐私屏已开启") {
 		return false
 	}
 	buttonWidth := (client.right - 36) / 2
@@ -229,7 +229,7 @@ func (s *privacyLayer) close() {
 		privacyReleaseKey.Call(s.status, privacyHotkey)
 		s.hotkey = false
 		if r := s.normal; r.right > r.left && r.bottom > r.top {
-			s.title("Romate: Remote control active - close to stop")
+			s.title("Remote: Remote control active - close to stop")
 			privacyPosition.Call(s.status, ^uintptr(0), uintptr(r.left), uintptr(r.top),
 				uintptr(r.right-r.left), uintptr(r.bottom-r.top), 0x0010)
 		}
@@ -237,8 +237,8 @@ func (s *privacyLayer) close() {
 }
 
 func createPrivacyPane(r winRect, picture *privacyPicture) uintptr {
-	name, _ := windows.UTF16PtrFromString("RomatePrivacyScreen")
-	title, _ := windows.UTF16PtrFromString("Romate · 本机正在接受远程控制")
+	name, _ := windows.UTF16PtrFromString("RemotePrivacyScreen")
+	title, _ := windows.UTF16PtrFromString("Remote · 本机正在接受远程控制")
 	instance, _, _ := moduleHandle.Call(0)
 	black, _, _ := privacyStockObject.Call(4) // BLACK_BRUSH
 	class := inputWindowClass{size: uint32(unsafe.Sizeof(inputWindowClass{})), proc: privacyPaneProc,
@@ -311,7 +311,7 @@ var privacyPaneProc = windows.NewCallback(func(window, message, wparam, lparam u
 		privacyDrawText.Call(dc, uintptr(unsafe.Pointer(value)), ^uintptr(0), uintptr(unsafe.Pointer(&rect)), 0x825)
 		runtime.KeepAlive(value)
 	}
-	line("Romate   /   隐私屏", -4*unit, unit, 600, 0xf0db83)
+	line("Remote   /   隐私屏", -4*unit, unit, 600, 0xf0db83)
 	line("此电脑正在被远程控制", -unit, unit*2, 600, 0xffffff)
 	line("按 Ctrl + Alt + Shift + P 退出隐私屏", 2*unit, unit, 400, 0xe1d4cb)
 	line("点击屏幕上方的「断开连接」可停止控制", 4*unit, unit, 400, 0xe1d4cb)

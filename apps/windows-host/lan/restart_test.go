@@ -11,7 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"romate/internal/rendezvous"
+	"remote/internal/rendezvous"
 )
 
 func TestRestartRetriesOnlyTransientExchanges(t *testing.T) {

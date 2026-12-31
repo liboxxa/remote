@@ -48,9 +48,9 @@ func TestHEVCPeerSwitch(t *testing.T) {
 }
 
 func TestNVENCHEVCWebRTC(t *testing.T) {
-	path, decoder := os.Getenv("ROMATE_TEST_NVENC"), os.Getenv("ROMATE_TEST_HEVC_FFMPEG")
+	path, decoder := os.Getenv("REMOTE_TEST_NVENC"), os.Getenv("REMOTE_TEST_HEVC_FFMPEG")
 	if path == "" || decoder == "" {
-		t.Skip("set ROMATE_TEST_NVENC and ROMATE_TEST_HEVC_FFMPEG for the optional HEVC hardware test")
+		t.Skip("set REMOTE_TEST_NVENC and REMOTE_TEST_HEVC_FFMPEG for the optional HEVC hardware test")
 	}
 	for _, size := range []string{"1920x1080", "3840x2160"} {
 		t.Run(size, func(t *testing.T) {

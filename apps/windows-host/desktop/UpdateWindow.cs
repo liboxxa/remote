@@ -7,7 +7,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
 
-namespace Romate.Desktop
+namespace Remote.Desktop
 {
     internal sealed partial class DesktopHost
     {
@@ -100,7 +100,7 @@ namespace Romate.Desktop
                 if (background && HasUpdate && !exitRequested && announcedVersion != latestRelease.Version.ToString(3))
                 {
                     announcedVersion = latestRelease.Version.ToString(3);
-                    tray.ShowBalloonTip(3500, "Romate 有新版本", "在「设置 → 版本与更新」中查看 " + announcedVersion + "。",
+                    tray.ShowBalloonTip(3500, "Remote 有新版本", "在「设置 → 版本与更新」中查看 " + announcedVersion + "。",
                         System.Windows.Forms.ToolTipIcon.Info);
                 }
             }
@@ -145,7 +145,7 @@ namespace Romate.Desktop
             var automatic = new CheckBox { Content = "空闲时自动安装更新", IsChecked = automaticUpdates,
                 Foreground = dialog.Foreground,
                 Visibility = SupportsAutomaticUpdates ? Visibility.Visible : Visibility.Collapsed, Margin = new Thickness(0, 10, 0, 0),
-                ToolTip = "等待正在进行的远程连接结束。更新后自动启动 Romate。" };
+                ToolTip = "等待正在进行的远程连接结束。更新后自动启动 Remote。" };
             panel.Children.Add(versions);
             panel.Children.Add(status);
             panel.Children.Add(scroll);
@@ -312,7 +312,7 @@ namespace Romate.Desktop
             {
                 try
                 {
-                    tray.ShowBalloonTip(2500, "Romate 正在更新", "安装完成后将自动启动 Romate。",
+                    tray.ShowBalloonTip(2500, "Remote 正在更新", "安装完成后将自动启动 Remote。",
                         System.Windows.Forms.ToolTipIcon.Info);
                     WindowsUpdateInstall.LaunchHelper(typeof(DesktopHost).Assembly.Location, release, resumeAfterUpdate,
                         window.IsVisible && window.WindowState != WindowState.Minimized);
@@ -338,7 +338,7 @@ namespace Romate.Desktop
                 }
                 catch (SystemException)
                 {
-                    MessageBox.Show("无法启动安装程序，请从安装包重新安装。", "Romate", MessageBoxButton.OK, MessageBoxImage.Error);
+                    MessageBox.Show("无法启动安装程序，请从安装包重新安装。", "Remote", MessageBoxButton.OK, MessageBoxImage.Error);
                 }
             };
             Exit();

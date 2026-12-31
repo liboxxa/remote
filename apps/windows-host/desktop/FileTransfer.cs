@@ -9,7 +9,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using Microsoft.Win32;
 
-namespace Romate.Desktop
+namespace Remote.Desktop
 {
     // Only local file picker / shell selections populate this list. The
     // wire protocol still offers each basename and size for separate consent.

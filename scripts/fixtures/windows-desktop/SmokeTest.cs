@@ -16,7 +16,7 @@ using System.Windows.Threading;
 using Automation = System.Windows.Automation;
 using Forms = System.Windows.Forms;
 
-namespace Romate.Desktop
+namespace Remote.Desktop
 {
     internal static class SmokeTest
     {
@@ -51,12 +51,13 @@ namespace Romate.Desktop
                 finally { app.Shutdown(); }
                 return 0;
             }
-            if (typeof(DesktopHost).Assembly.GetManifestResourceInfo("Romate.SignalOrigin") != null)
+            if (typeof(DesktopHost).Assembly.GetManifestResourceInfo("Remote.SignalOrigin") != null)
                 TestTrialSetup(arguments[0]);
             var window = DesktopHost.LoadWindow();
             try
             {
                 Directory.CreateDirectory(arguments[0]);
+                TestPreviousProfile(arguments[0]);
                 TestControllerProfileReuse(arguments[0]);
                 var controller = new DesktopHost(window, false);
                 TestLocalDeviceCard(arguments[0]);
@@ -216,7 +217,7 @@ namespace Romate.Desktop
                 showCode.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 if (liveClipboard)
                 {
-                    CheckPrivateCopy(copyLink, "romate://connect/123456789");
+                    CheckPrivateCopy(copyLink, "remote://connect/123456789");
                     CheckPrivateCopy(copyTemporary, "928374650123");
                 }
                 Capture(target, Path.Combine(arguments[0], "password-setup.png"));
@@ -809,8 +810,8 @@ namespace Romate.Desktop
         private static void TestClipboardSync(Window window, DesktopHost controller)
         {
             var prior = RetryClipboard(() => Clipboard.GetDataObject());
-            var local = "Romate-test-out-" + Guid.NewGuid().ToString("N");
-            var remote = "Romate-test-in-" + Guid.NewGuid().ToString("N");
+            var local = "Remote-test-out-" + Guid.NewGuid().ToString("N");
+            var remote = "Remote-test-in-" + Guid.NewGuid().ToString("N");
             var option = (CheckBox)window.FindName("SyncClipboard");
             var commands = typeof(DesktopHost).GetField("commands", BindingFlags.Instance | BindingFlags.NonPublic);
             using (var log = new MemoryStream())
@@ -929,16 +930,53 @@ namespace Romate.Desktop
             File.WriteAllBytes(path, ProtectedData.Protect(Encoding.UTF8.GetBytes(json), null, DataProtectionScope.CurrentUser));
         }
 
+        private static void TestPreviousProfile(string output)
+        {
+            string parent = Path.Combine(Path.GetFullPath(output), "upgrade-" + Guid.NewGuid().ToString("N"));
+            string previous = Path.Combine(parent, "Romate");
+            string current = Path.Combine(parent, "Remote");
+            string file = "signal-" + new string('A', 64) + ".pem";
+            string identity = Directory.CreateDirectory(Path.Combine(previous, "identity")).FullName;
+            string record = Path.Combine(identity, "test.dpapi");
+            WriteProtected(record, "fixture credential");
+            byte[] original = File.ReadAllBytes(record);
+            var saved = new DesktopHost.HostProfile { Certificate = Path.Combine(previous, file), DeviceDirectory = identity };
+            WindowsUpdateInstall.MigrateProfile(previous, current);
+            WindowsUpdateInstall.MigrateProfile(previous, current);
+            WindowsUpdateInstall.RelocateDefaults(saved, previous, current);
+            if (Directory.Exists(previous) || saved.Certificate != Path.Combine(current, file) ||
+                saved.DeviceDirectory != Path.Combine(current, "identity") ||
+                !original.SequenceEqual(File.ReadAllBytes(Path.Combine(saved.DeviceDirectory, "test.dpapi"))))
+                throw new InvalidOperationException("Previous identity or certificate path was lost.");
+            saved.Certificate = Path.Combine(parent, file);
+            saved.DeviceDirectory = Path.Combine(parent, "custom");
+            WindowsUpdateInstall.RelocateDefaults(saved, previous, current);
+            if (saved.Certificate != Path.Combine(parent, file) || saved.DeviceDirectory != Path.Combine(parent, "custom"))
+                throw new InvalidOperationException("A custom profile path was overwritten.");
+            Directory.CreateDirectory(identity);
+            File.WriteAllText(record, "other identity");
+            bool blocked = false;
+            try { WindowsUpdateInstall.MigrateProfile(previous, current); }
+            catch (IOException) { blocked = true; }
+            if (!blocked || File.ReadAllText(record) != "other identity" ||
+                !original.SequenceEqual(File.ReadAllBytes(Path.Combine(current, "identity", "test.dpapi"))))
+                throw new InvalidOperationException("Conflicting profiles were merged.");
+            if (DesktopHost.PartnerCode("romate://connect/123456789") != "123456789" ||
+                DesktopHost.PartnerCode("remote://connect/123456789") != "123456789" ||
+                DesktopHost.PartnerCode("remote://connect/123456789?extra") != null)
+                throw new InvalidOperationException("Invitation validation failed across the upgrade.");
+        }
+
         private static void TestSignalMigration(string output)
         {
             var assembly = typeof(DesktopHost).Assembly;
             string oldOrigin, fileHash, next;
-            using (var reader = new StreamReader(assembly.GetManifestResourceStream("Romate.SignalMigration")))
+            using (var reader = new StreamReader(assembly.GetManifestResourceStream("Remote.SignalMigration")))
             {
                 oldOrigin = reader.ReadLine();
                 fileHash = reader.ReadLine();
             }
-            using (var reader = new StreamReader(assembly.GetManifestResourceStream("Romate.SignalOrigin")))
+            using (var reader = new StreamReader(assembly.GetManifestResourceStream("Remote.SignalOrigin")))
                 next = reader.ReadToEnd().Trim();
             const string code = "789123456";
             foreach (var scenario in new[] { "upgrade", "custom", "other-certificate", "existing", "tampered" })
@@ -1013,7 +1051,7 @@ namespace Romate.Desktop
 
         private static void TestAutoOnline(string profile, string signal, string certificate)
         {
-            var token = Environment.GetEnvironmentVariable("ROMATE_DEVICE_TOKEN");
+            var token = Environment.GetEnvironmentVariable("REMOTE_DEVICE_TOKEN");
             string previousId = null;
             for (var attempt = 0; attempt < 2; attempt++)
             {
@@ -1027,7 +1065,7 @@ namespace Romate.Desktop
                     ((TextBox)view.FindName("SignalAddress")).Text = signal;
                     ((TextBox)view.FindName("CertificatePath")).Text = certificate;
                     ((PasswordBox)view.FindName("DeviceToken")).Password = token ?? "";
-                    Environment.SetEnvironmentVariable("ROMATE_DEVICE_TOKEN", null);
+                    Environment.SetEnvironmentVariable("REMOTE_DEVICE_TOKEN", null);
                 }
                 var controller = new DesktopHost(view, true, profile);
                 bool closed = false;
@@ -1043,7 +1081,7 @@ namespace Romate.Desktop
                         throw new InvalidOperationException("The registered Windows home did not automatically open online.");
                     var deviceId = ((TextBlock)view.FindName("DeviceId")).Text;
                     if (previousId != null && previousId != deviceId)
-                        throw new InvalidOperationException("Reopening Romate changed the registered device ID.");
+                        throw new InvalidOperationException("Reopening Remote changed the registered device ID.");
                     previousId = deviceId;
                     view.Close();
                     if (closed || view.IsVisible || ((TextBlock)view.FindName("StateLabel")).Text != "在线")
@@ -1084,7 +1122,7 @@ namespace Romate.Desktop
             try
             {
                 WaitForState(window, "等待连接");
-                if (!((TextBlock)window.FindName("InviteText")).Text.StartsWith("romate1 127.0.0.1:" + port + " ", StringComparison.Ordinal))
+                if (!((TextBlock)window.FindName("InviteText")).Text.StartsWith("remote1 127.0.0.1:" + port + " ", StringComparison.Ordinal))
                     throw new InvalidOperationException("The desktop app did not display the host's real invitation.");
             }
             finally { stop.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); }

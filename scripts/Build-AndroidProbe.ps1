@@ -42,7 +42,7 @@ if ($IncludeScreenSharing) {
     # A controller-only build has no projection service or notification permission.
     foreach ($element in @($manifest.SelectNodes('//service|//uses-permission|//activity'))) {
         if ($element.GetAttribute('name','http://schemas.android.com/apk/res/android') -in
-            '.ShareActivity','.ShareService','android.permission.FOREGROUND_SERVICE','android.permission.RECORD_AUDIO',
+            'org.remote.probe.ShareActivity','org.remote.probe.ShareService','android.permission.FOREGROUND_SERVICE','android.permission.RECORD_AUDIO',
             'android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION','android.permission.POST_NOTIFICATIONS',
             'android.permission.SYSTEM_ALERT_WINDOW') {
             [void]$element.ParentNode.RemoveChild($element)
@@ -60,7 +60,7 @@ $manifest.Save($manifestPath)
 
 $unsigned = Join-Path $output.FullName 'unsigned.apk'
 $aligned = Join-Path $output.FullName 'aligned.apk'
-$apk = Join-Path $output.FullName 'romate-probe-debug.apk'
+$apk = Join-Path $output.FullName 'remote-probe-debug.apk'
 $keystore = Join-Path $output.Parent.FullName 'debug.keystore'
 
 Invoke-BuildTool (Join-Path $tools 'aapt2.exe') @(
@@ -90,7 +90,7 @@ try {
     if ($IncludeScreenSharing) {
         foreach ($abi in $ShareAbi) {
             [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
-                $archive, "$sharing/$abi/libromate_share.so", "lib/$abi/libromate_share.so",
+                $archive, "$sharing/$abi/libremote_share.so", "lib/$abi/libremote_share.so",
                 [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
         }
         [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
@@ -99,12 +99,12 @@ try {
     }
     if ($SignalProperties) {
         [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
-            $archive, (Resolve-Path -LiteralPath $SignalProperties).Path, 'assets/romate-signal.properties',
+            $archive, (Resolve-Path -LiteralPath $SignalProperties).Path, 'assets/remote-signal.properties',
             [System.IO.Compression.CompressionLevel]::NoCompression) | Out-Null
     }
     if ($UpdateConfig) {
         [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
-            $archive, (Resolve-Path -LiteralPath $UpdateConfig).Path, 'assets/romate-update.json',
+            $archive, (Resolve-Path -LiteralPath $UpdateConfig).Path, 'assets/remote-update.json',
             [System.IO.Compression.CompressionLevel]::NoCompression) | Out-Null
     }
 } finally {
@@ -118,8 +118,8 @@ if (!(Test-Path -LiteralPath $keystore -PathType Leaf)) {
     try {
         Invoke-BuildTool (Join-Path $JavaHome 'bin/keytool.exe') @(
             '-genkeypair', '-keystore', $candidate, '-storetype', 'PKCS12', '-storepass', 'android',
-            '-alias', 'romate-probe', '-keyalg', 'RSA', '-keysize', '2048', '-validity', '10000',
-            '-dname', 'CN=Romate Debug'
+            '-alias', 'remote-probe', '-keyalg', 'RSA', '-keysize', '2048', '-validity', '10000',
+            '-dname', 'CN=Remote Debug'
         )
         try {
             [System.IO.File]::Move($candidate, $keystore)
@@ -133,7 +133,8 @@ if (!(Test-Path -LiteralPath $keystore -PathType Leaf)) {
     }
 }
 Invoke-BuildTool (Join-Path $tools 'apksigner.bat') @(
-    'sign', '--ks', $keystore, '--ks-key-alias', 'romate-probe', '--ks-pass', 'pass:android',
+    # Each workspace keystore has a single signer. Existing workspaces retain the original alias and certificate.
+    'sign', '--ks', $keystore, '--ks-pass', 'pass:android',
     '--out', $apk, $aligned
 )
 Invoke-BuildTool (Join-Path $tools 'apksigner.bat') @('verify', '--verbose', $apk)

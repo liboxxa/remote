@@ -15,7 +15,7 @@ using System.Windows.Threading;
 using Microsoft.Win32.SafeHandles;
 using Forms = System.Windows.Forms;
 
-namespace Romate.Desktop
+namespace Remote.Desktop
 {
     // The generated file has no lifetime beyond the local selection and
     // the file sender. There is no remote path selection or unpack command.
@@ -29,7 +29,7 @@ namespace Romate.Desktop
         {
             if (!ControllerFile.ValidName(name)) throw new IOException();
             var scratch = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "Romate", "Transfer", Guid.NewGuid().ToString("N"));
+                "Remote", "Transfer", Guid.NewGuid().ToString("N"));
             PathName = Path.Combine(scratch, name);
             Directory.CreateDirectory(scratch);
             try {

@@ -11,12 +11,12 @@ import tkinter as tk
 
 
 def capture(encoder, window, points, software, gdi):
-    env = {k: v for k, v in os.environ.items() if not k.startswith("ROMATE_VIDEO_")}
-    env.update(ROMATE_VIDEO_CURSOR="1", ROMATE_VIDEO_FHD="1", ROMATE_VIDEO_SETTINGS="1")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("REMOTE_VIDEO_")}
+    env.update(REMOTE_VIDEO_CURSOR="1", REMOTE_VIDEO_FHD="1", REMOTE_VIDEO_SETTINGS="1")
     if software:
-        env["ROMATE_VIDEO_SOFTWARE"] = "1"
+        env["REMOTE_VIDEO_SOFTWARE"] = "1"
     if gdi:
-        env["ROMATE_VIDEO_GDI"] = "1"
+        env["REMOTE_VIDEO_GDI"] = "1"
     if not ctypes.windll.user32.SetPhysicalCursorPos(*points[0]):
         raise RuntimeError("unable to place the native pointer before session startup")
     window.update()

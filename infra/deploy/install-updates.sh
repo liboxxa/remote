@@ -9,7 +9,7 @@ binary=$(realpath -- "$1")
 cert=$(realpath -- "$2")
 key=$(realpath -- "$3")
 source_dir=$(cd "$(dirname "$0")" && pwd)
-config=/etc/romate-updates
+config=/etc/remote-updates
 
 if [[ ! -f "$binary" || ! -x "$binary" ]]; then
   printf '%s\n' 'The Linux update binary must be an executable file.' >&2
@@ -29,26 +29,26 @@ if [[ -e "$config/tls-cert.pem" || -e "$config/tls-key.pem" ]]; then
   fi
 fi
 
-if ! getent passwd romate-release >/dev/null; then
-  useradd --system --user-group --home-dir /srv/romate-updates --shell /usr/sbin/nologin romate-release
+if ! getent passwd remote-release >/dev/null; then
+  useradd --system --user-group --home-dir /srv/remote-updates --shell /usr/sbin/nologin remote-release
 fi
-if [[ "$(getent passwd romate-release | cut -d: -f6,7)" != '/srv/romate-updates:/usr/sbin/nologin' ]]; then
-  printf '%s\n' 'Existing romate-release user does not match the update service.' >&2
+if [[ "$(getent passwd remote-release | cut -d: -f6,7)" != '/srv/remote-updates:/usr/sbin/nologin' ]]; then
+  printf '%s\n' 'Existing remote-release user does not match the update service.' >&2
   exit 1
 fi
-install -d -o root -g romate-release -m 0750 "$config"
-install -d -o root -g romate-release -m 0750 /srv/romate-updates
+install -d -o root -g remote-release -m 0750 "$config"
+install -d -o root -g remote-release -m 0750 /srv/remote-updates
 if [[ ! -e "$config/tls-cert.pem" ]]; then
-  install -o root -g romate-release -m 0640 -- "$cert" "$config/tls-cert.pem"
-  install -o root -g romate-release -m 0640 -- "$key" "$config/tls-key.pem"
+  install -o root -g remote-release -m 0640 -- "$cert" "$config/tls-cert.pem"
+  install -o root -g remote-release -m 0640 -- "$key" "$config/tls-key.pem"
 fi
 
-staged=$(mktemp /usr/local/bin/.romate-release.XXXXXXXX)
+staged=$(mktemp /usr/local/bin/.remote-release.XXXXXXXX)
 trap 'rm -f -- "$staged"' EXIT
 install -o root -g root -m 0755 -- "$binary" "$staged"
-mv -f -- "$staged" /usr/local/bin/romate-release
-install -o root -g root -m 0644 -- "$source_dir/romate-release.service" /etc/systemd/system/romate-release.service
+mv -f -- "$staged" /usr/local/bin/remote-release
+install -o root -g root -m 0644 -- "$source_dir/remote-release.service" /etc/systemd/system/remote-release.service
 systemctl daemon-reload
-systemctl enable romate-release.service
-systemctl restart romate-release.service
-systemctl is-active romate-release.service
+systemctl enable remote-release.service
+systemctl restart remote-release.service
+systemctl is-active remote-release.service

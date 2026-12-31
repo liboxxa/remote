@@ -1,4 +1,4 @@
 FROM scratch
-COPY --chown=65532:65532 romate-signaling /romate-signaling
+COPY --chown=65532:65532 remote-signaling /remote-signaling
 USER 65532:65532
-ENTRYPOINT ["/romate-signaling"]
+ENTRYPOINT ["/remote-signaling"]

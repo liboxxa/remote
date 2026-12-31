@@ -17,7 +17,7 @@ import (
 	"github.com/pion/sdp/v3"
 	"github.com/pion/webrtc/v4"
 
-	"romate/internal/icegather"
+	"remote/internal/icegather"
 )
 
 var h264Codec = webrtc.RTPCodecCapability{

@@ -11,7 +11,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 
-namespace Romate.Desktop
+namespace Remote.Desktop
 {
     internal sealed class ReleaseUpdates
     {
@@ -48,13 +48,13 @@ namespace Romate.Desktop
         private readonly string pin;
         private readonly bool pinPublicKey;
         internal readonly Version InstalledVersion;
-        internal static Version CurrentVersion { get { return ParseVersion(Resource("Romate.AppVersion")); } }
+        internal static Version CurrentVersion { get { return ParseVersion(Resource("Remote.AppVersion")); } }
         internal bool Configured { get { return directory != null; } }
 
         internal ReleaseUpdates()
         {
             InstalledVersion = CurrentVersion;
-            string config = Resource("Romate.UpdateConfig.json");
+            string config = Resource("Remote.UpdateConfig.json");
             if (config.Length == 0) return;
             var values = Json(config);
             Uri endpoint;
@@ -160,7 +160,7 @@ namespace Romate.Desktop
             }
         }
 
-        internal static string PackageName(Version version) { return "Romate-" + version.ToString(3) + "-x64.msi"; }
+        internal static string PackageName(Version version) { return "Remote-" + version.ToString(3) + "-x64.msi"; }
 
         internal FileStream OpenVerifiedInstaller(string path, Release release)
         {

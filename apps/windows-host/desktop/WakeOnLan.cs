@@ -15,7 +15,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 
-namespace Romate.Desktop
+namespace Remote.Desktop
 {
     // This is a local user action, never a command accepted on the network.
     // The card carries only a device ID and a physical address. The short

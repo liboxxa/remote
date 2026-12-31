@@ -9,7 +9,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 
-namespace Romate.Desktop
+namespace Remote.Desktop
 {
     internal sealed partial class ControllerWindow
     {
@@ -190,7 +190,7 @@ namespace Romate.Desktop
         private void SetSecondary(string name)
         {
             secondaryName = name;
-            secondary.Title = "Romate · 屏幕 " + name.Substring(7) + " · 仅观看";
+            secondary.Title = "Remote · 屏幕 " + name.Substring(7) + " · 仅观看";
             ClearSecondary();
         }
 

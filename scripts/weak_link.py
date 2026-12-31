@@ -71,18 +71,18 @@ class WeakLink:
         self.profile = profile
         self.without_repair = without_repair
         self.trace = []
-        self.folder = tempfile.TemporaryDirectory(prefix="romate-weak-link-")
+        self.folder = tempfile.TemporaryDirectory(prefix="remote-weak-link-")
         self.environment = os.environ.copy()
-        self.environment.pop("ROMATE_TEST_MARKER", None)
-        self.environment.pop("ROMATE_TEST_PLAYOUT", None)
+        self.environment.pop("REMOTE_TEST_MARKER", None)
+        self.environment.pop("REMOTE_TEST_PLAYOUT", None)
         self.marker = None
         if feedback:
-            tag = "Local\\RomateTest-" + secrets.token_hex(16)
+            tag = "Local\\RemoteTest-" + secrets.token_hex(16)
             self.marker = mmap.mmap(-1, 1, tagname=tag)
-            self.environment["ROMATE_TEST_MARKER"] = tag
-        self.environment["ROMATE_TEST_CONDITION"] = profile
+            self.environment["REMOTE_TEST_MARKER"] = tag
+        self.environment["REMOTE_TEST_CONDITION"] = profile
         for name, value in zip(("NORMAL", "LIMIT", "DELAY", "QUEUE"), PROFILES[profile]):
-            self.environment["ROMATE_TEST_" + name] = str(value)
+            self.environment["REMOTE_TEST_" + name] = str(value)
 
     def build(self, desktop_encoder=None, shape_desktop=False):
         scripts = Path(__file__).resolve().parent
@@ -126,14 +126,14 @@ class WeakLink:
             changes.append(("sources.preview = previewScreen", "sources.preview = labPreview"))
         replace("directory.go", ("preapproved.input = openDesktopInput", "preapproved.input = labInput"))
         if desktop_encoder:
-            shutil.copyfile(desktop_encoder, folder / "romate-nvenc-probe.exe")
-            if self.environment.get("ROMATE_TEST_PLAYOUT") == "1":
+            shutil.copyfile(desktop_encoder, folder / "remote-nvenc-probe.exe")
+            if self.environment.get("REMOTE_TEST_PLAYOUT") == "1":
                 # Keep the synthetic source fixed at Full HD on machines
                 # that advertise larger displays. Never change OS resolution.
                 replace("media.go", ("input, err = process.StdinPipe()", """
-                    process.Env = append(process.Env, "ROMATE_VIDEO_UHD=0", "ROMATE_VIDEO_UHD60=0",
-                        "ROMATE_VIDEO_UHD120=0", "ROMATE_VIDEO_QHD=0", "ROMATE_VIDEO_QHD120=0",
-                        "ROMATE_VIDEO_QHD1600=0", "ROMATE_VIDEO_QHD1600_120=0")
+                    process.Env = append(process.Env, "REMOTE_VIDEO_UHD=0", "REMOTE_VIDEO_UHD60=0",
+                        "REMOTE_VIDEO_UHD120=0", "REMOTE_VIDEO_QHD=0", "REMOTE_VIDEO_QHD120=0",
+                        "REMOTE_VIDEO_QHD1600=0", "REMOTE_VIDEO_QHD1600_120=0")
                     input, err = process.StdinPipe()"""))
             if shape_desktop:
                 replace("peer.go", ("settings.SetRemoteIPFilter(peer.allowRemote)",
@@ -161,7 +161,7 @@ class WeakLink:
             replace("displays.go", ("d.clearScale()\n\tif s.input.suspend()", 'labRoute("gate",message)\n d.clearScale()\n\tif s.input.suspend()'),
                     ('d.presented = true', 'labRoute("presented")\n d.presented = true'))
         else:
-            changes.append(('func main() {', 'func main() {\n fmt.Println("Romate synthetic link fixture")'))
+            changes.append(('func main() {', 'func main() {\n fmt.Println("Remote synthetic link fixture")'))
             changes.append(('allowed := approval.sources(sources)',
                             'labStart("approved")\n allowed := approval.sources(sources)'))
             replace("peer.go", ('settings.SetIncludeLoopbackCandidate', 'labTransport(&settings)\n settings.SetIncludeLoopbackCandidate'))
@@ -293,7 +293,7 @@ class WeakLink:
 
     def feedback(self, adb, pid, tapped, start, trace, captured=None):
         if captured is None:
-            output = adb("logcat", "-d", "-b", "main", "--pid=" + pid, "-v", "raw", "RomateMarker:I", "*:S")
+            output = adb("logcat", "-d", "-b", "main", "--pid=" + pid, "-v", "raw", "RemoteMarker:I", "*:S")
             captured = output.splitlines()
         events = [tuple(map(int, row.split())) for row in captured if re.fullmatch(r"[01234567] \d+ \d+", row)]
         startup = [ms for kind, _, ms in events if kind == 5]
@@ -308,7 +308,7 @@ class WeakLink:
             exact = sum(code == 1 for kind, code, _ in events if kind == 7)
             print(f"Click send to post-input capture callback: {len(pictures)}/{len(tapped)} matched, "
                   f"{exact} exact, P50/P95/P99 {percentiles(pictures)} ms.", flush=True)
-        protection = adb("logcat", "-d", "-b", "main", "--pid=" + pid, "-v", "raw", "RomateRepair:I", "*:S")
+        protection = adb("logcat", "-d", "-b", "main", "--pid=" + pid, "-v", "raw", "RemoteRepair:I", "*:S")
         repairs = [row for row in protection.splitlines() if re.fullmatch(r"\d+ -?\d+ -?\d+ -?\d+", row)]
         if repairs:
             print("Repair (mask: 1 FEC-FR, 2 SDP, 4 capable; received, discarded, NACK):", repairs[-1], flush=True)
@@ -417,7 +417,7 @@ class WeakLink:
                 raise RuntimeError("Expected a single isolated feedback process")
             captured = []
             capture = subprocess.Popen([*adb_device, "logcat", "-b", "main", "--pid=" + pid,
-                                        "-v", "raw", "RomateMarker:I", "*:S"], stdout=subprocess.PIPE,
+                                        "-v", "raw", "RemoteMarker:I", "*:S"], stdout=subprocess.PIPE,
                                        encoding="utf8", errors="replace")
 
             def collect_markers():

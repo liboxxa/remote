@@ -5,7 +5,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $identity = [Guid]::NewGuid().ToString('N').Substring(0, 8)
-$testName = "Romate Installer Test $identity"
+$testName = "Remote Installer Test $identity"
 # Windows Installer may reject the package (1620) and log (1622) if
 # the workspace puts out on a separate volume using a junction.
 $output = Join-Path $PSScriptRoot '../out'
@@ -22,13 +22,13 @@ $installed = Join-Path $local "Programs/$testName"
 $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) "$testName.lnk"
 $desktopLink = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) "$testName.lnk"
 $startupLink = Join-Path ([Environment]::GetFolderPath('Startup')) "$testName.lnk"
-$profile = Join-Path $local 'Romate'
+$profile = Join-Path $local $testName
 $marker = Join-Path $profile "installer-test-$identity.txt"
 $uninstall = @(
     'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
     'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
 )
-$files = @('Romate.exe', 'romate-lan-host.exe', 'romate-nvenc-probe.exe', 'romate-audio-capture.exe', 'libopus-COPYING.txt',
+$files = @('Remote.exe', 'remote-lan-host.exe', 'remote-nvenc-probe.exe', 'remote-audio-capture.exe', 'libopus-COPYING.txt',
     'Microsoft.Web.WebView2.Core.dll', 'Microsoft.Web.WebView2.Wpf.dll', 'WebView2Loader.dll', 'WebView2-LICENSE.txt')
 foreach ($file in $files) {
     Copy-Item -LiteralPath (Join-Path $BinaryDirectory $file) -Destination $payload
@@ -70,7 +70,7 @@ function Confirm-Installation([string]$Version) {
     }
     $shell = New-Object -ComObject WScript.Shell
     if (!(Test-Path -LiteralPath $shortcut -PathType Leaf) -or
-        $shell.CreateShortcut($shortcut).TargetPath -ne (Join-Path $installed 'Romate.exe')) {
+        $shell.CreateShortcut($shortcut).TargetPath -ne (Join-Path $installed 'Remote.exe')) {
         throw 'Start menu shortcut does not point to the installed app.'
     }
     if ((Get-Content -LiteralPath $marker -Raw).Trim() -ne $identity) {
@@ -82,7 +82,7 @@ function Confirm-OptionalShortcuts {
     $shell = New-Object -ComObject WScript.Shell
     foreach ($link in @($desktopLink, $startupLink)) {
         if (!(Test-Path -LiteralPath $link -PathType Leaf) -or
-            $shell.CreateShortcut($link).TargetPath -ne (Join-Path $installed 'Romate.exe')) {
+            $shell.CreateShortcut($link).TargetPath -ne (Join-Path $installed 'Remote.exe')) {
             throw 'The installer option did not create a shortcut to the installed app.'
         }
     }
@@ -101,7 +101,7 @@ try {
         throw "Initial installation failed. See $root\install.log."
     }
     Confirm-Installation '0.1.0'
-    $app = Join-Path $installed 'Romate.exe'
+    $app = Join-Path $installed 'Remote.exe'
     $choices = @('--finish-install', ('"' + $testName + '"'), 'desktop=1', 'startup=1', 'launch=')
     $result = Start-Process -FilePath $app -ArgumentList $choices -WindowStyle Hidden -Wait -PassThru
     if ($result.ExitCode -ne 0) { throw 'Applying the installer options failed.' }
@@ -115,7 +115,7 @@ try {
     }
     Confirm-Installation '0.1.1'
     Confirm-OptionalShortcuts
-    $missing = Join-Path $installed 'romate-nvenc-probe.exe'
+    $missing = Join-Path $installed 'remote-nvenc-probe.exe'
     Move-Item -LiteralPath $missing -Destination (Join-Path $root 'installed-encoder-away.exe')
     if ((Invoke-Msi '/i' $second 'repair') -ne 0) {
         throw "Same-version repair failed. See $root\repair.log."
@@ -129,7 +129,7 @@ try {
     Confirm-Installation '0.1.1'
 
     $smoke = & (Join-Path $PSScriptRoot 'Build-WindowsDesktop.ps1') -OutputDirectory $root -Smoke
-    $installedSmoke = Join-Path $installed 'Romate.DesktopSmoke.exe'
+    $installedSmoke = Join-Path $installed 'Remote.DesktopSmoke.exe'
     Copy-Item -LiteralPath $smoke -Destination $installedSmoke
     try {
         & $installedSmoke (Join-Path $root 'smoke') | Out-Host

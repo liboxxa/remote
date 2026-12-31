@@ -6,8 +6,8 @@ struct FeedbackMarker {
 
     FeedbackMarker() {
         wchar_t key[96]{};
-        DWORD size = GetEnvironmentVariableW(L"ROMATE_TEST_MARKER", key, 96);
-        if (size == 0 || size >= 96 || !std::wstring_view(key).starts_with(L"Local\\RomateTest-")) return;
+        DWORD size = GetEnvironmentVariableW(L"REMOTE_TEST_MARKER", key, 96);
+        if (size == 0 || size >= 96 || !std::wstring_view(key).starts_with(L"Local\\RemoteTest-")) return;
         HANDLE handle = OpenFileMappingW(FILE_MAP_READ, FALSE, key);
         if (!handle) throw std::runtime_error("test marker is unavailable");
         marker = static_cast<unsigned char*>(MapViewOfFile(handle, FILE_MAP_READ, 0, 0, 1));

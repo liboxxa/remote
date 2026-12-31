@@ -283,7 +283,7 @@ func TestFileTransferThroughReliableChannel(t *testing.T) {
 				t.Fatal("an incomplete transfer left a published file")
 			}
 		}
-		if partials, _ := filepath.Glob(filepath.Join(folder, ".romate-*.part")); len(partials) != 0 {
+		if partials, _ := filepath.Glob(filepath.Join(folder, ".remote-*.part")); len(partials) != 0 {
 			t.Fatal("the receiver retained partial files")
 		}
 	}

@@ -136,7 +136,7 @@ def verify_files(folder, send, event, large=False, profile=None):
             event("file-error", forbid="file-offered")
         # Same private per-transfer layout as SessionPackage. Only handle
         # our own new empty directory, never enumerate or remove siblings.
-        scratch = Path(os.environ["LOCALAPPDATA"]) / "Romate" / "Transfer" / secrets.token_hex(16)
+        scratch = Path(os.environ["LOCALAPPDATA"]) / "Remote" / "Transfer" / secrets.token_hex(16)
         scratch.mkdir(parents=True, exist_ok=False)
         try:
             with tempfile.NamedTemporaryFile(suffix=".png", dir=scratch) as image:
@@ -252,7 +252,7 @@ def main():
                         help="omit the optional parallel input acknowledgment in a route comparison")
     parser.add_argument("--turn", choices=("udp", "tcp"), help="require a direct to TURN switch on restart")
     parser.add_argument("--address", type=ipaddress.IPv4Address, help="private interface for the restricted TURN fixture")
-    parser.add_argument("--relay", type=Path, default=ROOT / "out/windows/Release/romate-test-turn.exe")
+    parser.add_argument("--relay", type=Path, default=ROOT / "out/windows/Release/remote-test-turn.exe")
     args = parser.parse_args()
     if args.playout_network and (not args.synthetic or args.wall or args.files or args.av1 or args.color or
                                  args.preview or args.restart or args.turn or args.observe or args.recover_incumbent):
@@ -289,8 +289,8 @@ def main():
     native = args.native.resolve()
     if args.synthetic and (args.privacy or args.audio or args.fail_encoders or args.freeze_after_first or args.uhd120 or args.measure):
         parser.error("synthetic mode cannot access the physical desktop, audio or fault-injection encoder")
-    host = native / "romate-lan-host.exe"
-    receiver = native / "Romate.DesktopSmoke.exe"
+    host = native / "remote-lan-host.exe"
+    receiver = native / "Remote.DesktopSmoke.exe"
     out = ROOT / "out"
     out.mkdir(exist_ok=True)
     with workspace(out) as folder, ExitStack() as fixtures:
@@ -304,22 +304,22 @@ def main():
         certificate = subprocess.check_output(["pwsh", "-NoProfile", "-File",
             str(ROOT / "scripts/New-SignalingTestCertificate.ps1"), "-Address", "127.0.0.1", "-Directory", folder], **keywords).strip()
         signal = f"https://127.0.0.1:{port}"
-        env = dict(os.environ, ROMATE_AUTO_REGISTER="1", ROMATE_ENROLLMENT_TOKEN=secrets.token_urlsafe(32),
-                   ROMATE_TURN_URLS="", ROMATE_STUN_URLS="", ROMATE_TURN_SECRET="", ROMATE_SIGNUP_TOKEN="")
-        for key in ("ROMATE_ENROLLMENT_TOKEN_FILE", "ROMATE_TURN_SECRET_FILE", "ROMATE_SIGNUP_TOKEN_FILE"):
+        env = dict(os.environ, REMOTE_AUTO_REGISTER="1", REMOTE_ENROLLMENT_TOKEN=secrets.token_urlsafe(32),
+                   REMOTE_TURN_URLS="", REMOTE_STUN_URLS="", REMOTE_TURN_SECRET="", REMOTE_SIGNUP_TOKEN="")
+        for key in ("REMOTE_ENROLLMENT_TOKEN_FILE", "REMOTE_TURN_SECRET_FILE", "REMOTE_SIGNUP_TOKEN_FILE"):
             env.pop(key, None)
         if args.turn:
             ice = runpy.run_path(str(ROOT / "scripts/Test-IceRecovery.py"))
             endpoint = f"{args.address}:{ice['available_port'](str(args.address))}"
-            env.update(ROMATE_TURN_URLS=f"turn:{endpoint}?transport={args.turn}", ROMATE_TURN_SECRET=secrets.token_urlsafe(32))
+            env.update(REMOTE_TURN_URLS=f"turn:{endpoint}?transport={args.turn}", REMOTE_TURN_SECRET=secrets.token_urlsafe(32))
             relay = fixtures.enter_context(ice["fixture"](args.relay, env, "-listen", endpoint))
         if args.uhd120:
-            env["ROMATE_TEST_4K_PATTERN"] = "1"
+            env["REMOTE_TEST_4K_PATTERN"] = "1"
         if args.freeze_after_first:
-            env["ROMATE_TEST_FREEZE_MARKER"] = str(work / "capture-stalled")
+            env["REMOTE_TEST_FREEZE_MARKER"] = str(work / "capture-stalled")
         faults = work / "encoder-faults"
         if args.fail_encoders:
-            env["ROMATE_TEST_ENCODER_FAULTS"] = str(faults)
+            env["REMOTE_TEST_ENCODER_FAULTS"] = str(faults)
         service = subprocess.Popen([str(args.signaling.resolve()), "-listen", f"127.0.0.1:{port}", "-cert", certificate,
                                     "-key", str(work / "server-key.pem"), "-accounts-db", str(work / "accounts.db")],
                                    env=env, **keywords)
@@ -352,18 +352,18 @@ def main():
                     profile = "lan"
                 lab = WeakLink(profile or "lan")
                 if args.playout_network:
-                    lab.environment.update(ROMATE_TEST_PLAYOUT="1", ROMATE_TEST_NORMAL="8000",
-                                           ROMATE_TEST_DELAY="39", ROMATE_TEST_QUEUE="1200",
-                                           ROMATE_TEST_ROUTE_LOG=str(work / "playout.log"), ROMATE_TEST_FILE_SCENE="1")
+                    lab.environment.update(REMOTE_TEST_PLAYOUT="1", REMOTE_TEST_NORMAL="8000",
+                                           REMOTE_TEST_DELAY="39", REMOTE_TEST_QUEUE="1200",
+                                           REMOTE_TEST_ROUTE_LOG=str(work / "playout.log"), REMOTE_TEST_FILE_SCENE="1")
                     if args.playout_network == "clear":
-                        lab.environment["ROMATE_TEST_LIMIT"] = "8000"
-                target_host = lab.build(native / "romate-nvenc-probe.exe", shape_desktop=bool(profile))
-                env.update({key: value for key, value in lab.environment.items() if key.startswith("ROMATE_TEST_")})
+                        lab.environment["REMOTE_TEST_LIMIT"] = "8000"
+                target_host = lab.build(native / "remote-nvenc-probe.exe", shape_desktop=bool(profile))
+                env.update({key: value for key, value in lab.environment.items() if key.startswith("REMOTE_TEST_")})
                 if args.file_network or args.large_file or args.manual_route:
-                    env["ROMATE_TEST_ROUTE_LOG"] = str(work / "file-input.log")
-                    env["ROMATE_TEST_FILE_SCENE"] = "1" if args.file_network else "0"
+                    env["REMOTE_TEST_ROUTE_LOG"] = str(work / "file-input.log")
+                    env["REMOTE_TEST_FILE_SCENE"] = "1" if args.file_network else "0"
                     if args.manual_route:
-                        env["ROMATE_TEST_DROP_DRAIN"] = "1"
+                        env["REMOTE_TEST_DROP_DRAIN"] = "1"
             with DESKTOP(str(target_host), env, settings) as (send, event):
                 first = event("online")
                 options = dict(signal=signal, certificate=certificate, profile=str(work / "viewer"),

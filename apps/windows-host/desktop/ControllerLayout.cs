@@ -6,7 +6,7 @@ using System.Windows.Data;
 using System.Windows.Interop;
 using System.Windows.Media;
 
-namespace Romate.Desktop
+namespace Remote.Desktop
 {
     internal sealed partial class ControllerWindow
     {
@@ -161,7 +161,7 @@ namespace Romate.Desktop
                 SetMiniOpacity(100);
                 WindowState = WindowState.Normal;
                 WindowStyle = WindowStyle.SingleBorderWindow;
-                Title = sharing ? "Romate · " + targetCode : "Romate · 远程控制";
+                Title = sharing ? "Remote · " + targetCode : "Remote · 远程控制";
                 MinWidth = 510; MinHeight = 405;
                 Left = original.Left; Top = original.Top; Width = original.Width; Height = original.Height;
                 WindowState = originalState;

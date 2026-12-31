@@ -15,7 +15,7 @@ using System.Windows.Threading;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
 
-namespace Romate.Desktop
+namespace Remote.Desktop
 {
     internal sealed partial class DesktopHost
     {
@@ -59,7 +59,7 @@ namespace Romate.Desktop
                 if (phone) active.PromptPhone();
                 return;
             }
-            var controllerWindow = new ControllerWindow(window, ProgramPath("romate-lan-host.exe"), origin,
+            var controllerWindow = new ControllerWindow(window, ProgramPath("remote-lan-host.exe"), origin,
                 Ui<TextBox>("CertificatePath").Text.Trim(), ProfileDirectory, code, deviceCode,
                 () => Ui<CheckBox>("AutoPlayRemoteAudio").IsChecked == true);
             // Each controller is independent of the main window's tray state.
@@ -86,7 +86,7 @@ namespace Romate.Desktop
 
     internal sealed partial class ControllerWindow : Window
     {
-        private const string PageOrigin = "https://receiver.romate.invalid";
+        private const string PageOrigin = "https://receiver.remote.invalid";
         private const string Page = PageOrigin + "/receiver.html";
         private static readonly Regex ClipboardEpoch = new Regex(@"\A[0-9a-f]{16}\z");
         private static readonly Dictionary<string, string> Assets = new Dictionary<string, string> {
@@ -139,7 +139,7 @@ namespace Romate.Desktop
             this.profile = profile; this.localCode = localCode;
             this.autoPlayAudio = autoPlayAudio;
             Owner = owner;
-            Title = "Romate · 远程控制";
+            Title = "Remote · 远程控制";
             Width = 1000; Height = 660; MinWidth = 510; MinHeight = 405;
             WindowStartupLocation = WindowStartupLocation.CenterOwner;
             FontFamily = owner.FontFamily; FontSize = 14;
@@ -243,7 +243,11 @@ namespace Romate.Desktop
             var dialog = new Window { Title = "观看手机共享", Owner = this, Content = panel,
                 WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false, FontSize = FontSize,
                 ResizeMode = ResizeMode.NoResize, SizeToContent = SizeToContent.WidthAndHeight };
-            input.PasswordChanged += delegate { accept.IsEnabled = input.Password.TrimStart().StartsWith("romate-view ", StringComparison.Ordinal); };
+            input.PasswordChanged += delegate {
+                string value = input.Password.TrimStart();
+                accept.IsEnabled = value.StartsWith("remote-view ", StringComparison.Ordinal) ||
+                    value.StartsWith("romate-view ", StringComparison.Ordinal);
+            };
             accept.Click += delegate { dialog.DialogResult = true; };
             dialog.Loaded += delegate { input.Focus(); };
             try {
@@ -278,7 +282,7 @@ namespace Romate.Desktop
             int attempt = ++generation;
             traffic = TrafficHistory.Start(false);
             targetCode = phone ? "手机共享" : code;
-            Title = "Romate · " + targetCode;
+            Title = "Remote · " + targetCode;
             starting = true;
             form.Visibility = Visibility.Collapsed;
             disconnect.IsEnabled = true;
@@ -361,7 +365,7 @@ namespace Romate.Desktop
                     args.Response = environment.CreateWebResourceResponse(Stream.Null, 403, "Forbidden", "");
                     return;
                 }
-                var stream = typeof(ControllerWindow).Assembly.GetManifestResourceStream("Romate.Receiver." + uri.AbsolutePath.Substring(1));
+                var stream = typeof(ControllerWindow).Assembly.GetManifestResourceStream("Remote.Receiver." + uri.AbsolutePath.Substring(1));
                 args.Response = environment.CreateWebResourceResponse(stream, 200, "OK", "Content-Type: " + mime + "; charset=utf-8\r\n" +
                     "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; media-src blob:; base-uri 'none'\r\n" +
                     "X-Content-Type-Options: nosniff\r\nCache-Control: no-store");
@@ -371,7 +375,7 @@ namespace Romate.Desktop
                 if (args.IsSuccess) pageReady.TrySetResult(true);
                 else pageReady.TrySetException(new InvalidOperationException("receiver navigation failed"));
             };
-            using (var script = new StreamReader(typeof(ControllerWindow).Assembly.GetManifestResourceStream("Romate.WindowsReceiver")))
+            using (var script = new StreamReader(typeof(ControllerWindow).Assembly.GetManifestResourceStream("Remote.WindowsReceiver")))
                 await core.AddScriptToExecuteOnDocumentCreatedAsync(script.ReadToEnd());
             core.Navigate(Page);
             await pageReady.Task;
@@ -720,7 +724,7 @@ namespace Romate.Desktop
             sharing = false;
             watchingPhone = false;
             desktopOptions.Visibility = Visibility.Visible;
-            if (!ended) Title = "Romate · 远程控制";
+            if (!ended) Title = "Remote · 远程控制";
             ResetControlCenter();
             SetPrivacyState("");
             settings.IsChecked = false; settings.IsEnabled = false;

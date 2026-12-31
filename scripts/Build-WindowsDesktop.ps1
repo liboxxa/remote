@@ -48,9 +48,9 @@ try {
             (Join-Path $destination.FullName $entry.Value), $true)
     }
 } finally { $sdk.Dispose() }
-$binary = Join-Path $destination.FullName $(if ($Smoke) { 'Romate.DesktopSmoke.exe' } else { 'Romate.exe' })
+$binary = Join-Path $destination.FullName $(if ($Smoke) { 'Remote.DesktopSmoke.exe' } else { 'Remote.exe' })
 $references = @('System.Web.Extensions.dll', 'System.Windows.Forms.dll', 'System.Drawing.dll', 'System.Xaml.dll', 'System.Security.dll',
-    'System.IO.Compression.dll', 'WPF/WindowsBase.dll', 'WPF/PresentationCore.dll', 'WPF/PresentationFramework.dll',
+    'System.IO.Compression.dll', 'System.Management.dll', 'WPF/WindowsBase.dll', 'WPF/PresentationCore.dll', 'WPF/PresentationFramework.dll',
     'WPF/UIAutomationClient.dll', 'WPF/UIAutomationTypes.dll')
 $target = if ($Smoke) { '/target:exe' } else { '/target:winexe' }
 $compilerArguments = @('/nologo', $target, '/platform:x64', '/optimize+', '/codepage:65001', "/out:$binary")
@@ -60,21 +60,21 @@ foreach ($name in 'Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.Wpf.
 }
 $receiver = Join-Path $PSScriptRoot '../apps/android-controller/src/main/assets'
 foreach ($asset in 'receiver.html','receiver.css','receiver.js','receiver-stats.js','desktop-input.js','file-transfer.js','handoff.js') {
-    $compilerArguments += '/resource:' + (Join-Path $receiver $asset) + ',Romate.Receiver.' + $asset
+    $compilerArguments += '/resource:' + (Join-Path $receiver $asset) + ',Remote.Receiver.' + $asset
 }
-$compilerArguments += '/resource:' + (Join-Path $source 'windows-receiver.js') + ',Romate.WindowsReceiver'
-$compilerArguments += '/resource:' + (Join-Path $source 'MainWindow.xaml') + ',Romate.MainWindow.xaml'
+$compilerArguments += '/resource:' + (Join-Path $source 'windows-receiver.js') + ',Remote.WindowsReceiver'
+$compilerArguments += '/resource:' + (Join-Path $source 'MainWindow.xaml') + ',Remote.MainWindow.xaml'
 if ($SignalOriginFile -and $SignalCertificate) {
-    $compilerArguments += '/resource:' + (Resolve-Path -LiteralPath $SignalOriginFile).Path + ',Romate.SignalOrigin'
-    $compilerArguments += '/resource:' + (Resolve-Path -LiteralPath $SignalCertificate).Path + ',Romate.SignalCertificate'
+    $compilerArguments += '/resource:' + (Resolve-Path -LiteralPath $SignalOriginFile).Path + ',Remote.SignalOrigin'
+    $compilerArguments += '/resource:' + (Resolve-Path -LiteralPath $SignalCertificate).Path + ',Remote.SignalCertificate'
     if ($SignalMigrationFile) {
-        $compilerArguments += '/resource:' + (Resolve-Path -LiteralPath $SignalMigrationFile).Path + ',Romate.SignalMigration'
+        $compilerArguments += '/resource:' + (Resolve-Path -LiteralPath $SignalMigrationFile).Path + ',Remote.SignalMigration'
     }
 } elseif ($SignalOriginFile -or $SignalCertificate -or $SignalMigrationFile) {
     throw 'Supply both the signal origin file and its public certificate.'
 }
 if ($UpdateConfig) {
-    $compilerArguments += '/resource:' + (Resolve-Path -LiteralPath $UpdateConfig).Path + ',Romate.UpdateConfig.json'
+    $compilerArguments += '/resource:' + (Resolve-Path -LiteralPath $UpdateConfig).Path + ',Remote.UpdateConfig.json'
 }
 $compilerArguments += Join-Path $source 'DesktopHost.cs'
 $compilerArguments += Join-Path $source 'Home.cs'
@@ -98,8 +98,9 @@ $compilerArguments += Join-Path $source 'InstallChoices.cs'
 $compilerArguments += Join-Path $source 'ReleaseUpdates.cs'
 $compilerArguments += Join-Path $source 'UpdateWindow.cs'
 $compilerArguments += Join-Path $source 'WindowsUpdateInstall.cs'
+$compilerArguments += Join-Path $source 'LegacyUpgrade.cs'
 if ($Smoke) {
-    $compilerArguments += '/main:Romate.Desktop.SmokeTest'
+    $compilerArguments += '/main:Remote.Desktop.SmokeTest'
     $compilerArguments += Join-Path $PSScriptRoot 'fixtures/windows-desktop/SmokeTest.cs'
     $compilerArguments += Join-Path $PSScriptRoot 'fixtures/windows-desktop/WindowsControllerSmoke.cs'
 }
@@ -108,14 +109,14 @@ $versionSource = $null
 $identityFile = $null
 try {
     [IO.File]::WriteAllText($versionFile, $Version, [Text.Encoding]::ASCII)
-    $compilerArguments += '/resource:' + $versionFile + ',Romate.AppVersion'
+    $compilerArguments += '/resource:' + $versionFile + ',Remote.AppVersion'
     # Keep the file properties, in-app version and MSI in agreement without
     # changing the managed assembly identity used by existing clients.
     $versionSource = [IO.Path]::GetTempFileName()
     [IO.File]::WriteAllText($versionSource, @"
 using System.Reflection;
-[assembly: AssemblyProduct("Romate")]
-[assembly: AssemblyTitle("Romate")]
+[assembly: AssemblyProduct("Remote")]
+[assembly: AssemblyTitle("Remote")]
 [assembly: AssemblyFileVersion("$Version.0")]
 [assembly: AssemblyInformationalVersion("$Version")]
 "@, [Text.Encoding]::ASCII)
@@ -123,10 +124,10 @@ using System.Reflection;
     if ($TestIdentity) {
         $identityFile = [IO.Path]::GetTempFileName()
         [IO.File]::WriteAllText($identityFile, $TestIdentity, [Text.Encoding]::ASCII)
-        $compilerArguments += '/resource:' + $identityFile + ',Romate.TestInstallerIdentity'
+        $compilerArguments += '/resource:' + $identityFile + ',Remote.TestInstallerIdentity'
     }
     & (Join-Path $framework 'csc.exe') @compilerArguments
-    if ($LASTEXITCODE -ne 0) { throw 'Could not build the Romate desktop application.' }
+    if ($LASTEXITCODE -ne 0) { throw 'Could not build the Remote desktop application.' }
     $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($binary)
     if ($info.ProductVersion -cne $Version -or $info.FileVersion -cne "$Version.0") {
         throw 'Windows file properties do not match the requested desktop version.'

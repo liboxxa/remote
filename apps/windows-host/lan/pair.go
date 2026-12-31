@@ -52,7 +52,7 @@ func newPairServer(approve func(context.Context, string, string) bool,
 
 func (s *pairServer) invitation(address, fingerprint string) string {
 	return strings.Join([]string{
-		"romate1", address, base64.RawURLEncoding.EncodeToString(s.token[:]), fingerprint,
+		"remote1", address, base64.RawURLEncoding.EncodeToString(s.token[:]), fingerprint,
 	}, " ")
 }
 

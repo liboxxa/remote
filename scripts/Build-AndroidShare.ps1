@@ -41,7 +41,7 @@ try {
         $env:GOARCH = $targets[$name][0]
         $env:CC = '"' + $cc + '" --target=' + $targets[$name][1]
         $dir = New-Item -ItemType Directory -Path (Join-Path $output.FullName $name)
-        $lib = Join-Path $dir.FullName 'libromate_share.so'
+        $lib = Join-Path $dir.FullName 'libremote_share.so'
         go build -trimpath -mod=readonly "-modfile=$mod" -buildvcs=false -buildmode=c-shared -ldflags '-s -w -extldflags=-Wl,-z,max-page-size=16384' -o $lib ./apps/android-controller/share
         if ($LASTEXITCODE) { throw "Sharing library build failed for $name." }
         $headers = & $reader --program-headers --wide $lib
@@ -50,7 +50,7 @@ try {
             throw "Invalid ELF load alignment for $name."
         }
         $symbols = & $reader --dyn-syms --wide $lib
-        if ($LASTEXITCODE -or @($symbols -match 'Java_org_romate_probe_ShareTransport_(create|answer|state|frame|close|audio|audioRequest|audioError|revokeAudio|setPointer|takePointer)$').Count -ne 11) {
+        if ($LASTEXITCODE -or @($symbols -match 'Java_org_remote_probe_ShareTransport_(create|answer|state|frame|close|audio|audioRequest|audioError|revokeAudio|setPointer|takePointer)$').Count -ne 11) {
             throw "Invalid JNI interface for $name."
         }
         Write-Host "Verified $name JNI exports and ELF alignment"

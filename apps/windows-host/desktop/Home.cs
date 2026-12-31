@@ -10,7 +10,7 @@ using System.Windows.Media;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 
-namespace Romate.Desktop
+namespace Remote.Desktop
 {
     internal sealed partial class DesktopHost
     {
@@ -25,9 +25,11 @@ namespace Romate.Desktop
 
         internal static string PartnerCode(string raw)
         {
-            const string prefix = "romate://connect/";
+            const string prefix = "remote://connect/";
             var value = raw.Trim();
-            if (value.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) value = value.Substring(prefix.Length);
+            if (value.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
+                value.StartsWith("romate://connect/", StringComparison.OrdinalIgnoreCase))
+                value = value.Substring(prefix.Length);
             if (Regex.IsMatch(value, @"\A[1-9][0-9]{2} [0-9]{3} [0-9]{3}\z")) value = value.Replace(" ", "");
             return AliasDeviceCode.IsMatch(value) ? value : null;
         }

@@ -141,7 +141,7 @@ func TestAssistanceSeparateOrdinaryProcess(t *testing.T) {
 		windows.ProcessIdToSessionId(windows.GetCurrentProcessId(), &session) != nil || session == 0 {
 		t.Skip("requires a non-elevated interactive test process")
 	}
-	const env = "ROMATE_TEST_INERT_PIPE"
+	const env = "REMOTE_TEST_INERT_PIPE"
 	if nonce := os.Getenv(env); nonce != "" {
 		h, err := joinAssistancePipe(nonce)
 		if err != nil {

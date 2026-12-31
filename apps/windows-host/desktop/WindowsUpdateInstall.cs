@@ -7,19 +7,19 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 
-namespace Romate.Desktop
+namespace Remote.Desktop
 {
-    internal static class WindowsUpdateInstall
+    internal static partial class WindowsUpdateInstall
     {
-        private static readonly string TestIdentity = ReleaseUpdates.Resource("Romate.TestInstallerIdentity");
-        private static readonly string ProductName = TestIdentity.Length == 0 ? "Romate" : "Romate Installer Test " + TestIdentity;
+        private static readonly string TestIdentity = ReleaseUpdates.Resource("Remote.TestInstallerIdentity");
+        private static readonly string ProductName = TestIdentity.Length == 0 ? "Remote" : "Remote Installer Test " + TestIdentity;
         private static readonly string Local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         internal static readonly string ProfileDirectory = Path.Combine(Local, ProductName);
         internal static readonly string InstanceName = @"Local\Romate.Desktop.Instance" + TestIdentity;
         internal static readonly string ActivateName = @"Local\Romate.Desktop.Show" + TestIdentity;
-        private static readonly string InstalledApp = Path.Combine(Local, "Programs", ProductName, "Romate.exe");
+        private static readonly string InstalledApp = Path.Combine(Local, "Programs", ProductName, "Remote.exe");
         private static readonly string Cache = Path.Combine(ProfileDirectory, "updates");
-        private static readonly string HelperPath = Path.Combine(Cache, "RomateUpdate.exe");
+        private static readonly string HelperPath = Path.Combine(Cache, "RemoteUpdate.exe");
         private static readonly string PlanPath = Path.Combine(Cache, "apply.rmu");
         private static readonly string ResultPath = Path.Combine(Cache, "result.txt");
         private static readonly string OptInPath = Path.Combine(Cache, "automatic");
@@ -67,12 +67,17 @@ namespace Romate.Desktop
 
         internal static bool TryReadResult(out Version version, out int result)
         {
+            return TryReadResult(ResultPath, out version, out result);
+        }
+
+        private static bool TryReadResult(string path, out Version version, out int result)
+        {
             version = null;
             result = 0;
             try
             {
-                if (!File.Exists(ResultPath) || new FileInfo(ResultPath).Length > 64) return false;
-                var fields = File.ReadAllLines(ResultPath, Encoding.ASCII);
+                if (!File.Exists(path) || new FileInfo(path).Length > 64) return false;
+                var fields = File.ReadAllLines(path, Encoding.ASCII);
                 if (fields.Length != 2 || !int.TryParse(fields[1], NumberStyles.None, CultureInfo.InvariantCulture, out result))
                     return false;
                 version = ReleaseUpdates.ParseVersion(fields[0]);

@@ -36,22 +36,22 @@ def color_reference(height, phase):
 
 def capture(encoder, uhd, motion, frames_to_capture, rate, color=None, av1=None, ceiling=0, viewport=0, hevc=None):
     env = {key: value for key, value in os.environ.items()
-           if not key.startswith("ROMATE_VIDEO_") and key != "ROMATE_TEST_MARKER"}
-    env.update(ROMATE_VIDEO_SETTINGS="1", ROMATE_VIDEO_FHD="1", ROMATE_VIDEO_UHD=str(int(uhd)))
+           if not key.startswith("REMOTE_VIDEO_") and key != "REMOTE_TEST_MARKER"}
+    env.update(REMOTE_VIDEO_SETTINGS="1", REMOTE_VIDEO_FHD="1", REMOTE_VIDEO_UHD=str(int(uhd)))
     if viewport:
-        env.update(ROMATE_VIDEO_COMPACT="1", ROMATE_VIDEO_RESOLUTION="1")
+        env.update(REMOTE_VIDEO_COMPACT="1", REMOTE_VIDEO_RESOLUTION="1")
     if color is not None:
-        env.update(ROMATE_VIDEO_RESOLUTION="1", ROMATE_VIDEO_COLOR_CAP="1", ROMATE_VIDEO_COLOR=str(int(color)))
+        env.update(REMOTE_VIDEO_RESOLUTION="1", REMOTE_VIDEO_COLOR_CAP="1", REMOTE_VIDEO_COLOR=str(int(color)))
     if av1 is not None:
-        env.update(ROMATE_VIDEO_RESOLUTION="1", ROMATE_VIDEO_AV1_CAP="1", ROMATE_VIDEO_AV1_LARGE="1",
-                   ROMATE_VIDEO_AV1=str(int(av1)))
+        env.update(REMOTE_VIDEO_RESOLUTION="1", REMOTE_VIDEO_AV1_CAP="1", REMOTE_VIDEO_AV1_LARGE="1",
+                   REMOTE_VIDEO_AV1=str(int(av1)))
     if hevc is not None:
-        env.update(ROMATE_VIDEO_RESOLUTION="1", ROMATE_VIDEO_HEVC_CAP="1", ROMATE_VIDEO_HEVC_LARGE="1",
-                   ROMATE_VIDEO_HEVC=str(int(hevc)))
+        env.update(REMOTE_VIDEO_RESOLUTION="1", REMOTE_VIDEO_HEVC_CAP="1", REMOTE_VIDEO_HEVC_LARGE="1",
+                   REMOTE_VIDEO_HEVC=str(int(hevc)))
     if rate == 3:
-        env["ROMATE_VIDEO_HFR"] = "1"
+        env["REMOTE_VIDEO_HFR"] = "1"
     if uhd and rate == 4:
-        env["ROMATE_VIDEO_UHD60"] = "1"
+        env["REMOTE_VIDEO_UHD60"] = "1"
     wanted = (3840, 2160) if uhd else (1920, 1080)
     mode = "--stream-test-motion-text" if motion else "--stream-test-text"
     with subprocess.Popen([str(encoder), mode], env=env,
@@ -117,12 +117,12 @@ def psnr(actual, expected):
 def rate_recovery(encoder, ffmpeg, codec):
     """Request 4K refreshes under a tight budget, then verify text detail returns."""
     env = {key: value for key, value in os.environ.items()
-           if not key.startswith("ROMATE_VIDEO_") and key != "ROMATE_TEST_MARKER"}
-    env.update(ROMATE_VIDEO_SETTINGS="1", ROMATE_VIDEO_FHD="1", ROMATE_VIDEO_UHD="1",
-               ROMATE_VIDEO_RESOLUTION="1")
+           if not key.startswith("REMOTE_VIDEO_") and key != "REMOTE_TEST_MARKER"}
+    env.update(REMOTE_VIDEO_SETTINGS="1", REMOTE_VIDEO_FHD="1", REMOTE_VIDEO_UHD="1",
+               REMOTE_VIDEO_RESOLUTION="1")
     flag = {"av1": 21, "hevc": 24}[codec]
     for suffix in ("", "_CAP", "_LARGE"):
-        env["ROMATE_VIDEO_" + codec.upper() + suffix] = "1"
+        env["REMOTE_VIDEO_" + codec.upper() + suffix] = "1"
     frames = []
     with subprocess.Popen([str(encoder), "--stream-test-motion-text"], env=env,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:

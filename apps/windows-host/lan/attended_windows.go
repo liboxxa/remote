@@ -26,7 +26,7 @@ func assistanceName(nonce string) (*uint16, error) {
 	if _, err := hex.DecodeString(nonce); err != nil {
 		return nil, errAssistance
 	}
-	return windows.UTF16PtrFromString("\\\\.\\pipe\\Romate-Attended-" + nonce)
+	return windows.UTF16PtrFromString("\\\\.\\pipe\\Remote-Attended-" + nonce)
 }
 
 func newAssistancePipe(nonce string) (windows.Handle, error) {
@@ -238,7 +238,7 @@ func prepareAttendedInput(request, lifetime context.Context, stop context.Cancel
 	if acceptAssistance(ctx, h, child) != nil || !assistanceClient(h, child) {
 		return nil, errAssistance
 	}
-	pipe := os.NewFile(uintptr(h), "Romate attended input")
+	pipe := os.NewFile(uintptr(h), "Remote attended input")
 	h = 0
 	deadline, _ := ctx.Deadline()
 	abort := context.AfterFunc(ctx, func() { pipe.Close() })
@@ -281,7 +281,7 @@ func confirmAttended(owner, h windows.Handle, code string) bool {
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
 		message, _ := windows.UTF16PtrFromString("核对码  " + code + "\n\n仅在你已核对两端代码且信任对方时允许。对方将能通过键鼠操作本机管理员窗口并更改系统设置。\n\n权限仅本次有效。关闭顶部状态窗口即可断开。不能远程操作 Windows 授权提示或锁屏。")
-		caption, _ := windows.UTF16PtrFromString("Romate · 确认本次管理员窗口协助")
+		caption, _ := windows.UTF16PtrFromString("Remote · 确认本次管理员窗口协助")
 		result, err := windows.MessageBox(0, message, caption, windows.MB_OKCANCEL|windows.MB_ICONWARNING|
 			windows.MB_DEFBUTTON2|windows.MB_SETFOREGROUND|windows.MB_TOPMOST)
 		reply <- err == nil && result == 1
@@ -318,7 +318,7 @@ func runAttendedInput(args []string) error {
 		return errAssistance
 	}
 	defer windows.CloseHandle(owner)
-	pipe := os.NewFile(uintptr(h), "Romate attended input")
+	pipe := os.NewFile(uintptr(h), "Remote attended input")
 	defer pipe.Close()
 	var code [8]byte
 	if pipe.SetDeadline(time.Now().Add(5*time.Second)) != nil {

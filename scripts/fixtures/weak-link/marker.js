@@ -16,7 +16,7 @@
         if (code <= 0 || code >= 15) return;
         const start = event.timeStamp;
         pending.set(code, start);
-        RomateLink.testMarker(0, code, start);
+        RemoteLink.testMarker(0, code, start);
     }, true);
     function frame(now) {
         video.requestVideoFrameCallback(frame);
@@ -41,15 +41,15 @@
         if ((bits & 513) !== 1 || (code ^ ((bits >> 5) & 15)) !== 15 || code === last) return;
         last = code;
         if (!seen++) {
-            RomateLink.testMarker(2, code, now);
+            RemoteLink.testMarker(2, code, now);
             samplingUs = 0;
         }
         const start = pending.get(code);
         if (start === undefined || now < start) return;
         pending.delete(code);
         if (now - start < 8000) {
-            RomateLink.testMarker(1, code, now - start);
-            RomateLink.testMarker(3, code, samplingUs);
+            RemoteLink.testMarker(1, code, now - start);
+            RemoteLink.testMarker(3, code, samplingUs);
             samplingUs = 0;
         }
     }

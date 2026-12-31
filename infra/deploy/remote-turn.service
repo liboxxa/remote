@@ -1,0 +1,28 @@
+[Unit]
+Description=Remote TURN relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=remote-turn
+Group=remote-turn
+RootDirectory=/opt/remote-turn/rootfs
+BindReadOnlyPaths=/etc/remote-turn:/etc/remote-turn
+TemporaryFileSystem=/tmp:rw,nosuid,nodev,noexec,mode=1777
+ExecStart=/usr/bin/turnserver -c /etc/remote-turn/turnserver.conf --pidfile /tmp/turnserver.pid --userdb /tmp/turndb --log-file stdout --simple-log
+Restart=on-failure
+RestartSec=2s
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

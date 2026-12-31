@@ -86,15 +86,15 @@ int main(int argc, char* argv[]) {
     if (argc == 2 && std::string_view(argv[1]) == "--test-scale") return verifyCpuScaler();
     if (argc < 2 || std::string_view(argv[1]) != "--stream") return encoderMain(argc, argv);
     wchar_t marker[MAX_PATH]{};
-    const auto count = GetEnvironmentVariableW(L"ROMATE_TEST_FREEZE_MARKER", marker, MAX_PATH);
+    const auto count = GetEnvironmentVariableW(L"REMOTE_TEST_FREEZE_MARKER", marker, MAX_PATH);
     wchar_t faults[MAX_PATH]{};
-    const auto length = GetEnvironmentVariableW(L"ROMATE_TEST_ENCODER_FAULTS", faults, MAX_PATH);
+    const auto length = GetEnvironmentVariableW(L"REMOTE_TEST_ENCODER_FAULTS", faults, MAX_PATH);
     int reason = 0;
     if (length && length < MAX_PATH) {
         HANDLE log = CreateFileW(faults, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
         if (log != INVALID_HANDLE_VALUE) {
-            reason = enabled(L"ROMATE_VIDEO_SOFTWARE") ? 0 :
-                enabled(L"ROMATE_VIDEO_MF") ? mfHardwareFailureExit : nvencFailureExit;
+            reason = enabled(L"REMOTE_VIDEO_SOFTWARE") ? 0 :
+                enabled(L"REMOTE_VIDEO_MF") ? mfHardwareFailureExit : nvencFailureExit;
             const char code = reason == nvencFailureExit ? 'N' : reason == mfHardwareFailureExit ? 'M' : 'C';
             DWORD written = 0;
             WriteFile(log, &code, 1, &written, nullptr);
@@ -114,7 +114,7 @@ int main(int argc, char* argv[]) {
     }
     char pattern[] = "--stream-test-pattern";
     char* args[]{argv[0], pattern};
-    const int status = enabled(L"ROMATE_TEST_4K_PATTERN") ? encoderMain(2, args) : encoderMain(argc, argv);
+    const int status = enabled(L"REMOTE_TEST_4K_PATTERN") ? encoderMain(2, args) : encoderMain(argc, argv);
     if (previous) std::cout.rdbuf(previous);
     return status;
 }

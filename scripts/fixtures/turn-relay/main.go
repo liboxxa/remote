@@ -16,7 +16,7 @@ import (
 	"github.com/pion/logging"
 	"github.com/pion/turn/v5"
 
-	"romate/internal/rendezvous"
+	"remote/internal/rendezvous"
 )
 
 func main() {
@@ -26,9 +26,9 @@ func main() {
 	if err != nil || !addr.Addr().Is4() || !addr.Addr().IsPrivate() || addr.Port() == 0 {
 		log.Fatal("-listen requires a private IPv4 address and fixed port")
 	}
-	secret := os.Getenv("ROMATE_TURN_SECRET")
+	secret := os.Getenv("REMOTE_TURN_SECRET")
 	if !rendezvous.ValidToken(secret, 32) {
-		log.Fatal("ROMATE_TURN_SECRET must be an unpadded base64url encoding of 32 random bytes")
+		log.Fatal("REMOTE_TURN_SECRET must be an unpadded base64url encoding of 32 random bytes")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -56,7 +56,7 @@ func relay(ctx context.Context, addr netip.AddrPort, secret string) error {
 	}
 	logs := logging.NewDefaultLoggerFactory()
 	server, err := turn.NewServer(turn.ServerConfig{
-		Realm:         "romate-emulator",
+		Realm:         "remote-emulator",
 		LoggerFactory: logs,
 		AuthHandler:   turn.LongTermTURNRESTAuthHandler(secret, logs.NewLogger("turn")),
 		PacketConnConfigs: []turn.PacketConnConfig{{PacketConn: udp,

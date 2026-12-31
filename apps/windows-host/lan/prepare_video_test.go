@@ -142,9 +142,9 @@ func TestPreparedVideoCancelledBeforeCapture(t *testing.T) {
 // Opt-in hardware check, generated pixels only. The request ending after
 // the answer must not drop the device. Stopping capture must reap it.
 func TestPreparedVideoNativePattern(t *testing.T) {
-	exe := os.Getenv("ROMATE_TEST_NVENC")
+	exe := os.Getenv("REMOTE_TEST_NVENC")
 	if exe == "" {
-		t.Skip("set ROMATE_TEST_NVENC to exercise device preparation on synthetic text")
+		t.Skip("set REMOTE_TEST_NVENC to exercise device preparation on synthetic text")
 	}
 	ctx, stop := context.WithTimeout(t.Context(), 16*time.Second)
 	defer stop()

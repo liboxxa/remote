@@ -101,7 +101,7 @@ func compactH264MTU(mtu uint16, data []byte) uint16 {
 }
 
 func newVideoTrack() (*videoTrack, error) {
-	track, err := webrtc.NewTrackLocalStaticRTP(h264Codec, "screen", "romate")
+	track, err := webrtc.NewTrackLocalStaticRTP(h264Codec, "screen", "remote")
 	if err != nil {
 		return nil, err
 	}

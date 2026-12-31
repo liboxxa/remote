@@ -20,6 +20,7 @@ turn-secret
 signup-token
 accounts.db
 turnserver.conf
+remote-signal.properties
 romate-signal.properties
 signal-origin.txt
 previous-signal-origin.txt

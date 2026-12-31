@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"time"
 
-	"romate/internal/rendezvous"
+	"remote/internal/rendezvous"
 )
 
 const (

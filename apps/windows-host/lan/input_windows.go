@@ -119,7 +119,7 @@ func openDesktopInput(ctx context.Context, stop context.CancelFunc) (inputDevice
 
 func openLocalInput(ctx context.Context, stop context.CancelFunc, attended bool) (inputDevice, error) {
 	if windows.GetCurrentProcessToken().IsElevated() != attended {
-		return nil, errors.New("start Romate without administrator elevation for remote input")
+		return nil, errors.New("start Remote without administrator elevation for remote input")
 	}
 
 	type opened struct {
@@ -155,7 +155,7 @@ func openLocalInput(ctx context.Context, stop context.CancelFunc, attended bool)
 		return device, nil
 	}
 	if executable, err := os.Executable(); err == nil {
-		probe := filepath.Join(filepath.Dir(executable), "Romate.exe")
+		probe := filepath.Join(filepath.Dir(executable), "Remote.exe")
 		if file, err := os.Stat(probe); err == nil && file.Mode().IsRegular() {
 			device.probe = probe
 		}
@@ -467,10 +467,10 @@ var inputWindowProc = windows.NewCallback(func(window, message, wparam, lparam u
 })
 
 func showInputStatus(attended bool) (uintptr, error) {
-	name, _ := windows.UTF16PtrFromString("RomateActiveControl")
-	label := "Romate: Remote control active - close to stop"
+	name, _ := windows.UTF16PtrFromString("RemoteActiveControl")
+	label := "Remote: Remote control active - close to stop"
 	if attended {
-		label = "Romate · 管理员窗口协助中 · 关闭即断开"
+		label = "Remote · 管理员窗口协助中 · 关闭即断开"
 	}
 	title, _ := windows.UTF16PtrFromString(label)
 	instance, _, _ := moduleHandle.Call(0)

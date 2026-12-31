@@ -2,6 +2,10 @@
 
 ## 当前版本
 
+0.1.57（Android versionCode 59）统一使用 Remote。保留 MSI 产品族、Android 应用 ID、平台签名和更新清单签名身份。原地址下的旧文件名必须继续直接返回对应包。升级顺序见[更新分发服务](DEPLOYMENT.md#更新分发服务)，回读项目见[覆盖升级验收](TEST_PLAN.md#0157-覆盖升级与名称迁移)。
+
+## 上一版本
+
 0.1.56（Android versionCode 58）的 Windows MSI、Android APK 和签名清单已完成公网回读。Windows 原位升级和 Android 隔离副本覆盖安装通过。旧版 Android 的应用内更新提示没有在测试时限内出现，下载、系统安装确认与冷启动这条路径仍待复测。详见[发布记录](PERFORMANCE.md#2026-12-31--0156-发布记录)。
 
 ## 源码和文档
@@ -62,45 +66,45 @@ Windows CI 的软件编码日志分别报告同一条全高清码流在 60 和 3
 
 0.1.36 已在公网更新渠道上线。后续每次提升产品版本，在同次交付中完成签发、发布和公网回读校验，步骤见 [已有渠道发布下一版](BUILD_GUIDE.md#已有渠道发布下一版)。本次签名清单、MSI、APK 和校验文件位于 `out/release/0.1.36`。双端更新后重连。Windows 的位置采样与输入坐标换算均在线程级每显示器 DPI 上下文中完成；可用 `TestPhysicalCursorUsesMonitorPixels` 在 150% 缩放的桌面复测鼠标切回触屏的坐标。在交互式 Windows 桌面运行 `scripts/Test-EncodedCursor.py --encoder <编码器> --ffmpeg <FFmpeg>`，可对照新旧编码器的实际像素。在隔离 API 35 模拟器运行 `Test-LanEmulator.py --listen <局域网地址:端口> --desktop --mouse-hover`，追加 `--control` 验证授权控制。
 
-当前版本能通过经 Windows 逐次确认的局域网会话，在 Android 观看真实桌面，并在单独授权后输入键鼠。API 35 的 `RomateLanApi35` 模拟器已覆盖关键路径。
+当前版本能通过经 Windows 逐次确认的局域网会话，在 Android 观看真实桌面，并在单独授权后输入键鼠。API 35 的 `RemoteLanApi35` 模拟器已覆盖关键路径。
 
 - 最新产品范围见需求文档。局域网通过设备 ID、已保存设备或邀请连接。 [产品需求](REQUIREMENTS.md#已保存设备的连接体验)
 - 0.1.27 的左上角状态由 `ControllerActivity.updateVideo` 使用实际视频尺寸、编码确认和选中的 ICE 候选对渲染。`Test-LanEmulator.py` 同时核对可见文本与诊断数据。`desktop-input.js` 管理相对触屏和滚动/缩放。新剪贴板轮次在 `DesktopHost` 明确发送同步偏好，Android 短暂失焦只暂存最新文本。 [验收](TEST_PLAN.md#触控手势) · [协议](PROTOCOL.md#文本剪贴板)
-- Windows 主控使用 `ControllerWindow` 和仅供本机继承管道使用的 `romate-lan-host.exe -controller-ui`。控制身份和固定密码授权使用 DPAPI，WebView2 复用 Android 的接收端资源。用 `Test-WindowsController.py` 回归无密码审批、仅观看、密码控制、真实键鼠、断开及保存授权。 [验收](TEST_PLAN.md#windows-控制-windows)
+- Windows 主控使用 `ControllerWindow` 和仅供本机继承管道使用的 `remote-lan-host.exe -controller-ui`。控制身份和固定密码授权使用 DPAPI，WebView2 复用 Android 的接收端资源。用 `Test-WindowsController.py` 回归无密码审批、仅观看、密码控制、真实键鼠、断开及保存授权。 [验收](TEST_PLAN.md#windows-控制-windows)
 - 0.1.30 的复现用例在触屏抬手后延迟投递旧位置，并在实体鼠标切回触屏时检查起点。`cursor.go` 在已处理输入的快照上附加轮次和序号。`desktop-input.js` 保留待确认的坐标并按双指方向分派画面横移、滚动和缩放。NVENC P4 对 P5 的实测使用编解码回归工具。 [光标协议](PROTOCOL.md#会话光标位置) · [画质实测](PERFORMANCE.md#2026-12-11--p5-预设下的运动文字)
 - 0.1.31 的 `desktop-input.js` 为捏合缩放与横移共用 `axisBounds`。计算中包含 `object-fit: contain` 的内缩距和左上角缩放原点。新会话默认收起虚拟键鼠，侧栏开关和编辑框双击仍可用于输入。 [验收](TEST_PLAN.md#触控手势)
 - 0.1.32 在 `desktop-input.js` 分别定义拖动和右键的长按门槛。Android 在远程画面 WebView 上关闭系统触觉反馈，模拟器回归从 `vibrator_manager` 核对长按记录。 [验收](TEST_PLAN.md#触控手势)
 - 0.1.33 的控制端由 `ReceiverTraffic` 从 WebRTC 取数据，Windows 被控端通过 Go 的 `traffic` 本机事件上报。查历史时 Android 读取 `session-traffic-v1`，Windows 读取配置目录下 `traffic-history.json`。路径身份只在内存中用于采样。 [流量口径](NETWORK_DESIGN.md#会话流量统计)
 - 0.1.34 的 `ControllerActivity` 在 `onPause` 释放输入和暂停剪贴板，在 `onStop` 结束不可见会话。两个 Android 会话活动均处理外设配置变化。`cursor_shape_windows.go` 从普通 Windows 桌面提取光标，独立可靠通道按形状变化发给 WebView。 [输入与光标](TEST_PLAN.md#外接鼠标与远端光标) · [画质实测](PERFORMANCE.md#2026-12-11--高清和超清文字)
 - 0.1.35 的 `desktop-input.js` 用 Windows 坐标和原生位图绘制单一指针，已处理输入的轮次和序号用来校准下一次触控起点。Windows 0.1.33 及更早版本仅提供坐标，新接收端在该组合下等候原生形状。NVENC 高清和超清保持 H.264 及独立帧率设置。 [光标协议](PROTOCOL.md#会话光标位置) · [画质实测](PERFORMANCE.md#2026-12-11--高清与超清档码率复测)
-- 独立的 `romate-release` systemd 服务在 TCP 8444 读取 `/srv/romate-updates`。发布用 `romate-release publish` 验证离线签名和实际包后切换公开清单。0.1.24 起用 `config -spki-cert` 固定更新 TLS 公钥，可使用同一 TLS 私钥续签。正式签名、信令 TLS 迁移与长期系统信任证书仍待设置。 [构建](BUILD_GUIDE.md#签名更新包) · [部署](DEPLOYMENT.md#更新分发服务)
+- 独立的 `remote-release` systemd 服务在 TCP 8444 读取 `/srv/remote-updates`。发布用 `remote-release publish` 验证离线签名和实际包后切换公开清单。0.1.24 起用 `config -spki-cert` 固定更新 TLS 公钥，可使用同一 TLS 私钥续签。正式签名、信令 TLS 迁移与长期系统信任证书仍待设置。 [构建](BUILD_GUIDE.md#签名更新包) · [部署](DEPLOYMENT.md#更新分发服务)
 - 0.1.26 在 `receiver.js` 提前完成候选齐备的收集，`cursor.go` 发布共享显示器内的物理光标，`desktop-input.js` 映射到实际画面。外接鼠标自动切换检测位于 Android `ControllerActivity`。质量复验用 `Test-NvencTextQuality.py` 和同样包含字形夹具的调参前基线，其他分辨率与帧率用 `Test-NvencStream.py`。 [复验步骤](TEST_PLAN.md#外接鼠标与远端光标) · [画质实测](PERFORMANCE.md#2026-12-10-桌面小字清晰度)
 - 0.1.25 改进原会话换路，在信令提供 TURN 时可在 ICE Restart 中尝试中继，并记录首帧与恢复阶段。测试从直连切到 TURN TCP 后持续解码并保留既有授权。 [测试](TEST_PLAN.md#turn-中继兜底)
 - 0.1.23 的 WPF 更新窗口独立使用浅色背景，避免透明主窗口引起的黑底。`--version-appearance` 自检覆盖实际模态窗口和首页右下角版本号。Android 首页版本取自安装包元数据，放在设备列表滚动区下方。 [验收](TEST_PLAN.md#版本界面)
 - Windows 闲时自动安装使用 `pause-for-update` 请求主机停止接收，当前目录请求结束后才会进入 MSI 安装。用 `Test-WindowsIdleUpdate.ps1` 和一致的测试 MSI 产品标识复验。 [验收](TEST_PLAN.md#windows-闲时自动安装)
-- 0.1.14 的设备邀请链接采用 `romate://connect/<设备 ID>`，使用当前信令和原有认证流程。在 Android 首页粘贴，或由系统打开并填好设备 ID。Windows 两个新按钮共用私有剪贴板写入路径。 [验收](TEST_PLAN.md#临时密码和邀请链接复制)
+- 0.1.14 的设备邀请链接采用 `remote://connect/<设备 ID>`，使用当前信令和原有认证流程。在 Android 首页粘贴，或由系统打开并填好设备 ID。Windows 两个新按钮共用私有剪贴板写入路径。 [验收](TEST_PLAN.md#临时密码和邀请链接复制)
 - 0.1.13 的 WPF 首页在同一 `CardScroll` 样式下统一三个可滚动区域。滚动条常态指示宽 3 DIP，实际拖动区域宽 12 DIP。自检输出 `home-devices.png` 和 `home-compact.png`。
 - 0.1.12 两端保存本机设备别名。Windows 用 DPAPI，Android 用应用私有存储。可用 `Test-SavedDeviceEmulator.py --automatic --rename` 复测。 [设备重命名](TEST_PLAN.md#设备重命名)
-- 0.1.12 的 `software_h264.cpp` 使用系统 Media Foundation。在未写出流头之前，实际桌面模式可在 NVENC 启动失败后回退。用 `python scripts/Test-NvencStream.py --software` 核对 SPS、IDR、帧率档位与现有管道；实际桌面可临时设置 `ROMATE_VIDEO_SOFTWARE=1`。 [媒体设计](MEDIA_PIPELINE.md)
+- 0.1.12 的 `software_h264.cpp` 使用系统 Media Foundation。在未写出流头之前，实际桌面模式可在 NVENC 启动失败后回退。用 `python scripts/Test-NvencStream.py --software` 核对 SPS、IDR、帧率档位与现有管道；实际桌面可临时设置 `REMOTE_VIDEO_SOFTWARE=1`。 [媒体设计](MEDIA_PIPELINE.md)
 - 0.1.11 在 `desktop-input.js` 中区分短触、右键和双指缩放。缩放变换后的绘制矩形用于输入映射；无可见文本框的 WebView 输入接收已提交的原生输入法文字并转给 Windows。 [触控回归](TEST_PLAN.md#触控手势)
 - 0.1.10 两端支持本地连接诊断。Android 的 `receiver-stats.js` 处理浏览器计数及路径，`SessionDiagnostics` 渲染并保存最近报告。Windows `HostDiagnostics.cs` 从图形版的有界状态事件生成记录。 [验收](TEST_PLAN.md#连接诊断)
 
-- 0.1.9 已在本机覆盖升级并核对开始菜单入口，Android 内测包与校验文件位于 `out/release/0.1.9`。输入通道用 `focus/<请求号>` 告知 Android Windows 焦点可编辑，`Romate.exe --probe-editable-focus` 提供限时 UI Automation 查询。最终 APK 在模拟器验证原生键盘、文字输入与虚拟右键映射。自动剪贴板复用原授权通道。 [键鼠](TEST_PLAN.md#虚拟键鼠) · [剪贴板](TEST_PLAN.md#文本剪贴板)
+- 0.1.9 已在本机覆盖升级并核对开始菜单入口，Android 内测包与校验文件位于 `out/release/0.1.9`。输入通道用 `focus/<请求号>` 告知 Android Windows 焦点可编辑，`Remote.exe --probe-editable-focus` 提供限时 UI Automation 查询。最终 APK 在模拟器验证原生键盘、文字输入与虚拟右键映射。自动剪贴板复用原授权通道。 [键鼠](TEST_PLAN.md#虚拟键鼠) · [剪贴板](TEST_PLAN.md#文本剪贴板)
 
-- 0.1.4 试用包预置公网信令。Windows 首次打开自动登记，按窗口关闭键收进托盘，从托盘显式退出。服务端的 `ROMATE_AUTO_REGISTER=1` 开启设备号连接。`scripts/Test-SavedDeviceEmulator.py --automatic --relay-udp-port 3478` 使用预置同一信令的 APK 核对密码、申请批准、ID 持久和自动选路。 [部署](DEPLOYMENT.md#账号和设备目录) · [验收](TEST_PLAN.md#已保存设备密码连接)
+- 0.1.4 试用包预置公网信令。Windows 首次打开自动登记，按窗口关闭键收进托盘，从托盘显式退出。服务端的 `REMOTE_AUTO_REGISTER=1` 开启设备号连接。`scripts/Test-SavedDeviceEmulator.py --automatic --relay-udp-port 3478` 使用预置同一信令的 APK 核对密码、申请批准、ID 持久和自动选路。 [部署](DEPLOYMENT.md#账号和设备目录) · [验收](TEST_PLAN.md#已保存设备密码连接)
 - 1080p60 使用 `RMA4` 管道和接收端 Level 4.2 能力声明。复现用 `Test-NvencStream.py --full-hd60`、`TestNVENCFullHDWebRTC` 和 `Test-LanEmulator.py --full-hd60`，120 FPS 真机测量待完成。 [性能](PERFORMANCE.md#2026-12-10-高刷新率)
 - Windows 桌面自动画质用 `RMA5` 传递静止期间省掉的时间。`nvenc_probe.cpp` 按 DXGI 更新和当前画质决定是否编码，`video_track.go` 保持 RTP 时间戳连续。用 `Test-NvencStream.py --idle` 重放可控的静止、变化和手动档序列。 [画质验收](TEST_PLAN.md#会话内画质)
 - 0.1.5 Android 将默认网络变动交给 WebRTC 状态和心跳判断。`Test-ReceiverRecovery.js` 复现健康链路上的地址列表变动，Go 双端测试覆盖无重传心跳失效时的可靠补发和真正断线时的输入释放。用 `Test-LanEmulator.py --loss-seconds 7` 复测原会话恢复。
 - 0.1.5 `RMA6` 将码率与帧率独立传给编码器，Android 会话工具栏自由设置。`Test-LanEmulator.py --full-hd60 --session-ui` 使用实际桌面和 API 35 模拟器复测两个设置、控制模式和全屏旋转。固定密码重连用 `Test-SavedDeviceEmulator.py --automatic --remembered` 检查换密码撤销。 [测试计划](TEST_PLAN.md)
 - 0.1.6 Android 连接前使用 `ConnectionProgress`，首帧后打开全屏。右侧原生面板放会话操作，左上角保留无背景状态信息。固定密码授权随签名应答提前保存。Windows 首页可切换键鼠权限，保留旧配置中的禁用状态。
-- 运行 `Test-NvencStream.py --uhd` 解析实际 4K H.264 SPS 并测量帧率，设置 `ROMATE_TEST_NVENC` 后运行 `TestNVENCUltraHDWebRTC` 验证该媒体路径。使用 `Test-LanEmulator.py --uhd` 测试 Android 接收端是否能按能力协商解码。
+- 运行 `Test-NvencStream.py --uhd` 解析实际 4K H.264 SPS 并测量帧率，设置 `REMOTE_TEST_NVENC` 后运行 `TestNVENCUltraHDWebRTC` 验证该媒体路径。使用 `Test-LanEmulator.py --uhd` 测试 Android 接收端是否能按能力协商解码。
 - `RMA7` 在同一 NVENC 会话中切换分辨率，保持 RTP 时钟与显示器坐标。`displays.go` 借用原呈现回执和输入同步逻辑。用 `Test-NvencStream.py --resolution` 和 `Test-LanEmulator.py --resolution` 分别验证 GPU 码流及接收端，附加 `--resolution-loss` 复测自动调整。 [测试](TEST_PLAN.md#会话内分辨率切换)
 
 - `apps/windows-host/lan/session.go` 管理媒体和数据通道。`input.go` 校验输入、限制速率、处理指针顺序并跟踪按下状态。`input_windows.go` 使用普通交互桌面的 Win32 SendInput 和可关闭的状态窗口。
 - `ControllerActivity`、`SessionAppearance` 与 `desktop-input.js` 提供 Android 连接页、磨砂会话工具、触屏和键盘输入。Android 原生层负责 TLS 固定，网页加载包内资源。
 - 使用 `scripts/Test-LanEmulator.py --desktop` 验证仅观看。追加 `--control` 验证鼠标、键盘文本及模拟器应用意外结束。脚本启动专用 Windows 文本框核对输入。
-- Windows 重打包或路径改变后若出现网络访问弹窗，核对 Romate 主机路径并允许专用网络，详见 [排障](TROUBLESHOOTING.md)。
-- `cmd/romate-signaling` 提供 TLS 会合服务，`internal/rendezvous` 保存 Go 协议实现。Windows `wan.go` 和 Android `WanOffer` 处理跨网邀请。使用 `--signal` 复测本机 HTTPS 连接，使用根目录的 `go test ./...` 检查鉴权、加密和强制 TURN 中继。
+- Windows 重打包或路径改变后若出现网络访问弹窗，核对 Remote 主机路径并允许专用网络，详见 [排障](TROUBLESHOOTING.md)。
+- `cmd/remote-signaling` 提供 TLS 会合服务，`internal/rendezvous` 保存 Go 协议实现。Windows `wan.go` 和 Android `WanOffer` 处理跨网邀请。使用 `--signal` 复测本机 HTTPS 连接，使用根目录的 `go test ./...` 检查鉴权、加密和强制 TURN 中继。
 - Windows `device.go` 和 Android `DeviceProof` 管理本地持久身份。测试脚本在 `--signal` 模式支持 `--device-dir`、`--pair-device` 和 `--expect-revoked`。完成首次绑定、两端应用重启后重连、Windows 撤销后拒绝的模拟器验证。
 - `-accounts-db` 启用账号和设备目录。Windows 用 `-directory` 开启已绑定设备的列表连接，`directory.go` 管理轮询和每次连接的临时密钥。Android `DirectoryInvite` 处理签名与加密种子，`DirectorySessionActivity` 启动原有会话界面。 [构建指南](BUILD_GUIDE.md) · [部署](DEPLOYMENT.md)
 - `apps/windows-host/lan/recovery.go` 与 Android `receiver.js` 管理原会话的短时恢复，键鼠重新启用依赖有序通道同步。脚本 `--loss-seconds` 在隔离模拟器验证短断恢复及长断结束。

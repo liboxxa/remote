@@ -255,7 +255,7 @@ void verifyFixture(const wchar_t* path) {
 }
 
 void usage() {
-    std::cerr << "Usage: romate-probe capture | encoders | fixture <new.mp4> [--allow-hardware]"
+    std::cerr << "Usage: remote-probe capture | encoders | fixture <new.mp4> [--allow-hardware]"
                  " | verify <fixture.mp4>\n";
 }
 }  // namespace

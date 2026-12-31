@@ -23,11 +23,11 @@ $project = (New-Item -ItemType Directory -Path "$dir/apps/android-controller" -F
 $tools = (New-Item -ItemType Directory -Path "$dir/scripts").FullName
 Copy-Item -LiteralPath "$root/apps/android-controller/src" -Destination $project -Recurse
 $manifest = "$project/src/main/AndroidManifest.xml"
-$xml = (Get-Content -LiteralPath $manifest -Raw -Encoding utf8).Replace('<application ', '<application android:debuggable="true" ').Replace('org.romate.probe.sharing', 'org.romate.sharingtest.sharing')
+$xml = (Get-Content -LiteralPath $manifest -Raw -Encoding utf8).Replace('<application ', '<application android:debuggable="true" ').Replace('org.remote.probe.sharing', 'org.remote.sharingtest.sharing')
 [IO.File]::WriteAllText($manifest, $xml)
 # The disposable package and test-only private file avoid putting any
 # invitation on a system clipboard or exposing it to a command line.
-$source = "$project/src/main/java/org/romate/probe/ShareActivity.java"
+$source = "$project/src/main/java/org/remote/probe/ShareActivity.java"
 $activity = Get-Content -LiteralPath $source -Encoding utf8 -Raw
 $begin = $activity.IndexOf('        var clip = ClipData.newPlainText')
 $end = $activity.IndexOf('        Toast.makeText', $begin)
@@ -38,7 +38,7 @@ $write = @'
         } catch (java.io.IOException exception) { throw new IllegalStateException(exception); }
 '@
 [IO.File]::WriteAllText($source, $activity.Substring(0, $begin) + $write + [Environment]::NewLine + $activity.Substring($end))
-$controller = "$project/src/main/java/org/romate/probe/ControllerActivity.java"
+$controller = "$project/src/main/java/org/remote/probe/ControllerActivity.java"
 $code = [IO.File]::ReadAllText($controller)
 $hook = @'
     protected String takeStartupInvitation() {
@@ -67,13 +67,13 @@ if ($RelayOnly) {
 }
 $builder = (Get-Content -LiteralPath "$root/scripts/Build-AndroidProbe.ps1" -Encoding utf8 -Raw).
     Replace('"$PSScriptRoot/Build-AndroidShare.ps1"', '"$PSScriptRoot/../../../scripts/Build-AndroidShare.ps1"').
-    Replace("'link', '-I'", "'link', '--rename-manifest-package', 'org.romate.sharingtest', '-I'").
+    Replace("'link', '-I'", "'link', '--rename-manifest-package', 'org.remote.sharingtest', '-I'").
     Replace('$keystore = Join-Path $output.Parent.FullName ''debug.keystore''', '$keystore = Join-Path "$PSScriptRoot/../../android" ''share-test.keystore''')
-if (!$builder.Contains('org.romate.sharingtest') -or !$builder.Contains('share-test.keystore')) { throw 'Unrecognized test package builder.' }
+if (!$builder.Contains('org.remote.sharingtest') -or !$builder.Contains('share-test.keystore')) { throw 'Unrecognized test package builder.' }
 [IO.File]::WriteAllText("$tools/Build-AndroidProbe.ps1",$builder)
 $apk = & "$tools/Build-AndroidProbe.ps1" -SignalProperties "$dir/test.properties" -IncludeScreenSharing -ShareAbi x86_64
 $result = & "$env:ANDROID_HOME/build-tools/35.0.0/aapt.exe" dump badging $apk
-if ($LASTEXITCODE -or !($result -match "^package: name='org.romate.sharingtest'") -or !($result -match "^application-debuggable")) { throw 'Wrong APK.' }
+if ($LASTEXITCODE -or !($result -match "^package: name='org.remote.sharingtest'") -or !($result -match "^application-debuggable")) { throw 'Wrong APK.' }
 Copy-Item -LiteralPath $apk -Destination "$dir/fixture.apk"
 go build -trimpath -o "$dir/viewer.exe" ./scripts/fixtures/share-viewer
 if ($LASTEXITCODE) { throw 'Test receiver build failed.' }

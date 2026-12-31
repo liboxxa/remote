@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"romate/internal/rendezvous"
+	"remote/internal/rendezvous"
 )
 
 func TestAutomaticRegistrationAndScopedDeviceLinks(t *testing.T) {

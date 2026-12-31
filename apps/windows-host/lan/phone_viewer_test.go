@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"romate/internal/rendezvous"
+	"remote/internal/rendezvous"
 )
 
 func TestPhoneViewerScope(t *testing.T) {
@@ -25,7 +25,7 @@ func TestPhoneViewerScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	pin := rendezvous.SHA256Hex(der)
-	invitation := strings.Replace(room.Code(server.URL, pin), "romate2 ", "romate-view ", 1)
+	invitation := strings.Replace(room.Code(server.URL, pin), "remote2 ", "remote-view ", 1)
 	options := controllerOptions{Signal: server.URL, Certificate: certificate, PhoneInvitation: invitation}
 	viewer, err := prepareWindowsController(context.Background(), options)
 	if err != nil {
@@ -39,6 +39,13 @@ func TestPhoneViewerScope(t *testing.T) {
 	if _, err := viewer.answer(context.Background(), "v=0", 1); err == nil {
 		t.Fatal("phone invite accepted a desktop restart")
 	}
+	previous := options
+	previous.PhoneInvitation = strings.Replace(invitation, "remote-view ", "romate-view ", 1)
+	legacy, err := prepareWindowsController(context.Background(), previous)
+	if err != nil || !legacy.phone || legacy.token != guest || legacy.identity != nil {
+		t.Fatal("legacy invitation did not give the same view-only scope")
+	}
+	legacy.client.HTTP.CloseIdleConnections()
 	for _, wrong := range []string{
 		room.Code(server.URL, pin), invitation + " extra", strings.Replace(invitation, pin, "-", 1),
 		strings.Replace(invitation, pin, strings.Repeat("0", 64), 1),
