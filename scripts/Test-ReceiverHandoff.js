@@ -519,8 +519,11 @@ for (const block of ['transfer', 'picker', 'display', 'cooldown', 'expiry', 'man
     assert.equal(context.acceptableDirect(old, 'relay', 10), false);
     assert.equal(context.acceptableDirect(old, 'direct', null), false);
     const config = context.directConfiguration({ iceTransportPolicy: 'relay' },
-        [{ urls: ['stun:discovery.invalid', 'turns:relay.invalid'], username: 'private' }, { urls: 'turn:relay.invalid' }]);
-    assert.deepEqual(JSON.parse(JSON.stringify(config)), { iceTransportPolicy: 'all', iceServers: [{ urls: ['stun:discovery.invalid'] }] });
+        [{ urls: ['stun:discovery.invalid', 'turns:relay.invalid'], username: 'private' }, { urls: 'turn:relay.invalid' },
+            { urls: ['turn:DISCOVERY.invalid:3478?transport=udp', 'turn:relay.invalid:3478'], credential: 'private' }]);
+    assert.deepEqual(JSON.parse(JSON.stringify(config)), { iceTransportPolicy: 'all',
+        iceServers: [{ urls: ['stun:discovery.invalid'] }, { urls: ['stun:relay.invalid:3478'] }] },
+    'keep a distinct UDP mapping service if the configured STUN service becomes unreachable');
     const { receiver } = fixture();
     Object.assign(receiver, { restartRound: 0, standby: null, preferredRoute: 'udp', directTries: 0, nextDirectCheck: 0 });
     const sample = { ...old, decodedFps: 30, lossPercent: 0, bufferMs: 28, nacksPerSecond: 1 };

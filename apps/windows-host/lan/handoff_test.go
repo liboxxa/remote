@@ -13,13 +13,27 @@ import (
 
 func TestDirectProbeHasNoRelayAllocation(t *testing.T) {
 	servers := []webrtc.ICEServer{
-		{URLs: []string{"turn:relay.invalid", "stun:discovery.invalid"}, Username: "test", Credential: "test"},
+		{URLs: []string{"turn:DISCOVERY.invalid:3478?transport=udp", "stun:discovery.invalid"}, Username: "test", Credential: "test"},
 		{URLs: []string{"turns:relay.invalid:443?transport=tcp"}},
 	}
 	filtered := directServers(servers)
 	if len(filtered) != 1 || !slices.Equal(filtered[0].URLs, []string{"stun:discovery.invalid"}) ||
 		filtered[0].Username != "" || filtered[0].Credential != nil || len(servers[0].URLs) != 2 {
 		t.Fatalf("direct check changed the original configuration or retained relay credentials")
+	}
+}
+
+func TestDirectProbeRetainsDistinctMappingServices(t *testing.T) {
+	servers := []webrtc.ICEServer{
+		{URLs: []string{"turn:relay.invalid:4000", "turn:relay.invalid:3478?transport=udp",
+			"turn:RELAY.invalid", "turns:other.invalid:443?transport=tcp"}, Username: "test", Credential: "test"},
+		{URLs: []string{"stun:discovery.invalid", "stun:relay.invalid:4000", "stuns:secure.invalid"}},
+	}
+	got := directServers(servers)
+	if len(got) != 2 || !slices.Equal(got[0].URLs, servers[1].URLs) ||
+		!slices.Equal(got[1].URLs, []string{"stun:relay.invalid:3478"}) ||
+		got[1].Username != "" || got[1].Credential != nil {
+		t.Fatal("a distinct UDP discovery service was lost, duplicated or received relay credentials")
 	}
 }
 

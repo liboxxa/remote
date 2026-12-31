@@ -17,18 +17,20 @@ import (
 
 const unavailableRoute = "handoff-unavailable/1"
 
-// A direct check must not allocate a second relay. If the service supplies
-// only TURN, keep the same UDP mapping discovery used by Pion on the first
-// connection. Never downgrade a secure transport or copy TURN credentials.
+// Keep each UDP mapping service used by Pion on the first connection.
+// An explicit STUN endpoint may become unreachable on the new network.
+// A direct check never allocates another relay or copies TURN credentials.
 func directServers(servers []webrtc.ICEServer) []webrtc.ICEServer {
 	var result []webrtc.ICEServer
 	var fallback []string
+	explicit := make(map[string]bool)
 	for _, server := range servers {
 		var urls []string
 		for _, url := range server.URLs {
 			scheme, _, _ := strings.Cut(url, ":")
 			if strings.EqualFold(scheme, "stun") || strings.EqualFold(scheme, "stuns") {
 				urls = append(urls, url)
+				explicit[icegather.UDPBindingURL(url)] = true
 			} else if mapped := icegather.UDPBindingURL(url); mapped != "" && !slices.Contains(fallback, mapped) {
 				fallback = append(fallback, mapped)
 			}
@@ -37,8 +39,9 @@ func directServers(servers []webrtc.ICEServer) []webrtc.ICEServer {
 			result = append(result, webrtc.ICEServer{URLs: urls})
 		}
 	}
-	if len(result) == 0 && len(fallback) > 0 {
-		return []webrtc.ICEServer{{URLs: fallback}}
+	fallback = slices.DeleteFunc(fallback, func(url string) bool { return explicit[url] })
+	if len(fallback) > 0 {
+		result = append(result, webrtc.ICEServer{URLs: fallback})
 	}
 	return result
 }

@@ -147,13 +147,11 @@ function directConfiguration(previous, servers) {
     const iceServers = servers.map(server => ({
         urls: [].concat(server.urls).filter(url => /^stuns?:/i.test(url))
     })).filter(server => server.urls.length);
-    // A UDP TURN endpoint can also answer STUN Binding requests. A network
-    // change must not leave a TURN-only installation probing private IPs
-    // alone. Do not allocate a relay or send the issuer's TURN credentials.
-    if (!iceServers.length) {
-        const fallback = new Set(servers.flatMap(server => server.urls).map(udpBindingURL).filter(Boolean));
-        if (fallback.size) iceServers.push({ urls: [...fallback] });
-    }
+    // Discovery can fail on a different network. Keep distinct UDP
+    // alternatives, without credentials or a second TURN allocation.
+    const fallback = new Set(servers.flatMap(server => server.urls).map(udpBindingURL).filter(Boolean));
+    for (const server of iceServers) for (const url of server.urls) fallback.delete(udpBindingURL(url));
+    if (fallback.size) iceServers.push({ urls: [...fallback] });
     return { ...previous, iceServers, iceTransportPolicy: 'all' };
 }
 

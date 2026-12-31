@@ -59,6 +59,7 @@ type natTrial struct {
 	outage, answerDelay                     time.Duration
 	offerRelay, hostRelay, wantRelay, probe bool
 	turnOnly                                bool
+	silentDiscovery                         bool
 	loseFirstBinding                        bool
 	hostNAT, controllerNAT                  vnet.NATType
 }
@@ -67,6 +68,12 @@ func TestDirectProbeWithOnlyUDPTURN(t *testing.T) {
 	restricted := vnet.NATType{FilteringBehavior: vnet.EndpointAddrPortDependent}
 	runNATTrial(t, natTrial{hostNAT: restricted, controllerNAT: restricted, hostRelay: true, offerRelay: true,
 		outage: time.Minute, answerDelay: 100 * time.Millisecond, wantRelay: true, probe: true, turnOnly: true})
+}
+
+func TestDirectProbeWhenSTUNServiceStopsResponding(t *testing.T) {
+	restricted := vnet.NATType{FilteringBehavior: vnet.EndpointAddrPortDependent}
+	runNATTrial(t, natTrial{hostNAT: restricted, controllerNAT: restricted, hostRelay: true, offerRelay: true,
+		outage: time.Minute, answerDelay: 100 * time.Millisecond, wantRelay: true, probe: true, silentDiscovery: true})
 }
 
 func TestOnlyUDPTURNRecoversLostBinding(t *testing.T) {
@@ -171,6 +178,12 @@ func runNATTrial(t *testing.T, trial natTrial) {
 		settings.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
 		settings.SetNet(node)
 		servers := []webrtc.ICEServer{{URLs: []string{"stun:" + stunIP + ":3478"}}}
+		if probe && trial.silentDiscovery {
+			// The preferred discovery endpoint is silent. Only the UDP
+			// relay's Binding service still responds after the network change.
+			servers[0].URLs[0] = "stun:" + stunIP + ":3479"
+			settings.SetSTUNGatherTimeout(850 * time.Millisecond)
+		}
 		if trial.turnOnly {
 			servers = nil
 		}

@@ -12,13 +12,13 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
-var udpTURN = regexp.MustCompile(`(?i)^turn:([a-z0-9.-]+|\[[0-9a-f:.]+\])(:[0-9]{1,5})?(\?transport=udp)?$`)
+var udpService = regexp.MustCompile(`(?i)^(turn|stun):([a-z0-9.-]+|\[[0-9a-f:.]+\])(:[0-9]{1,5})?(\?transport=udp)?$`)
 
-// UDPBindingURL keeps the issuer's UDP endpoint for a STUN-only check.
+// UDPBindingURL normalizes the issuer's UDP endpoint for a STUN-only check.
 // Pion also gathers a server-reflexive candidate from these URLs during
 // normal ICE. Do not downgrade TURN/TCP, TLS or DTLS to a plaintext probe.
 func UDPBindingURL(raw string) string {
-	if !udpTURN.MatchString(raw) {
+	if !udpService.MatchString(raw) {
 		return ""
 	}
 	uri, err := stun.ParseURI(strings.ToLower(raw))

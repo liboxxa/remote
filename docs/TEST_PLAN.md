@@ -8,7 +8,9 @@
 
 Windows 的 `--synthetic --playout-network switches` 也支持 `--frame-trace <新的 JSON 文件>`，一并记录切档时刻、首次目标宽度、各帧耗时、按松连续性。该场景的高频操作不重复使用图案，不搭配 `--feedback-encoder`。
 
-## 无独立 STUN 的首次协商和回直连
+## 无独立 STUN 或独立 STUN 失效时的首次协商和回直连
+
+`TestDirectProbeWhenSTUNServiceStopsResponding` 在已有中继上模拟首选映射服务静默，保留不同端口的 UDP TURN。两侧仍需取得映射、建立直连并验证两条路径的数据回声。同名不同大小写、隐式和显式默认端口只保留一份新增端点。
 
 运行 `go test ./apps/windows-host/lan -count=3 -v -run 'Test(DirectProbe|OnlyUDP|.*NATPunch|BothEndpointsGatherTURN|IPv6|AnswerPeerWithSilent|GatherProxied|TURNProxy|Handoff)'`，以及 `node scripts/Test-ReceiverHandoff.js` 和 `node scripts/Test-ReceiverRecovery.js`。核对只丢首次地址发现时能取得映射，双端仅使用 UDP TURN 且直连恢复时原中继和新直连都能收到回声。检查独立 STUN 优先、IPv6、重复地址、越界端口、强制中继、无明文降级、双对称 NAT 的中继回退及旧路径回收。首个检查不发任何流量到虚拟网络之外，静默端点用例使用本机回环。
 
