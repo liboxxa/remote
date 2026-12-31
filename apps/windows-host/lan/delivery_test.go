@@ -12,6 +12,7 @@ import (
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 	"github.com/pion/sdp/v3"
+	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media"
 )
 
@@ -166,12 +167,12 @@ func TestFrameFlightDoesNotSpendOldCreditTwice(t *testing.T) {
 	first := burstReport(m, now, 7, 0, 600)
 	stale := burstReport(m, now, 3, 0, 600)
 	second := burstReport(m, now, 2, 0, 600)
-	if m.waitForReport(now) != nil {
+	if m.waitForReport(now, 82) != nil {
 		t.Fatal("startup blocked before receiving any transport feedback")
 	}
 	m.feedback(first, now)
 	later := burstReport(m, now, 96, 0, 600)
-	wait := m.waitForReport(now)
+	wait := m.waitForReport(now, 82)
 	if wait == nil {
 		t.Fatal("unconfirmed video train did not wait")
 	}
@@ -181,10 +182,10 @@ func TestFrameFlightDoesNotSpendOldCreditTwice(t *testing.T) {
 	default:
 		t.Fatal("short valid report did not wake video")
 	}
-	wait = m.waitForReport(now)
+	wait = m.waitForReport(now, 82)
 	before := m.seenBytes
 	m.feedback(stale, now)
-	if wait == nil || m.seenBytes != before || m.waitForReport(now) != wait {
+	if wait == nil || m.seenBytes != before || m.waitForReport(now, 82) != wait {
 		t.Fatal("stale TWCC moved the acknowledged position")
 	}
 	p := newFramePacer(m, now, time.Second/30, 300, false)
@@ -193,22 +194,22 @@ func TestFrameFlightDoesNotSpendOldCreditTwice(t *testing.T) {
 	if p.boundFlight(ctx) != context.Canceled {
 		t.Fatal("disconnect did not cancel the flight guard")
 	}
-	if m.waitForReport(now.Add(500*time.Millisecond)) != nil {
+	if m.waitForReport(now.Add(500*time.Millisecond), 82) != nil {
 		t.Fatal("stopped feedback held the video indefinitely")
 	}
 	m.feedback(later, now)
-	if m.waitForReport(now) != nil {
+	if m.waitForReport(now, 82) != nil {
 		t.Fatal("a fully received frame should unblock the writer")
 	}
 	burstReport(m, now, 96, 0, 600)
-	wait = m.waitForReport(now)
+	wait = m.waitForReport(now, 82)
 	m.reset()
 	select {
 	case <-wait:
 	default:
 		t.Fatal("changing paths did not wake the sender")
 	}
-	if m.waitForReport(now) != nil || m.seenBytes != 0 || m.sentBytes != 0 {
+	if m.waitForReport(now, 82) != nil || m.seenBytes != 0 || m.sentBytes != 0 {
 		t.Fatal("carried flight state across paths")
 	}
 }
@@ -221,14 +222,14 @@ func TestDrainHighRateTailAfterCollapse(t *testing.T) {
 			m.observe(15000, now.Add(-200*time.Millisecond))
 		}
 		m.observe(570, now.Add(-100*time.Millisecond))
-		if m.waitForReport(now) != nil || m.kbps != 15000 {
+		if m.waitForReport(now, 82) != nil || m.kbps != 15000 {
 			t.Fatal("one slow train consumed the whole flight allowance")
 		}
 		m.observe(610, now)
 		return m
 	}
 	m := newMeter()
-	wait := m.waitForReport(now)
+	wait := m.waitForReport(now, 82)
 	if wait == nil || m.flightWindow(now) != 610*32 || m.fileHeadroom(now, 1024) {
 		t.Fatal("old fast allowance survived a confirmed collapse")
 	}
@@ -242,11 +243,11 @@ func TestDrainHighRateTailAfterCollapse(t *testing.T) {
 	if p.boundFlight(ctx) != nil {
 		t.Fatal("a cursor-sized update waited on the video queue")
 	}
-	if m.waitForReport(now.Add(480*time.Millisecond)) != nil {
+	if m.waitForReport(now.Add(480*time.Millisecond), 82) != nil {
 		t.Fatal("stale feedback stalled the sender")
 	}
 	m.seenAt = now.Add(1500 * time.Millisecond)
-	if m.waitForReport(m.seenAt) != nil || !m.fileHeadroom(m.seenAt, 1024) {
+	if m.waitForReport(m.seenAt, 82) != nil || !m.fileHeadroom(m.seenAt, 1024) {
 		t.Fatal("temporary drain persisted on a steady slow path")
 	}
 	m.reset()
@@ -262,12 +263,12 @@ func TestDrainHighRateTailAfterCollapse(t *testing.T) {
 	for i := range 5 {
 		m.observe(9000, now.Add(time.Duration(i+1)*30*time.Millisecond))
 	}
-	if !m.drainUntil.IsZero() || m.waitForReport(now.Add(150*time.Millisecond)) != nil {
+	if !m.drainUntil.IsZero() || m.waitForReport(now.Add(150*time.Millisecond), 82) != nil {
 		t.Fatal("confirmed recovery remained throttled")
 	}
 	m = newMeter()
 	m.seenBytes = 34 * 1024
-	if m.waitForReport(now) != nil {
+	if m.waitForReport(now, 82) != nil {
 		t.Fatal("video did not resume as the old tail drained")
 	}
 }
@@ -297,7 +298,7 @@ func TestFlightProgressWithHolesDoesNotUpgradeLink(t *testing.T) {
 	fb.PacketChunks = []rtcp.PacketStatusChunk{&rtcp.RunLengthChunk{RunLength: 100, PacketStatusSymbol: 2}}
 	fb.RecvDeltas[1].Delta = -6000
 	m.feedback(fb, now.Add(time.Millisecond))
-	if m.waitForReport(now.Add(time.Millisecond)) != nil || m.count != 0 || !m.fastReport.IsZero() {
+	if m.waitForReport(now.Add(time.Millisecond), 82) != nil || m.count != 0 || !m.fastReport.IsZero() {
 		t.Fatal("reordered feedback blocked progress or upgraded capacity")
 	}
 	m.reset()
@@ -317,14 +318,14 @@ func TestFlightInteractiveBudgetExpires(t *testing.T) {
 	q.delay.queued(110, 7)
 	q.lastFeedback = now
 	frame := videoFrameInfo{resolution: 1, encoderTimed: true}
-	if q.encoderLimit(frame, 45000, now) != limitCode(2500) || m.waitForReport(now) == nil {
+	if q.encoderLimit(frame, 45000, now) != limitCode(2500) || m.waitForReport(now, 82) == nil {
 		t.Fatal("interactive path let too many bytes through")
 	}
-	if m.waitForReport(now.Add(1100*time.Millisecond)) != nil {
+	if m.waitForReport(now.Add(1100*time.Millisecond), 82) != nil {
 		t.Fatal("stale pressure")
 	}
 	q.detailUntil = now.Add(time.Second)
-	if q.controlFlight(now) != longFlightBytes || m.waitForReport(now) != nil {
+	if q.controlFlight(now) != longFlightBytes || m.waitForReport(now, 82) != nil {
 		t.Fatal("zoom cannot request ordinary detail")
 	}
 	q.detailUntil = time.Time{}
@@ -359,9 +360,192 @@ func TestFlightHeadroomRequiresRecentShortDelivery(t *testing.T) {
 		m.observe(tc.rate, now)
 		m.observe(tc.rate, now)
 		burstReport(m, now, tc.size, 0, 1000)
-		if (m.waitForReport(now) != nil) != tc.blocked {
+		if (m.waitForReport(now, 82) != nil) != tc.blocked {
 			t.Errorf("unexpected credit on %d kbps, delay %s", tc.rate, tc.delay)
 		}
+	}
+}
+
+func TestOneShortRefreshCannotFundALargePicture(t *testing.T) {
+	now := time.Now()
+	m := &deliveryMeter{sequence: 301, kbps: 55000, updated: now, cleanUntil: now.Add(time.Second),
+		seenAt: now, sentBytes: 81 * 1024, refresh: refreshCredit{window: 128 * 1024, at: now}}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, tc := range []struct {
+		packets int
+		want    error
+	}{
+		{82, nil}, {96, nil}, {97, context.Canceled}, {146, context.Canceled}, {320, context.Canceled},
+	} {
+		pacer := newFramePacer(m, now, time.Second/30, tc.packets, false)
+		if got := pacer.boundFlight(ctx); got != tc.want {
+			t.Fatalf("%d packets: got %v, want %v", tc.packets, got, tc.want)
+		}
+	}
+	m.fastReport = now
+	pacer := newFramePacer(m, now, time.Second/60, 320, false)
+	if pacer.boundFlight(ctx) != nil {
+		t.Fatal("short local delivery lost its normal headroom")
+	}
+}
+
+func TestConfirmedMidrangeDeliveryClearsResizeWithoutInflatingEncoder(t *testing.T) {
+	const modes = videoIndependent | videoResize | videoFullHD | videoHighRefresh
+	for _, scenario := range []string{"clean", "no-decode", "late", "slow", "stale", "gap", "holes", "queued", "file",
+		"relay-stream", "reset", "all-lost", "bad-delta", "reordered", "slowing", "busy-decoder", "busy-path"} {
+		t.Run(scenario, func(t *testing.T) {
+			m := &deliveryMeter{sequence: 65521}
+			q := newVideoQuality()
+			q.delivery = m
+			q.settingsFrame(2, 2, modes)
+			at := time.Unix(400, 0)
+			q.command("profile/3/4/2", at)
+			switch scenario {
+			case "no-decode":
+			case "relay-stream":
+				q.command("net/0/43/12/0/0/90/s", at)
+			default:
+				q.command("net/0/43/12/0/0/90", at)
+			}
+			at = at.Add(qualityCadence)
+			for i := range 3 {
+				if i == 2 && scenario == "gap" {
+					m.record(7, 1050, at)
+				}
+				delta := int64(250)
+				if i == 2 && scenario == "queued" || scenario == "slow" {
+					delta = 1250
+				}
+				fb := burstReport(m, at, 36, 200*time.Microsecond, delta)
+				at = at.Add(60 * time.Millisecond)
+				if i == 2 && scenario == "late" {
+					at = at.Add(45 * time.Millisecond)
+				}
+				m.feedback(fb, at)
+				q.controlFlight(at)
+				if i < 2 && m.pictureWindow(at, 82) != longFlightBytes {
+					t.Fatal("too few complete reports")
+				}
+			}
+			switch scenario {
+			case "stale":
+				at = at.Add(350 * time.Millisecond)
+			case "all-lost", "bad-delta", "reordered", "slowing":
+				fb := burstReport(m, at, 28, 200*time.Microsecond, 250)
+				switch scenario {
+				case "all-lost":
+					fb.RecvDeltas = nil
+				case "bad-delta":
+					fb.RecvDeltas[0] = nil
+				case "reordered":
+					fb.RecvDeltas[3].Delta = -250
+				case "slowing":
+					for i := range fb.RecvDeltas {
+						fb.RecvDeltas[i].Delta = 500
+					}
+				}
+				at = at.Add(52 * time.Millisecond)
+				m.feedback(fb, at)
+			case "busy-decoder":
+				q.command("net/0/41/15/0/0/802", at)
+			case "busy-path":
+				q.command("net/0/41/15/2/0/120", at)
+			case "holes":
+				fb := burstReport(m, at, 30, 200*time.Microsecond, 250)
+				fb.PacketChunks = []rtcp.PacketStatusChunk{&rtcp.RunLengthChunk{RunLength: 30}}
+				fb.RecvDeltas = fb.RecvDeltas[:25]
+				at = at.Add(55 * time.Millisecond)
+				m.feedback(fb, at)
+			case "file":
+				m.noteFileTraffic(at, 1024, 1024)
+			case "reset":
+				q.resetPathFeedback()
+			}
+			window := m.pictureWindow(at, 82)
+			if scenario != "clean" {
+				if window > longFlightBytes {
+					t.Fatalf("gave extra credit after %s: %d", scenario, window)
+				}
+				return
+			}
+			if window < 108*1024 || window > 144*1024 {
+				t.Fatalf("no bounded room for a confirmed 96 KB desktop refresh: %d", window)
+			}
+			if q.controlFlight(at) != longFlightBytes {
+				t.Fatal("transient credit increased the sustained encoder budget")
+			}
+		})
+	}
+}
+
+func TestShortWANRefreshAfterAlternatingBatches(t *testing.T) {
+	for _, scenario := range []string{"first", "middle", "last", "small", "one-burst", "one-middle", "one-last",
+		"local-tcp", "remote-tcp", "file-start", "old-estimate", "incomplete", "queue"} {
+		t.Run(scenario, func(t *testing.T) {
+			at := time.Unix(1000, 0)
+			m := &deliveryMeter{sequence: 65513}
+			// A quiet scene can still have a fresh, high train estimate.
+			m.observe(53000, at.Add(-100*time.Millisecond))
+			m.observe(53000, at.Add(-50*time.Millisecond))
+			m.decodedCleanly(at, true)
+			counts := []int{24, 24, 2}
+			switch scenario {
+			case "first":
+				counts = []int{1, 38, 15}
+			case "middle":
+				counts = []int{32, 2, 22}
+			case "one-burst":
+				counts = []int{80, 1, 2}
+			case "one-middle":
+				counts = []int{1, 80, 2}
+			case "one-last":
+				counts = []int{1, 2, 80}
+			case "small":
+				counts = []int{13, 12, 13}
+			}
+			for i, count := range counts {
+				fb := burstReport(m, at, count, 150*time.Microsecond, 250)
+				for j := 1; j < count; j += 2 {
+					fb.RecvDeltas[j].Delta = 0
+				}
+				at = at.Add(63 * time.Millisecond)
+				if i == 2 {
+					// One sparse report often arrives just behind the
+					// receiver's 60 ms batching timer.
+					at = at.Add(20 * time.Millisecond)
+					if scenario == "queue" {
+						fb.RecvDeltas[1].Delta = 15000
+					}
+					if scenario == "incomplete" {
+						fb.PacketStatusCount++
+					}
+				}
+				m.feedback(fb, at)
+			}
+			switch scenario {
+			case "local-tcp":
+				m.observeRelay(webrtc.ICECandidateStats{CandidateType: webrtc.ICECandidateTypeRelay, RelayProtocol: "tcp"}, at)
+			case "remote-tcp":
+				m.remoteRelay(true, at)
+			case "old-estimate":
+				m.updated = at.Add(-time.Second)
+			case "file-start":
+				m.sentBytes = m.seenBytes + 56*1024
+				if m.fileHeadroom(at, 2048) {
+					t.Fatal("a new file consumed headroom intended for video")
+				}
+				return
+			}
+			got := m.pictureWindow(at, 82)
+			if scenario == "first" || scenario == "middle" || scenario == "last" {
+				if got < 120*1024 || got > 144*1024 {
+					t.Fatalf("alternating reports stalled a 96 KB refresh plus 24 KB in flight: %d, kbps=%d", got, m.kbps)
+				}
+			} else if got != longFlightBytes {
+				t.Fatalf("unexpected refresh allowance: %d", got)
+			}
+		})
 	}
 }
 
@@ -456,7 +640,7 @@ func TestFlightAtHighRefreshRemainsBounded(t *testing.T) {
 	oversized := burstReport(m, now, maxFeedbackPackets+1, 0, 0)
 	oversized.PacketChunks = []rtcp.PacketStatusChunk{&rtcp.RunLengthChunk{RunLength: maxFeedbackPackets + 1, PacketStatusSymbol: 1}}
 	m.feedback(oversized, now)
-	if before != m.seenBytes || m.waitForReport(now) == nil {
+	if before != m.seenBytes || m.waitForReport(now, 82) == nil {
 		t.Fatal("oversized receipt credited a new burst")
 	}
 }

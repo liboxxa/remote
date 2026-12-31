@@ -519,6 +519,9 @@ func (q *videoQuality) command(command string, now time.Time) {
 		q.delivery.limitPlayout(now, q.budget.playout.ceiling())
 		light := q.budget.observeLoad(now, q.delay, loss, rtt, buffer, nacks)
 		q.delivery.remoteRelay(len(samples) == 7, now)
+		q.delivery.decodedCleanly(now, len(samples) == 6 && loss == 0 && rtt >= 0 && rtt <= 65 &&
+			buffer >= 0 && buffer <= 80 && nacks == 0 && dropped >= 0 && dropped <= 10 && load >= 0 && load < 600 &&
+			q.stallCap == nil && !q.budget.guard.active && q.budget.playout.ceiling() == 0)
 		if load >= 900 && dropped >= 250 && loss <= 3 && rtt >= 0 && rtt <= 80 &&
 			buffer >= 0 && buffer <= 100 && nacks >= 0 && nacks < 12 {
 			q.decoderOverruns = min(2, q.decoderOverruns+1)

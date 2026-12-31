@@ -30,6 +30,8 @@ type deliveryMeter struct {
 	sentBytes, seenBytes uint64
 	seenAt, fastReport   time.Time
 	batch                receiptBatch
+	refresh              refreshCredit
+	cleanUntil           time.Time
 	repairUntil          time.Time
 	repairHold           time.Time
 	protection           protectionBudget
@@ -42,6 +44,56 @@ type deliveryMeter struct {
 	advance              chan struct{}
 	tail                 pendingTrain
 	kbps                 int
+}
+
+// A clean path can still spend an entire feedback round in the middle
+// of an IDR. Require three contiguous, prompt reports and actual bytes
+// before temporarily admitting a larger picture. A partial report,
+// queue growth or a discontinuity starts the proof over.
+type refreshCredit struct {
+	at                    time.Time
+	next                  uint16
+	count                 int
+	bytes, before, window uint64
+}
+
+const minRefreshKbps = 18000
+
+func (prev refreshCredit) observe(first, last sentPacket, elapsed int64, now time.Time) refreshCredit {
+	if now.Sub(last.at) > 90*time.Millisecond ||
+		time.Duration(elapsed)*time.Microsecond > last.at.Sub(first.at)+12*time.Millisecond {
+		return refreshCredit{}
+	}
+	c := refreshCredit{at: now, next: last.seq + 1, count: 1}
+	c.bytes = last.through - first.through + uint64(first.bytes) + 64
+	if first.seq != prev.next || now.Sub(prev.at) > 160*time.Millisecond {
+		return c
+	}
+	c.count = min(3, prev.count+1)
+	c.before = prev.bytes
+	// At 24 FPS, a report can contain only an unchanged picture.
+	// Permit one small batch between real deliveries, never a single
+	// large picture followed by two nearly empty reports.
+	if c.count == 3 {
+		total := c.bytes + prev.bytes + prev.before
+		middle := total - max(c.bytes, prev.bytes, prev.before) - min(c.bytes, prev.bytes, prev.before)
+		if total >= 40*1024 && middle >= 12*1024 {
+			c.window = min(144*1024, (c.bytes+prev.bytes)*3/2)
+		}
+	}
+	return c
+}
+
+func (m *deliveryMeter) decodedCleanly(now time.Time, clean bool) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.cleanUntil = time.Time{}
+	if clean {
+		m.cleanUntil = now.Add(2 * time.Second)
+	}
 }
 
 // A slow link can deliver fewer than four packets between two TWCC
@@ -166,8 +218,12 @@ func (m *deliveryMeter) recordMedia(stamp uint32, size int, now time.Time) (uint
 // nothing about the link's capacity. Only use complete, locally matched reports.
 func (m *deliveryMeter) feedback(fb *rtcp.TransportLayerCC, now time.Time) {
 	n := len(fb.RecvDeltas)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	// Fail closed even for an empty, malformed or unmatched report.
+	refresh := m.refresh
+	m.refresh = refreshCredit{}
 	if n == 0 || n > maxFeedbackPackets || int(fb.PacketStatusCount) != n || fb.ReferenceTime >= 1<<24 {
-		m.mu.Lock()
 		m.tail = pendingTrain{}
 		m.notePartialReceipt(fb, now)
 		// Parity for a short local group is ineffective across a larger
@@ -179,11 +235,8 @@ func (m *deliveryMeter) feedback(fb *rtcp.TransportLayerCC, now time.Time) {
 				m.holdRepair(now)
 			}
 		}
-		m.mu.Unlock()
 		return
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	var first, prev sentPacket
 	var elapsed int64
 	var train packetTrain
@@ -263,6 +316,9 @@ func (m *deliveryMeter) feedback(fb *rtcp.TransportLayerCC, now time.Time) {
 	// must not undo newer credit. It need not contain a rate sample.
 	if prev.through > m.seenBytes && !now.Before(m.seenAt) {
 		m.noteBatch(first, prev, elapsed, now)
+		if !reordered && (rate == 0 || rate >= minRefreshKbps) {
+			m.refresh = refresh.observe(first, prev, elapsed, now)
+		}
 		m.seenBytes, m.seenAt = prev.through, now
 		if now.Sub(prev.at) <= 35*time.Millisecond {
 			m.fastReport = now
@@ -393,6 +449,26 @@ func (m *deliveryMeter) flightWindow(now time.Time) uint64 {
 	return window
 }
 
+// Let a normal desktop refresh finish in one round. A larger frame can
+// outlive the estimate that allowed it to start. Use the original limit
+// for that entire frame, even when only a few packets remain. At this
+// track's MTU 96 packets cover roughly 110 KiB of encoded video.
+// Caller holds m.mu.
+func (m *deliveryMeter) pictureWindow(now time.Time, packets int) uint64 {
+	window := m.flightWindow(now)
+	if packets > 0 && packets <= 96 && window == longFlightBytes &&
+		now.Before(m.cleanUntil) && now.Sub(m.refresh.at) < 180*time.Millisecond &&
+		m.kbps >= minRefreshKbps && now.Sub(m.updated) < 350*time.Millisecond &&
+		!now.Before(m.protection.localStream) && !now.Before(m.protection.remoteStream) &&
+		(m.playoutKbps == 0 || !now.Before(m.playoutUntil)) {
+		window = max(window, m.refresh.window)
+		if m.refresh.window > 0 && m.kbps >= 40000 {
+			window = max(window, 128*1024)
+		}
+	}
+	return window
+}
+
 // A file must leave room for the next picture. SCTP receipts do not
 // grant video delivery credit and never become transport-CC samples.
 func (m *deliveryMeter) fileHeadroom(now time.Time, limit uint64) bool {
@@ -419,11 +495,11 @@ func (m *deliveryMeter) noteFileTraffic(now time.Time, bytes int, outstanding ui
 	m.fileUntil = now.Add(360 * time.Millisecond)
 }
 
-func (m *deliveryMeter) waitForReport(now time.Time) <-chan struct{} {
+func (m *deliveryMeter) waitForReport(now time.Time, packets int) <-chan struct{} {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.seenAt.IsZero() || now.Sub(m.seenAt) >= 480*time.Millisecond ||
-		(m.kbps < 3000 && !now.Before(m.drainUntil)) || m.sentBytes-m.seenBytes < m.flightWindow(now) {
+		(m.kbps < 3000 && !now.Before(m.drainUntil)) || m.sentBytes-m.seenBytes < m.pictureWindow(now, packets) {
 		return nil
 	}
 	if m.advance == nil {
@@ -591,6 +667,7 @@ func (m *deliveryMeter) reset() {
 	m.holes = lossReports{}
 	m.sentBytes, m.seenBytes = 0, 0
 	m.seenAt, m.fastReport = time.Time{}, time.Time{}
+	m.refresh, m.cleanUntil = refreshCredit{}, time.Time{}
 	m.batch = receiptBatch{}
 	m.repairUntil = time.Time{}
 	m.repairHold = time.Time{}

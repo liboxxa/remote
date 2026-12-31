@@ -322,14 +322,14 @@ func TestFilePacingUsesFreshStorageReceipts(t *testing.T) {
 		t.Fatal("SCTP flight limit not independent of burst")
 	}
 	m := &deliveryMeter{kbps: 15000, seenAt: now, sentBytes: 44 * 1024}
-	if m.fileHeadroom(now, 12*packet) || !m.fileHeadroom(now, packet) || m.waitForReport(now) != nil {
+	if m.fileHeadroom(now, 12*packet) || !m.fileHeadroom(now, packet) || m.waitForReport(now, 82) != nil {
 		t.Fatal("file traffic did not give priority to video")
 	}
 	m.noteFileTraffic(now, 2000, 12*packet)
 	if m.protection.debt == 0 || m.sentBytes != 44*1024 || m.seenBytes != 0 {
 		t.Fatal("file data modified TWCC receipts or escaped the repair budget")
 	}
-	if m.waitForReport(now) == nil || m.waitForReport(now.Add(400*time.Millisecond)) != nil {
+	if m.waitForReport(now, 82) == nil || m.waitForReport(now.Add(400*time.Millisecond), 82) != nil {
 		t.Fatal("stale or absent SCTP pressure on a long path")
 	}
 	m.seenBytes = 10 * 1024
@@ -338,7 +338,7 @@ func TestFilePacingUsesFreshStorageReceipts(t *testing.T) {
 	}
 	m.seenBytes = 0
 	m.fastReport = now
-	if m.waitForReport(now) != nil {
+	if m.waitForReport(now, 82) != nil {
 		t.Fatal("reduced a local media window")
 	}
 	m.reset()

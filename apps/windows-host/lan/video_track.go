@@ -232,7 +232,7 @@ func (p *framePacer) boundFlight(ctx context.Context) error {
 		if !now.Before(p.deadline) {
 			return nil
 		}
-		advance := p.meter.waitForReport(now)
+		advance := p.meter.waitForReport(now, p.packets)
 		if advance == nil {
 			return nil
 		}
