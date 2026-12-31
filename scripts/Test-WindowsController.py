@@ -79,6 +79,26 @@ def verify_playout(work, profile):
     return rows
 
 
+def verify_hover(work):
+    trial = json.loads((work / "viewer/hover.json").read_text(encoding="utf-8-sig"))
+    rows = [row.split(" ", 2) for row in (work / "playout.log").read_text(encoding="utf-8").splitlines()]
+
+    def labels(label):
+        return [int(v.strip("[]")) for _, kind, v in rows if label == kind]
+
+    applied, upstream, downstream = labels("move"), labels("lostMove"), labels("lostCursor")
+    replies = trial["replies"]
+    print("Hover accepted", len(applied), "uplink lost", len(upstream), "return lost", len(downstream), flush=True)
+    for i, label in enumerate(("clean", "up", "down", "both")):
+        times = [v for v in replies[i::4] if v is not None]
+        print("Hover returns", label, len(times), times, flush=True)
+    if (not trial["ready"] or len(trial["starts"]) != 24 or len(replies) != 24 or
+            applied != list(range(1, 25)) or any(x is None or x < 0 or x > 400 for x in replies) or
+            upstream != list(range(2, 25, 2)) or downstream != [n for n in range(1, 25) if (n - 1) & 2] or
+            any(kind in ("tap", "paused", "key") for _, kind, _ in rows)):
+        raise RuntimeError("missing, repeated or stale synthetic mouse hover")
+
+
 def verify_switches(work):
     trial = json.loads((work / "viewer/switches.json").read_text(encoding="utf-8-sig"))
     rows = [row.split(" ", 2) for row in (work / "playout.log").read_text(encoding="utf-8").splitlines()]
@@ -317,8 +337,8 @@ def main():
     parser.add_argument("--files", action="store_true", help="test file offers and received data in a temporary folder")
     parser.add_argument("--large-file", action="store_true", help="transfer more than 128 MiB in both directions with inert input")
     parser.add_argument("--file-network", choices=("deep", "cliff", "random", "wifi"), help="shape only the synthetic host's network")
-    parser.add_argument("--playout-network", choices=("bucket", "cleanbucket", "loss8", "clear", "switches"),
-                        help="check Full HD playout on a synthetic 8 Mbps path or switch settings on a 55 Mbps path")
+    parser.add_argument("--playout-network", choices=("bucket", "cleanbucket", "loss8", "clear", "switches", "hover"),
+                        help="test playout or hover loss on a synthetic 8 Mbps path, or switch settings on a 55 Mbps path")
     parser.add_argument("--frame-trace", type=Path, help="write matched synthetic playout timings to a new JSON file")
     parser.add_argument("--feedback-encoder", type=Path, help="isolated marker encoder built with -EncoderOnly -Scene Native")
     parser.add_argument("--wall", action="store_true", help="run two isolated hosts in the same WebView2 controller process")
@@ -344,6 +364,8 @@ def main():
     parser.add_argument("--address", type=ipaddress.IPv4Address, help="private interface for the restricted TURN fixture")
     parser.add_argument("--relay", type=Path, default=ROOT / "out/windows/Release/remote-test-turn.exe")
     args = parser.parse_args()
+    if args.frame_trace and args.playout_network == "hover":
+        parser.error("hover measures mouse reports and does not produce a frame trace")
     if args.frame_trace and (not args.playout_network or args.frame_trace.exists()):
         parser.error("--frame-trace requires --playout-network and an unused output filename")
     if args.feedback_encoder and (not args.frame_trace or not args.feedback_encoder.is_file() or
@@ -443,7 +465,7 @@ def main():
             if args.synthetic:
                 from weak_link import WeakLink
                 profile = args.file_network or args.route_network or args.playout_network
-                if profile in ("clear", "switches"):
+                if profile in ("clear", "switches", "hover"):
                     profile = "lan"
                 lab = WeakLink(profile or "lan", feedback=bool(args.feedback_encoder))
                 if args.playout_network:
@@ -452,6 +474,8 @@ def main():
                     lab.environment.update(REMOTE_TEST_PLAYOUT="1", REMOTE_TEST_NORMAL="8000",
                                            REMOTE_TEST_DELAY="39", REMOTE_TEST_QUEUE="1200",
                                            REMOTE_TEST_ROUTE_LOG=str(work / "playout.log"), REMOTE_TEST_FILE_SCENE="1")
+                    if args.playout_network == "hover":
+                        lab.environment.update(REMOTE_TEST_HOVER="1", REMOTE_TEST_LIMIT="8000")
                     if args.playout_network == "clear":
                         lab.environment["REMOTE_TEST_LIMIT"] = "8000"
                     if args.playout_network == "switches":
@@ -483,7 +507,9 @@ def main():
                                 save_frame_trace(work, args.playout_network, args.frame_trace,
                                                  bool(args.feedback_encoder), rows)
                     event("online")
-                    if args.playout_network == "switches":
+                    if args.playout_network == "hover":
+                        verify_hover(work)
+                    elif args.playout_network == "switches":
                         rows = verify_switches(work)
                         if args.frame_trace:
                             save_frame_trace(work, args.playout_network, args.frame_trace, False, rows)

@@ -1312,6 +1312,41 @@ namespace Remote.Desktop
             await Task.Delay(450);
         }
 
+        // Physical mouse hovers have no ordered end-of-gesture event.
+        // The host uses only an inert sink. Time from DOM dispatch to the
+        // first matching input sequence in a real WebView2 cursor packet.
+        private static async Task VerifyHover(WebView2 browser, string folder)
+        {
+            await Task.Delay(2100);
+            if (await browser.ExecuteScriptAsync(@"(() => {
+                const c = session?.channels.bindings?.find(b => b.label === 'romate-cursor/1')?.stream;
+                if (!session?.input.active || !c) return false;
+                const row = window.hovers = { starts: [], replies: [], ready: true };
+                c.addEventListener('message', e => {
+                    if (e.data?.byteLength !== 15) return;
+                    const n = new DataView(e.data).getUint32(11, true);
+                    if (n && n === row.starts.length && row.replies[n - 1] == null)
+                        row.replies[n - 1] = Math.round(performance.now() - row.starts[n - 1]);
+                });
+                const next = () => {
+                    if (!session?.input.active || session.input.holding) return row.ready = false;
+                    const rect = desktop.getBoundingClientRect();
+                    const x = row.starts.length % 2 ? .62 : .38;
+                    row.starts.push(performance.now());
+                    desktop.dispatchEvent(new PointerEvent('pointermove', {
+                        pointerType: 'mouse', pointerId: 1, buttons: 0,
+                        clientX: rect.left + x * rect.width, clientY: rect.top + rect.height / 2
+                    }));
+                    if (row.starts.length < 24) setTimeout(next, 410);
+                };
+                next();
+                return true;
+            })()") != "true") throw new InvalidOperationException("No synthetic hover session.");
+            await Task.Delay(11000);
+            string result = await browser.ExecuteScriptAsync("hovers");
+            File.WriteAllText(Path.Combine(folder, "hover.json"), result);
+        }
+
         private static async Task VerifyPlayout(ControllerWindow window, WebView2 browser, string profile, string folder, bool trace)
         {
             var rate = Field<ComboBox>(window, "rateChoice");
@@ -1319,6 +1354,7 @@ namespace Remote.Desktop
             var size = Field<ComboBox>(window, "resolutionChoice");
             if (!rate.IsEnabled || !size.IsEnabled || !fps.IsEnabled)
                 throw new InvalidOperationException("Missing video controls.");
+            if (profile == "hover") { await VerifyHover(browser, folder); return; }
             if (profile == "switches") {
                 await VerifyVideoSwitches(browser, folder, rate, fps, size, trace);
                 return;

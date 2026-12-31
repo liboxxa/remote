@@ -79,17 +79,17 @@ func (s *sessionRecovery) publishCursor(channel cursorSender) {
 				lastShape = sample.shape
 			}
 		}
-		// A lost isolated click report would otherwise wait up to one
-		// second. Take one fresh sample on the ordinary poll. Motion or
-		// another action already carries the new epoch, and congestion
-		// must not create a queue of old confirmations.
+		// A lost report after a click or the last mouse movement would
+		// otherwise wait up to one second. One fresh sample on the
+		// ordinary poll suffices. Newer input supersedes this sample.
 		age := now.Sub(sentAt)
 		recheck := confirm && age >= 50*time.Millisecond && age <= 150*time.Millisecond
 		if channel.BufferedAmount() != 0 || (sample == previous && !recheck && age < time.Second) {
 			continue
 		}
 		if channel.Send(sample.packet(sequence+1)) == nil {
-			confirm = sample.versioned && previous.versioned && sample.motion == 0 && sample.epoch != previous.epoch
+			confirm = sample.versioned && previous.versioned &&
+				(sample.epoch != previous.epoch || sample.motion != previous.motion)
 			sequence++
 			previous, sentAt = sample, now
 		}

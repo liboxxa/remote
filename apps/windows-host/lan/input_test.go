@@ -379,6 +379,22 @@ func TestRemoteInputDropsStaleMotion(t *testing.T) {
 	}
 }
 
+func TestRemoteInputAcceptsLastHoverOnce(t *testing.T) {
+	input := newRemoteInput(t.Context())
+	device := &testInput{}
+	input.start(device)
+	input.enable()
+	// Same sequence with changed coordinates must also be harmless.
+	for _, m := range [][2]byte{{4, 24}, {4, 24}, {4, 26}, {6, 27}, {4, 24}, {6, 27}} {
+		if err := input.motion([]byte{0, 0, 0, 0, m[0], 0, 0, 0, m[1], 0, 0, 0}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !reflect.DeepEqual(device.seen, []string{"move 24 0", "move 27 0"}) {
+		t.Fatalf("duplicate or reordered hover applied: %q", device.seen)
+	}
+}
+
 func TestRemoteInputRejectsInvalidCommands(t *testing.T) {
 	input := newRemoteInput(context.Background())
 	device := &testInput{}

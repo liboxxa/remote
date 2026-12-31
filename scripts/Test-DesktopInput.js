@@ -796,6 +796,73 @@ assert.equal(confirmed.clickStats().clickAcks, 2, 'time the click even when a ke
 confirmed.transport(false);
 assert.equal(confirmed.clickStats(), undefined, 'never mix a new route with old timing samples');
 confirmed.close();
+// The last physical hover is unordered. If it is lost and the mouse
+// stops, no later motion will correct it. Only the host can confirm it.
+{
+    cursorChannel.readyState = 'open';
+    let report = 0;
+    function openHover(versioned = true) {
+        const mouse = environment.openDesktopInput(hintPeer, () => {}, () => {}, () => assert.fail('hover closed input'),
+            () => {}, true, true);
+        message('sync/00000100');
+        message('enabled');
+        cursorPacket(++report, true, 400, 300, versioned ? 256 : undefined);
+        hints.length = 0;
+        return mouse;
+    }
+    const legacy = openHover(false);
+    legacy.mouseHover(.5, .5);
+    advance(now + 100);
+    assert.equal(hints.length, 1, 'no confirmation support');
+    legacy.close();
+
+    const mouse = openHover();
+    start = sent.length;
+    mouse.mouseHover(.4, .5);
+    advance(now + 50);
+    assert.equal(hints.length, 1);
+    cursorPacket(++report, true, 123, 345, 255, 1);
+    cursorPacket(++report, true, 123, 345, 256, 0);
+    advance(now + 50);
+    assert.equal(hints.length, 2, 'lost last hover needs one copy');
+    assert.equal(hints[0].byteLength, 12);
+    assert.deepEqual(new Uint8Array(hints[1]), new Uint8Array(hints[0]), 'same epoch, sequence and position');
+    advance(now + 1401);
+    assert.equal(mouse.recentOperation, false, 'a copy cannot extend input activity');
+    assert.equal(hints.length, 2, 'no retry train');
+    mouse.mouseHover(.7, .4);
+    cursorPacket(++report, false, 0, 0, 256, 2);
+    advance(now + 100);
+    assert.equal(hints.length, 3, 'matching version suffices even when the cursor is hidden');
+    for (let i = 0; i < 40; i++) {
+        video.dispatch('pointermove', { pointerType: 'mouse', buttons: 0, clientX: 720 + i, clientY: 320 });
+        advance(now + 10);
+    }
+    assert.equal(hints.length, 43, 'continuous motion never sends copies');
+    advance(now + 90);
+    assert.equal(hints.length, 44, 'protect the Windows mouse too');
+    assert.deepEqual(hints.at(-1), hints.at(-2));
+    assert.equal(sent.length, start, 'no ordered input');
+    mouse.close();
+
+    for (const [name, cancel] of Object.entries({
+        blur: () => environment.window.dispatch('blur'), release: m => m.release(), close: m => m.close(),
+        display: m => m.display(false), transport: m => m.transport(false), revoke: m => m.useLocalControl(false),
+        pause: () => message('paused'), sync: () => { message('sync/00000102'); message('enabled'); },
+        drag: () => pointer('pointerdown', 1, 720, 'mouse'), touch: () => pointer('pointerdown', 1, 720),
+        key: () => elements.get('#remote-text').dispatch('beforeinput', { inputType: 'deleteContentBackward' }),
+        busy: () => hintChannel.bufferedAmount = 1, queue: () => channel.bufferedAmount = 1,
+        late: () => advance(now + 250), leave: () => video.dispatch('pointerleave')
+    })) {
+        const m = openHover();
+        m.mouseHover(.35, .4);
+        cancel(m);
+        advance(now + 100);
+        assert.equal(hints.length, 1, 'cancel hover on ' + name);
+        hintChannel.bufferedAmount = channel.bufferedAmount = 0;
+        m.close();
+    }
+}
 const single = environment.openDesktopInput(peer, () => {}, () => {}, () => assert.fail('unexpected input close'),
     () => {}, true, true);
 message('tap/1');

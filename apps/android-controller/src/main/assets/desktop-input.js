@@ -128,6 +128,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     let epoch = 0;
     let sequence = 0;
     let motionTimer;
+    let hoverTimer, pendingHover = false;
     let lastMotionAt = -Infinity;
     let pending;
     let scrollTimer, scrollPosition;
@@ -248,6 +249,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     }
 
     function send(packet) {
+        cancelHover();
         if (!active || reliable.readyState !== 'open') {
             return false;
         }
@@ -316,6 +318,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     }
 
     function clearMotion() {
+        cancelHover();
         clearTimeout(motionTimer);
         motionTimer = undefined;
         lastMotionAt = -Infinity;
@@ -664,6 +667,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
             if (pending || (drag?.touches && (directTouch || drag.moved || drag.paired))) return;
             if (cursorVersioned) {
                 if (packet.getUint32(7, true) !== epoch || packet.getUint32(11, true) < cursorMotion) return;
+                cancelHover();
             } else if (cursorAwaiting && hostPosition) {
                 // Legacy samples offer coordinates alone as evidence that Windows applied the input.
                 if (hostPosition.some((value, i) => Math.abs(value - cursor[i]) > 128)) return;
@@ -673,6 +677,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         if (hostPosition) cursor = hostPosition;
     });
     on(hostCursor, 'close', () => {
+        cancelHover();
         hostPosition = undefined;
         paintRemoteCursor();
     });
@@ -758,6 +763,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         if (active) pointerAction(2, previous.position, previous.button, false);
     }
     on(desktop, 'pointerdown', event => {
+        cancelHover();
         const touch = event.pointerType === 'touch';
         if (touch || event.pointerType === 'mouse') setPhysicalMouse(!touch);
         if ((!active && !touch) || ![0, 1, 2].includes(event.button)) return;
@@ -807,7 +813,16 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
             pointerAction(2, position, gesture.button, true);
         }
     });
-    function sendMotion(position) {
+    function cancelHover() {
+        clearTimeout(hoverTimer);
+        hoverTimer = undefined;
+        pendingHover = false;
+    }
+    on(desktop, 'pointerleave', cancelHover);
+
+    function sendMotion(position, hover = false) {
+        cancelHover();
+        pendingHover = hover;
         if (scrollPosition && (scrollPosition[0] !== position[0] || scrollPosition[1] !== position[1])) {
             clearScroll();
         }
@@ -838,6 +853,23 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
             lastOperation = now;
             cursorMotion = sequence;
             lastMotionAt = now;
+            // There is no pointer-up at the end of a hover. Protect only
+            // that last unconfirmed move, never a button, drag or touch.
+            // Preserve the sequence so a lost reply cannot move the host twice.
+            if (pendingHover && cursorVersioned && !drag && !pressed.size && !mapped.size) {
+                hoverTimer = setTimeout(() => {
+                    hoverTimer = undefined;
+                    const at = performance.now();
+                    if (!active || events.signal.aborted || drag || pending || at - now > 125 ||
+                        packet.getUint32(0, true) !== epoch || packet.getUint32(4, true) !== sequence ||
+                        hostCursor.readyState !== 'open' || reliable.readyState !== 'open' ||
+                        motion.readyState !== 'open' || motion.bufferedAmount || reliable.bufferedAmount) return;
+                    try {
+                        motion.send(packet.buffer);
+                        lastMotionAt = at;
+                    } catch { /* A disposable move cannot change input authorization. */ }
+                }, 85);
+            }
         } catch {
             // 指针移动可在通道关闭时丢弃。
         }
@@ -922,7 +954,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         if (!position) return;
         moveCursor(position);
         if (drag) drag.position = position;
-        sendMotion(position);
+        sendMotion(position, event.pointerType === 'mouse' && event.buttons === 0);
     }
     on(desktop, 'pointermove', pointerMove);
     on(desktop, 'pointerup', event => {
@@ -964,6 +996,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         }
     });
     function cancelPointer(event) {
+        cancelHover();
         if (drag && (drag.touches ? drag.touches.has(event.pointerId) : drag.id === event.pointerId)) release();
     }
     on(desktop, 'pointercancel', cancelPointer);
@@ -1004,6 +1037,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     // High-resolution wheels can deliver hundreds of sub-detents per second.
     // Coalesce before assigning an input epoch and keep at most one packet pending.
     function queueScroll(position, pixels) {
+        cancelHover();
         if (!position || !Number.isFinite(pixels)) return;
         const now = performance.now();
         if (now - lastWheelAt > 250) clearScroll();
@@ -1157,7 +1191,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
             const position = coordinates(point, false);
             if (position) {
                 moveCursor(position);
-                sendMotion(position);
+                sendMotion(position, true);
             }
         },
         useLocalControl(enabled, absolute = directTouch) {

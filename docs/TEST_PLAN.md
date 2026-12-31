@@ -12,6 +12,8 @@
 
 用 `--weak-link cursorloss --feedback --weak-trace --stamp-start`，在首个编码帧后第 14 至 62 秒的每个 4 秒窗口丢掉首个新轮次的位置回报。实验保留主机记账、后续刷新和所有实际操作。须检查恰好 12 个丢失点，每个窗口仅一次，按松全部送达，比较收到位置回报的点击占比和延迟。该丢失由隔离主机在提交数据通道前模拟，单独计数，不计入 UDP 丢包。
 
+Windows 在 `scripts/Test-WindowsController.py --synthetic --playout-network hover` 下使用合成视频和惰性主机。8 Mbps 出口附加 39 毫秒延迟。WebView2 每 410 毫秒发一次鼠标悬停，依次保留全部消息、略过首个移动、略过首份反馈、两者都略过，循环六次。由隔离主机在输入处理前和光标发出前按移动序号选择消息。核对 24 次位置只应用一次且在 400 毫秒内确认，全程无按键、点击或暂停。计时从 DOM 事件派发到同序号光标回报。用 `node scripts/Test-DesktopInput.js` 复验连续移动、旧主机、撤权、失焦和积压时的行为。
+
 ## 固定操作起点与逐帧观察
 
 先运行 `python scripts/Test-WeakLink.py`。用独立的 `RemoteLanApi35` 和 `Build-FeedbackProbe.ps1 -Scene FullHD -TouchMarkers` 的测试程序。在 `Test-LanEmulator.py --weak-link <场景> --feedback --weak-trace` 基础上加 `--stamp-start`。原有证书错误拒绝、确认码核对和本机允许仍先完成。主机已允许输入、控制端呈现两个不同且属于本轮的 RTP 时间戳、首个编码帧已过去至少 3.5 秒，才允许开始操作。测试结束后再查 UI 的解码统计、路径和断开，避免 UI 自动化等候空闲错过限速入口。像素回读版和旧测试包不加此开关。

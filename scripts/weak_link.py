@@ -174,6 +174,23 @@ class WeakLink:
         # transport, without reading a host pointer or any system bitmaps.
         if (source / "cursor.go").exists():
             replace("cursor.go", ("physicalCursor()", "labCursor()"))
+            if self.environment.get("REMOTE_TEST_HOVER") == "1":
+                # Four repeating cases. Drop only the first datagram of
+                # each selected move or report, preserving all later copies.
+                replace("input.go", ("func (r *remoteInput) motion(data []byte) error {", """
+                var labLastOmitted atomic.Uint32
+                func (r *remoteInput) motion(data []byte) error {
+                    if len(data) == 12 {
+                        n := binary.LittleEndian.Uint32(data[4:8])
+                        if n != 0 && (n-1)&1 != 0 && labLastOmitted.Swap(n) != n {
+                            labRoute("lostMove", n)
+                            return nil
+                        }
+                    }"""), ("r.motionSequence = sequence", 'r.motionSequence = sequence; labRoute("move", sequence)'))
+                replace("cursor.go", ("if channel.Send(sample.packet(sequence+1)) == nil {", """
+                    omit := sample.versioned && sample.motion != 0 && sample.motion != previous.motion && (sample.motion-1)&2 != 0
+                    if omit { labRoute("lostCursor", sample.motion) }
+                    if omit || channel.Send(sample.packet(sequence+1)) == nil {"""))
             if self.profile == "cursorloss":
                 # Complete the write as normal but omit one unordered
                 # position. Input, shape, video and heartbeats are untouched.

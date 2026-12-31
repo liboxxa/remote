@@ -144,10 +144,14 @@ func TestCursorPublishFastFeedbackAndBoundedBurst(t *testing.T) {
 		receiver.buffer.Store(0)
 		time.Sleep(40 * time.Millisecond)
 		check(4, 4)
+		time.Sleep(100 * time.Millisecond)
+		check(5, 4) // The first report after the mouse stops can be lost.
+		time.Sleep(500 * time.Millisecond)
+		check(5, 4)
 		cancel()
 		synctest.Wait()
 		time.Sleep(2 * time.Second)
-		check(4, 4)
+		check(5, 4)
 	})
 }
 
