@@ -9,6 +9,15 @@ Emulator = runpy.run_path(str(Path(__file__).with_name("Test-SavedDeviceEmulator
 PACKAGE = "org.romate.probe"
 
 
+def installation_identity(android):
+    package = android.run("shell", "dumpsys", "package", PACKAGE)
+    uid = re.search(r"(?m)^\s*(?:appId|userId)=(\d+)", package)
+    installed = re.search(r"(?m)^\s*firstInstallTime=([^\r\n]+)", package)
+    if not uid or not installed:
+        raise RuntimeError("Could not read the isolated app's installation identity")
+    return uid[1], installed[1]
+
+
 def main():
     parser = argparse.ArgumentParser(description="Verify the signed update of an isolated Remote APK")
     parser.add_argument("--current", required=True, help="version already installed in the isolated emulator")
@@ -19,6 +28,7 @@ def main():
     parser.add_argument("--reject-tls", action="store_true", help="expect the isolated feed's certificate to be rejected")
     args = parser.parse_args()
     android = Emulator(args.adb, args.serial)
+    original = installation_identity(android)
     android.restart_app()
     if args.reject_tls:
         android.button("设置")
@@ -58,6 +68,13 @@ def main():
         time.sleep(0.5)
     else:
         raise RuntimeError("Android did not install the verified release")
+    # Android 15 can expose the new version while it is still stopping the
+    # previous package. Wait for both package queues before a cold launch.
+    for queue in ("wait-for-handler", "wait-for-background-handler"):
+        if android.run("shell", "cmd", "package", queue, "--timeout", "15000").strip() != "Success":
+            raise RuntimeError("Package manager did not finish replacing the old installation")
+    if installation_identity(android) != original:
+        raise RuntimeError("Android did not upgrade the existing installation in place")
     android.restart_app()
     android.button("设置")
     android.button("版本与更新")

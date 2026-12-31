@@ -2,11 +2,13 @@
 
 ## 当前版本
 
-0.1.57（Android versionCode 59）统一使用 Remote。保留 MSI 产品族、Android 应用 ID、平台签名和更新清单签名身份。原地址下的旧文件名必须继续直接返回对应包。升级顺序见[更新分发服务](DEPLOYMENT.md#更新分发服务)，回读项目见[覆盖升级验收](TEST_PLAN.md#0157-覆盖升级与名称迁移)。
+Remote 0.1.57（Android versionCode 59）已发布。公网回读、Windows 空闲更新和 Android 模拟器从应用内升级均通过。新版 Android 已分别与 0.1.56 和 0.1.57 的 Windows 主机直连。[发布记录](PERFORMANCE.md#2026-12-31--0157-发布记录)
+
+后续版本需保留 MSI 产品族、Android 应用 ID、原桌面入口、APK 签名和更新清单签名身份。旧文件名必须仍能从原地址直接下载。升级顺序见[更新分发服务](DEPLOYMENT.md#更新分发服务)，回读项目见[覆盖升级验收](TEST_PLAN.md#0157-覆盖升级与名称迁移)。
 
 ## 上一版本
 
-0.1.56（Android versionCode 58）的 Windows MSI、Android APK 和签名清单已完成公网回读。Windows 原位升级和 Android 隔离副本覆盖安装通过。旧版 Android 的应用内更新提示没有在测试时限内出现，下载、系统安装确认与冷启动这条路径仍待复测。详见[发布记录](PERFORMANCE.md#2026-12-31--0156-发布记录)。
+0.1.56（Android versionCode 58）的 Windows MSI、Android APK 和签名清单已完成公网回读。Windows 原位升级和 Android 隔离副本覆盖安装通过。该次测试未等到 0.1.55 应用内更新提示。详见[发布记录](PERFORMANCE.md#2026-12-31--0156-发布记录)。
 
 ## 源码和文档
 

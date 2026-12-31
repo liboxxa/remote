@@ -1639,9 +1639,9 @@ def main():
                 host_command(json.dumps(settings, ensure_ascii=False))
                 invitation = host_event("invitation")["text"]
             else:
-                invitation = host_line(lambda line: line.startswith(("remote1 ", "remote2 ", "remote3 ")))
+                invitation = host_line(lambda line: re.match(r"^(?:remote|romate)[123] ", line))
             fields = invitation.split()
-            pin_index = 3 if fields[0] == "remote1" else 4
+            pin_index = 3 if fields[0] in ("remote1", "romate1") else 4
             pin = fields[pin_index]
             if pin != "-":
                 fields[pin_index] = pin[:-1] + ("0" if pin[-1] != "0" else "1")
