@@ -15,8 +15,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/liboxxa/romate/internal/rendezvous"
 	"github.com/pion/webrtc/v4"
+
+	"romate/internal/rendezvous"
 )
 
 const declinedAnswer = "ROMATE2:DECLINED"

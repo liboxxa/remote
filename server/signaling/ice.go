@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/liboxxa/romate/internal/rendezvous"
+	"romate/internal/rendezvous"
 )
 
 type ICE struct {

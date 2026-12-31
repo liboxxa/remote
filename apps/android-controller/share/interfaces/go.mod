@@ -1,3 +1,3 @@
-module github.com/liboxxa/romate/androidinterfaces
+module romate/androidinterfaces
 
 go 1.25.0

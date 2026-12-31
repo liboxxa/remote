@@ -10,7 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/liboxxa/romate/internal/rendezvous"
+	"romate/internal/rendezvous"
 )
 
 func (d *Directory) serve(w http.ResponseWriter, r *http.Request, removeRooms func(string)) {

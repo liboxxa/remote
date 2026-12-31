@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/liboxxa/romate/internal/rendezvous"
+	"romate/internal/rendezvous"
 )
 
 var controllerCode = regexp.MustCompile(`^[1-9][0-9]{8}$`)

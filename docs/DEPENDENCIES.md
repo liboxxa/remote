@@ -4,11 +4,9 @@
 
 Android 主动共享由系统 MediaProjection、MediaCodec、Go 的 `c-shared` 输出和 Android NDK 28.2.13676358 构建。包含 Pion WebRTC v4.2.29、interceptor v0.1.51、STUN v4.0.1 等已锁定的 MIT 组件。构建时按实际 `go list -deps` 记录模块版本与许可证，并附 Go 的 BSD 许可和 NDK 工具链声明，随 APK 放在 `assets/android-share-notices.txt`。Android 的构建副本用本地 `share/interfaces` 对接 bionic 公开的 `getifaddrs`，替换仅在 Android 使用的 `wlynxg/anet` 接口查询。不调用 Go 内部 zoneCache，不关闭链接器保护，不改变 Windows 和信令服务的依赖图。[Android 16 KiB 页](https://developer.android.com/guide/practices/page-sizes) · [投影生命周期](https://developer.android.com/media/grow/media-projection)
 
-[REA](https://github.com/morluto/rea.git) 只在本机研究目录使用。研究环境、参考客户端、专有资源、日志及原始反汇编均不随包分发。版本、证据范围和公开资料见[观察记录](UU_STUDY.md)。
-
 0.1.51 的虚拟双 NAT 测试直接使用已锁定的 [Pion Transport v5.1.5](https://github.com/pion/transport/tree/v5.1.5/vnet)（MIT）。只调整 `go.mod` 的直接依赖归类，依赖版本与 `go.sum` 不变。
 
-| 项目 | 对 Romate 的参考 | 上游许可 |
+| 项目 | 用途或参考范围 | 上游许可 |
 | --- | --- | --- |
 | [RustDesk](https://github.com/rustdesk/rustdesk) | 设备身份、直连优先和中继分工 | AGPL-3.0 |
 | [Sunshine](https://github.com/SunshineStream/Sunshine) | GPU 编码选项和串流主机配置 | GPL-3.0 |
@@ -17,9 +15,11 @@ Android 主动共享由系统 MediaProjection、MediaCodec、Go 的 `c-shared` �
 | [Coturn](https://github.com/coturn/coturn) | 独立 TURN 及凭证和资源限制 | BSD-3-Clause |
 | [FFmpeg](https://ffmpeg.org/legal.html) | 诊断和编码后端技术对照 | 构建参数决定 LGPL/GPL 及可分发性 |
 | [FreeRDP](https://github.com/FreeRDP/FreeRDP) | RDP 会话能力、互操作性和输入通道设计对照 | Apache-2.0 |
-| [Pion WebRTC](https://github.com/pion/webrtc) | Go 端 WebRTC 互操作测试候选 | MIT |
+| [Pion WebRTC](https://github.com/pion/webrtc) | Windows 主机、Android 主动共享和互操作测试 | MIT |
 
-先使用平台能力与浏览器内置 WebRTC 验证。上述项目的代码未引入。硬件探针可选使用 [NVENC API 头文件](https://github.com/FFmpeg/nv-codec-headers/tree/n12.2.72.0)，固定版本为 `n12.2.72.0`。该头文件采用 MIT 许可，构建脚本校验 SHA-256 并保留原版权声明。运行时使用操作系统上已安装的 NVIDIA 驱动库。集成前记录具体版本和传递依赖。GPL/AGPL、LGPL 的分发或网络服务义务需按实际使用方式审查。宽松许可仍有版权和通知义务。商业发布前另行核查 H.264、HEVC 和 AV1 在目标市场的许可。项目自身的许可由所有者决定。
+表中也列出了技术选型时参考的项目。实际构建和分发的组件以依赖清单、构建脚本和安装包内容为准。项目自身的许可状态见 [LICENSE](../LICENSE)。
+
+硬件探针可选使用 [NVENC API 头文件](https://github.com/FFmpeg/nv-codec-headers/tree/n12.2.72.0)，固定版本为 `n12.2.72.0`。该头文件采用 MIT 许可，构建脚本校验 SHA-256 并保留原版权声明。运行时使用操作系统上已安装的 NVIDIA 驱动库。集成前记录具体版本和传递依赖。GPL/AGPL、LGPL 的分发或网络服务义务需按实际使用方式审查。宽松许可仍有版权和通知义务。商业发布前另行核查 H.264、HEVC 和 AV1 在目标市场的许可。
 
 Windows 主机使用 [Pion WebRTC v4.2.29](https://github.com/pion/webrtc/releases/tag/v4.2.29)（MIT），信令集成测试使用 [Pion TURN v5.1.3](https://github.com/pion/turn/releases/tag/v5.1.3)（MIT）。通过根目录的 `go.sum` 校验依赖。Android 初期使用系统 WebView 提供 WebRTC，应用内没有捆绑第三方 JavaScript 库。
 

@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/liboxxa/romate/internal/rendezvous"
+	"romate/internal/rendezvous"
 )
 
 const capacity = 256

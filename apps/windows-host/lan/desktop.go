@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"sync"
 
-	"github.com/liboxxa/romate/internal/rendezvous"
+	"romate/internal/rendezvous"
 )
 
 const maxDesktopSettings = 16 * 1024

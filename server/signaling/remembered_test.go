@@ -14,7 +14,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/liboxxa/romate/internal/rendezvous"
+	"romate/internal/rendezvous"
 )
 
 func TestRememberedLoginSurvivesRestartAndRequiresFreshDeviceProof(t *testing.T) {

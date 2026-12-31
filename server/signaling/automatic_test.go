@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/liboxxa/romate/internal/rendezvous"
+	"romate/internal/rendezvous"
 )
 
 func TestAutomaticRegistrationAndScopedDeviceLinks(t *testing.T) {

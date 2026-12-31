@@ -1,5 +1,24 @@
 # 构建与验证
 
+## 导出源码
+
+从已检查的提交导出文件树，压缩包中不会写入提交号或提交历史。归档遵循 `.gitattributes`，跳过本地协作指令。未提交的修改、构建目录和本机配置不会随归档带出。导出前仍需确认已跟踪的文件中没有个人信息和凭证。
+
+```powershell
+New-Item -ItemType Directory -Path out/source -Force | Out-Null
+$previousTZ = $env:TZ
+try {
+    $env:TZ = 'UTC0'
+    git archive --format=zip --prefix=Remote/ --mtime=2000-01-01T00:00:00Z -9 -o out/source/Remote-source.zip 'HEAD^{tree}'
+    if ($LASTEXITCODE -ne 0) { throw '源码归档失败' }
+} finally {
+    $env:TZ = $previousTZ
+}
+Get-FileHash -LiteralPath out/source/Remote-source.zip -Algorithm SHA256
+```
+
+需要独立历史时，在空目录解压后新建仓库。直接更改原仓库的可见性会同时公开旧提交和作者信息。分发前请核对[项目许可](../LICENSE)与[第三方组件许可](DEPENDENCIES.md)。
+
 ## Windows x64
 
 需要 Visual Studio 2022 C++ 工具链、Windows SDK、CMake 3.23+ 和 PowerShell 7。下列命令从仓库根目录执行。
@@ -76,7 +95,7 @@ out/romate-release.exe sign -key 'C:/private/romate-release.pem' -packages out/r
 #### 已有渠道发布下一版
 
 1. 在原发布机上确定新的三段版本号和更高的 `AndroidVersionCode`。例如从 0.1.24、26 升到 0.1.25、27。沿用现有 MSI 产品族、Android 应用签名和发布清单签名私钥。
-2. 0.1.54 起正式渠道需使用 `-IncludeScreenSharing`，核对四种 ABI 的动态库及许可文件。运行 `Build-TrialPackages.ps1`，传入新的 `-Version`、`-AndroidVersionCode` 和当前渠道配置。0.1.50 起使用下文的新机资料。旧的 `out/update-renewal/public-config.json` 只用于核对旧渠道。支持从 0.1.49 及以前的安装直接升级时，继续传入上一个信令地址和公开证书。
+2. 0.1.54 起正式渠道需使用 `-IncludeScreenSharing`，核对四种 ABI 的动态库及许可文件。运行 `Build-TrialPackages.ps1`，传入新的 `-Version`、`-AndroidVersionCode` 和当前渠道配置。涉及服务迁移时，按[迁移后构建参数](#迁移后构建参数)提供上一个信令地址和公开证书。
 3. `Build-TrialPackages.ps1` 在生成发版目录前运行 `Test-AndroidPayload.ps1`。0.1.54 起，Windows 构建时还会核对程序文件属性中的产品版本与应用内三段版本号一致，文件版本增加末尾 `.0`，托管程序集标识不变。需通过正式 APK 的七个共享资源、单一 DEX、无测试钩子、非调试清单、共享组件与四 ABI 许可检查。用独立的反馈测试 APK 执行同一检查时应拒绝。准备 UTF-8 更新说明，用 `romate-release sign` 生成同目录的 `latest.rmu`。两端安装包和签名清单这三个文件一起上传到服务器暂存目录。发布清单私钥与 Android 应用签名私钥保留在发布机。
 4. 在服务器运行 `romate-release publish`。发布工具验证签名、摘要和版本递增，先写入两个安装包，再切换公开清单。常规发版无需重启信令、中继或更新服务。
    每次提升产品版本后，从客户端配置的公网 HTTPS 地址重新下载 `latest.rmu` 和其中对应的两个版本化安装包。使用现有渠道公钥校验清单，核对版本、Android versionCode、双端包长度及 SHA-256，并确认公网文件与本次签发的制品一致。
@@ -90,10 +109,10 @@ out/romate-release.exe sign -key 'C:/private/romate-release.pem' -packages out/r
 
 #### 迁移后构建参数
 
-本机发布资料放在当前用户的 `Romate.ReleasePublisher` 目录。部署目标见其中的 `deployment.json`。核对 SSH 主机指纹，使用专用公钥登录。签发密钥保留在发布机，向服务器传输公开配置和签发制品。以下参数适用于已准备好 Windows 主机与采集程序的发布目录，版本和 Android 版本码使用待发布的新值。
+把当前和上一渠道的公开地址、证书以及更新配置放在仓库外的独立目录中。以下示例在 Windows 主机和采集程序构建完成后运行。将 `$payload` 指向构建产物目录，填写新版本号和 Android 版本码。签名私钥留在发布机，上传前核对服务器身份。
 
 ```powershell
-$channel = Join-Path $env:LOCALAPPDATA 'Romate.ReleasePublisher/trial-20261223'
+$channel = Read-Host '渠道配置目录的完整路径'
 $settings = @{
     IncludeScreenSharing = $true
     SignalOrigin = (Get-Content -LiteralPath "$channel/signal-origin.txt" -Raw).Trim()

@@ -965,7 +965,7 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
         (!quad120 || (wantsUHD120 && encoderCap(session, NV_ENC_CAPS_LEVEL_MAX) >= NV_ENC_LEVEL_H264_60)) &&
         supportsFormat(session, ultraHDSize, 30, NV_ENC_LEVEL_H264_51)) {
         modes = ultraHDMode;
-        // GeForce 4070 Laptop 实测可持续编码 4K60，但宏块吞吐量查询仍返回 Level 5.1 的上限。
+        // 部分显卡实测可持续编码 4K60，但宏块吞吐量查询仍返回 Level 5.1 的上限。
         // 4K60 检查自身 Level，并沿用上面的最大尺寸和动态码率检查。
         if (ultraHD60Requested && supports60Hz && encoderCap(session, NV_ENC_CAPS_LEVEL_MAX) >= NV_ENC_LEVEL_H264_52) {
             modes |= ultraHD60Mode;

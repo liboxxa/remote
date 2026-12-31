@@ -8,8 +8,9 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/liboxxa/romate/internal/rendezvous"
 	bolt "go.etcd.io/bbolt"
+
+	"romate/internal/rendezvous"
 )
 
 const (

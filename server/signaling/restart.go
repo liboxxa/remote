@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/liboxxa/romate/internal/rendezvous"
+	"romate/internal/rendezvous"
 )
 
 const (

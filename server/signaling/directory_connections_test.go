@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/liboxxa/romate/internal/rendezvous"
+	"romate/internal/rendezvous"
 )
 
 func TestDirectoryRoutesSingleConnectionToAuthorizedLease(t *testing.T) {

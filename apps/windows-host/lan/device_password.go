@@ -13,9 +13,10 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/liboxxa/romate/internal/rendezvous"
 	"golang.org/x/crypto/argon2"
 	"golang.org/x/time/rate"
+
+	"romate/internal/rendezvous"
 )
 
 const devicePasswordRecord = "ROMATEP1"

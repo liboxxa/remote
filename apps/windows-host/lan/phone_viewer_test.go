@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/liboxxa/romate/internal/rendezvous"
+	"romate/internal/rendezvous"
 )
 
 func TestPhoneViewerScope(t *testing.T) {

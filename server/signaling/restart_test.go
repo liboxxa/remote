@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/liboxxa/romate/internal/rendezvous"
+	"romate/internal/rendezvous"
 )
 
 func TestRestartLeaseAndRoundOverTLS(t *testing.T) {

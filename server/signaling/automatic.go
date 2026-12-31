@@ -9,8 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/liboxxa/romate/internal/rendezvous"
 	bolt "go.etcd.io/bbolt"
+
+	"romate/internal/rendezvous"
 )
 
 var numericDeviceCode = regexp.MustCompile(`^[1-9][0-9]{8}$`)

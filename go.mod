@@ -1,4 +1,4 @@
-module github.com/liboxxa/romate
+module romate
 
 go 1.25.0
 

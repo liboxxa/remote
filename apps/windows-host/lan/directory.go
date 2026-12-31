@@ -12,8 +12,9 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/liboxxa/romate/internal/rendezvous"
 	"golang.org/x/time/rate"
+
+	"romate/internal/rendezvous"
 )
 
 const temporaryPasswordLifetime = 10 * time.Minute

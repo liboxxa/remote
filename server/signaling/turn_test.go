@@ -11,11 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/liboxxa/romate/internal/rendezvous"
 	"github.com/pion/logging"
 	"github.com/pion/turn/v5"
 	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media"
+
+	"romate/internal/rendezvous"
 )
 
 func TestTemporaryTURNCredentialsRelayWebRTC(t *testing.T) {

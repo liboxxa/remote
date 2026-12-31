@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/liboxxa/romate/server/signaling"
+	"romate/server/signaling"
 )
 
 func main() {

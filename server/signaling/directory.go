@@ -10,10 +10,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/liboxxa/romate/internal/rendezvous"
 	bolt "go.etcd.io/bbolt"
 	"golang.org/x/crypto/argon2"
 	"golang.org/x/time/rate"
+
+	"romate/internal/rendezvous"
 )
 
 const (

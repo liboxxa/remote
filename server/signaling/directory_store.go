@@ -12,8 +12,9 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/liboxxa/romate/internal/rendezvous"
 	bolt "go.etcd.io/bbolt"
+
+	"romate/internal/rendezvous"
 )
 
 var (

@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/liboxxa/romate/internal/rendezvous"
+	"romate/internal/rendezvous"
 )
 
 func token(t *testing.T) string {

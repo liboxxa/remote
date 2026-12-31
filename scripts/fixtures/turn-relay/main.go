@@ -13,9 +13,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/liboxxa/romate/internal/rendezvous"
 	"github.com/pion/logging"
 	"github.com/pion/turn/v5"
+
+	"romate/internal/rendezvous"
 )
 
 func main() {

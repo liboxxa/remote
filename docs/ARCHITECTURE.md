@@ -33,7 +33,7 @@ Windows 本地 NVENC 编码进程和 Go/Pion 端点提供媒体链路。Android 
 
 0.1.54 中，设备页、远程协助、收藏和控制中心使用各平台原生控件。Windows 多窗口共用本机偏好，独立持有设备授权、WebView2、输入焦点和流量记录。屏幕墙借用已独立批准的窗口，切到集中观看时关闭控制和剪贴板。Android 系统画中画只观看。没有第二台主机或没有副屏时不创建额外的媒体会话。
 
-同一台主机在同一次批准内至多保留一个正式连接和一个限时预热连接。信令、授权、输入轮次与采集生命周期属于会话。选中路径的控制流、音视频和计量对象在交接时切换。旧连接迟到的数据不能写入新路径。Windows 的分离副屏是主会话内的只读请求通道，按已确认的物理屏名采集，不能增加控制权限。[网络时序](NETWORK_DESIGN.md) · [授权边界](SECURITY_DESIGN.md) · [功能对照](FEATURE_PARITY.md)
+同一台主机在同一次批准内至多保留一个正式连接和一个限时预热连接。信令、授权、输入轮次与采集生命周期属于会话。选中路径的控制流、音视频和计量对象在交接时切换。旧连接迟到的数据不能写入新路径。Windows 的分离副屏是主会话内的只读请求通道，按已确认的物理屏名采集，不能增加控制权限。[网络时序](NETWORK_DESIGN.md) · [授权边界](SECURITY_DESIGN.md) · [功能与限制](FEATURES.md)
 
 Windows 和 Android 统一使用浅灰底、白色内容面与蓝色强调。Windows 主窗口显示本机、共享状态、逐次审批与退出入口，日常只需展开设置时才显示地址和端口。Windows 11 支持时使用系统 Acrylic。Android 首页提供已保存设备入口，并按需提示设备连接密码。WPF 窗口通过继承的标准管道与 Go 主机交换状态和审批，关闭窗口或到达管道 EOF 时收回会话。 [Windows 图形版](BUILD_GUIDE.md#windows-图形被控端) · [Windows Acrylic](https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/ne-dwmapi-dwm_systembackdrop_type)
 
