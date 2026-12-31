@@ -4,6 +4,8 @@
 
 运行 `go test -race -count=10 -run 'Test(Cursor|LegacyCursor)' ./apps/windows-host/lan`。使用虚拟时钟和模拟设备，验证快速移动时仅发最新版本、静止操作仅多采样一次、缓冲积压后不补发过期确认、暂停清空通知、取消后停止发送及旧端七字节格式和频率。另用下节的隔离 APK 分别测 `lan`、`ackgap` 与 `loss8`，分开记录光标回报和画面响应、匹配分母及按松次数。
 
+用 `--weak-link cursorloss --feedback --weak-trace --stamp-start`，在首个编码帧后第 14 至 62 秒的每个 4 秒窗口丢掉首个新轮次的位置回报。实验保留主机记账、后续刷新和所有实际操作。须检查恰好 12 个丢失点，每个窗口仅一次，按松全部送达，比较收到位置回报的点击占比和延迟。该丢失由隔离主机在提交数据通道前模拟，单独计数，不计入 UDP 丢包。
+
 ## 固定操作起点与逐帧观察
 
 先运行 `python scripts/Test-WeakLink.py`。用独立的 `RemoteLanApi35` 和 `Build-FeedbackProbe.ps1 -Scene FullHD -TouchMarkers` 的测试程序。在 `Test-LanEmulator.py --weak-link <场景> --feedback --weak-trace` 基础上加 `--stamp-start`。原有证书错误拒绝、确认码核对和本机允许仍先完成。主机已允许输入、控制端呈现两个不同且属于本轮的 RTP 时间戳、首个编码帧已过去至少 3.5 秒，才允许开始操作。测试结束后再查 UI 的解码统计、路径和断开，避免 UI 自动化等候空闲错过限速入口。像素回读版和旧测试包不加此开关。

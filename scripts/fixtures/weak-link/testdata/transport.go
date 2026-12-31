@@ -515,6 +515,22 @@ type inertInput struct{}
 
 var labPosition atomic.Uint32
 
+var labCursorSlot atomic.Int64
+
+// Suppress only the first new epoch per window, never a later refresh.
+func labDropCursor() bool {
+	elapsed := labElapsed(time.Now())
+	if elapsed < 14000 || elapsed >= 62000 {
+		return false
+	}
+	slot := 1 + (elapsed-14000)/4000
+	if labCursorSlot.Swap(slot) == slot {
+		return false
+	}
+	fmt.Fprintln(os.Stderr, "lab-cursor-lost", elapsed)
+	return true
+}
+
 func labCursor() (int32, int32, uintptr, bool) {
 	p := labPosition.Load()
 	return int32(((p>>16)*2559 + 32767) / 65535), int32(((p&65535)*1599 + 32767) / 65535), 0, true

@@ -40,6 +40,7 @@ PROFILES = {
     "blackout": (8000, 8000, 55, 420),
     "return": (8000, 8000, 35, 280),
     "ackgap": (8000, 8000, 55, 420),
+    "cursorloss": (8000, 8000, 39, 420),
     "duplex": (10000, 1250, 57, 380),
     "roam": (10000, 850, 48, 450),
 }
@@ -161,6 +162,12 @@ class WeakLink:
         # transport, without reading a host pointer or any system bitmaps.
         if (source / "cursor.go").exists():
             replace("cursor.go", ("physicalCursor()", "labCursor()"))
+            if self.profile == "cursorloss":
+                # Complete the write as normal but omit one unordered
+                # position. Input, shape, video and heartbeats are untouched.
+                send = "channel.Send(sample.packet(sequence+1)) == nil"
+                replace("cursor.go", (send, "(sample.versioned && previous.versioned && "
+                                      "sample.epoch != previous.epoch && labDropCursor()) || " + send))
         if desktop_encoder:
             shutil.copyfile(desktop_encoder, folder / "remote-nvenc-probe.exe")
             if self.environment.get("REMOTE_TEST_PLAYOUT") == "1":
@@ -364,6 +371,13 @@ class WeakLink:
         if len(startup) == 1:
             print(f"Answer to first video callback: {startup[0]} ms.", flush=True)
         cursor = [ms for kind, _, ms in events if kind == 6]
+        if self.profile == "cursorloss":
+            lost = [int(row[1]) for row in self.trace if row[0] == "lab-cursor-lost"]
+            print("Isolated cursor drops (elapsed ms):", lost, flush=True)
+            if len(lost) != 12 or [(at - 14000) // 4000 for at in lost] != list(range(12)):
+                raise RuntimeError("expected exactly one new position omitted per cursor slot")
+            if not cursor or len(cursor) > len(tapped):
+                raise RuntimeError("invalid cursor sample count")
         if cursor:
             print(f"Click send to cursor acknowledgment: {len(cursor)}/{len(tapped)} matched, "
                   f"P50/P95/P99 {percentiles(cursor)} ms, excluding video.", flush=True)
