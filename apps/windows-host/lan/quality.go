@@ -90,6 +90,7 @@ type videoQuality struct {
 	forceGDI      bool
 
 	mu              sync.Mutex
+	commands        *encoderCommands
 	delivery        *deliveryMeter
 	budget          videoBudget
 	available       bool
@@ -322,6 +323,7 @@ func (q *videoQuality) selectProfile(rate, fps, size byte, manual bool) {
 		changed = true
 	}
 	if changed {
+		q.wakeEncoder()
 		q.budget.playout.resetWindows()
 		q.narrow = bandwidthProbe{}
 		q.largePictures = pictureDelays{}
@@ -351,6 +353,7 @@ func (q *videoQuality) command(command string, now time.Time) {
 		if err == nil && strconv.Itoa(kbps) == value && q.modes&videoIndependent != 0 &&
 			kbps >= 0 && kbps <= q.modes.maximumKbps() && kbps%250 == 0 && (kbps <= 16000 || kbps%1000 == 0) {
 			if q.limitKbps != kbps {
+				q.wakeEncoder()
 				q.budget.playout.resetWindows()
 				q.budget.wideKbps = 0
 				q.limitKbps = kbps
@@ -862,6 +865,7 @@ func (q *videoQuality) planEncoder(frame videoFrameInfo, duration time.Duration,
 	var p encoderPlan
 	p.limit = q.encoderLimit(frame, bytes, now)
 	p.settings, p.rate, p.fps, p.revision, p.automatic = q.settingsFrame(applied, appliedRate, modes)
+	q.commands.onFrame(p.automatic)
 	p.dimensions, p.size = q.resolutionFrame(frame, duration)
 	p.limit = q.scaledLimit(p.limit, modes, p.rate, p.size)
 	p.wide = q.wideRate(modes, p.rate, p.fps, p.size, now)

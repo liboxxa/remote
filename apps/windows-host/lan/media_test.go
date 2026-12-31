@@ -7,12 +7,167 @@ import (
 	"errors"
 	"io"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/pion/webrtc/v4/pkg/media"
 )
+
+func TestIdleProfileChangeWakesOnlyItsEncoder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const modes = videoIndependent | videoResize | videoFullHD
+		q := newVideoQuality()
+		q.settingsFrame(2, 2, modes)
+		var first, next bytes.Buffer
+		wake := q.attachEncoder(&first)
+		defer q.detachEncoder(wake)
+		plan := func() {
+			q.planEncoder(videoFrameInfo{encoderTimed: true, width: 1920, height: 1080, resolution: 2},
+				frameDuration, 100, 2, 2, modes, 2, time.Now())
+		}
+		check := func(want string) {
+			t.Helper()
+			time.Sleep(45 * time.Millisecond)
+			synctest.Wait()
+			if first.String() != want || next.Len() != 0 {
+				t.Fatalf("idle notifications %q / %q, want %q for the first stream", first.String(), next.String(), want)
+			}
+		}
+		plan()
+		q.command("profile/9/a/2", time.Now())
+		q.command("profile/a/a/a", time.Now())
+		check("")
+		q.command("profile/1/a/1", time.Now())
+		q.command("profile/2/a/2", time.Now())
+		check("w")
+		q.command("profile/1/a/2", time.Now())
+		check("w") // Do not keep writing if no frame arrived.
+		plan()
+		q.command("profile/2/a/1", time.Now())
+		plan()
+		check("w") // Ordinary motion consumed this edit.
+		q.command("profile/2/2/1", time.Now())
+		check("ww")
+		plan()
+		q.command("profile/a/a/a", time.Now())
+		check("ww") // Fixed cadence is already running.
+		plan()
+		q.command("profile/1/a/1", time.Now())
+		q.detachEncoder(wake)
+		second := q.attachEncoder(&next)
+		defer q.detachEncoder(second)
+		check("ww") // An old notification cannot follow capture replacement.
+	})
+}
+
+type gatedCommandPipe struct {
+	bytes.Buffer
+	ready chan struct{}
+}
+
+func (p *gatedCommandPipe) Write(data []byte) (int, error) {
+	<-p.ready
+	return p.Buffer.Write(data)
+}
+
+func TestIdleWakeDoesNotWaitBehindAStalledEncoderWrite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q := newVideoQuality()
+		q.settingsFrame(2, 2, videoIndependent|videoResize|videoFullHD)
+		pipe := &gatedCommandPipe{ready: make(chan struct{})}
+		w := q.attachEncoder(pipe)
+		w.onFrame(true)
+		go func() {
+			if _, err := w.Write([]byte{2, 0x80}); err != nil {
+				t.Error(err)
+			}
+		}()
+		synctest.Wait()
+		q.command("profile/1/a/1", time.Now())
+		time.Sleep(50 * time.Millisecond)
+		synctest.Wait()
+		q.detachEncoder(w)
+		close(pipe.ready)
+		synctest.Wait()
+		if !bytes.Equal(pipe.Bytes(), []byte{2, 0x80}) {
+			t.Fatalf("idle wake queued behind active writer: %x", pipe.Bytes())
+		}
+	})
+}
+
+// Optional end-to-end check of the private pipes. All pixels are synthetic.
+// Change the selection just after a quiet frame for the worst idle phase.
+func TestIdleNativeProfileRoundTrip(t *testing.T) {
+	exe := os.Getenv("REMOTE_TEST_NVENC")
+	if exe == "" {
+		t.Skip("set REMOTE_TEST_NVENC to test synthetic idle capture")
+	}
+	ctx, stop := context.WithTimeout(t.Context(), 12*time.Second)
+	q := newVideoQuality()
+	events := make(chan string, 16)
+	done := make(chan error, 1)
+	emit := func(value string) bool {
+		select {
+		case events <- value:
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
+	status := func(msg string) bool {
+		return !strings.HasPrefix(msg, "quality/settings/") || emit(msg)
+	}
+	source := processEncoder(exe, io.Discard, "--stream-test-idle")(videoIndependent|videoResize, q, status)
+	go func() {
+		done <- source(ctx, func(sample media.Sample) error {
+			if frame, ok := sample.Metadata.(videoFrameInfo); ok && frame.gap >= 150*time.Millisecond {
+				emit("quiet")
+			}
+			return ctx.Err()
+		})
+		close(done)
+	}()
+	defer func() {
+		stop()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("idle encoder did not stop")
+		}
+	}()
+	await := func(prefix string) {
+		t.Helper()
+		for {
+			select {
+			case <-ctx.Done():
+				t.Fatalf("waiting for %s: %v", prefix, ctx.Err())
+			case err := <-done:
+				t.Fatalf("idle capture ended: %v", err)
+			case msg := <-events:
+				if strings.HasPrefix(msg, prefix) {
+					return
+				}
+			}
+		}
+	}
+	var elapsed []time.Duration
+	for _, tier := range []string{"1", "2", "1", "2", "1"} {
+		await("quiet")
+		time.Sleep(10 * time.Millisecond)
+		start := time.Now()
+		q.command("settings/"+tier+"/a", start)
+		await("quality/settings/" + tier + "/a/" + tier + "/2/")
+		elapsed = append(elapsed, time.Since(start))
+	}
+	t.Logf("selection to applied rate: %v", elapsed)
+	slices.Sort(elapsed)
+	if elapsed[len(elapsed)/2] >= 170*time.Millisecond {
+		t.Fatal("profile edits waited on idle pacing")
+	}
+}
 
 func TestCaptureBackendFailureKeepsApprovedSession(t *testing.T) {
 	if os.Getenv("REMOTE_TEST_ENCODER_FALLBACK") == "1" {

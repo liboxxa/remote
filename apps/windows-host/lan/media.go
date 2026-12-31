@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"sync"
 	"time"
 
 	"github.com/pion/webrtc/v4/pkg/media"
@@ -64,6 +65,11 @@ func processEncoder(executable string, diagnostics io.Writer, options ...string)
 			offered |= videoCompact
 		}
 		return processMedia(executable, diagnostics, quality, offered, func(input io.Reader, commands io.Writer, write func(media.Sample) error) error {
+			if offered&videoIndependent != 0 {
+				w := quality.attachEncoder(commands)
+				defer quality.detachEncoder(w)
+				commands = w
+			}
 			if offered&videoIndependent != 0 && quality.initialLow() {
 				if _, err := io.WriteString(commands, "AFK"); err != nil {
 					return fmt.Errorf("%w: %w", errEncoderCommand, err)
@@ -174,6 +180,79 @@ func processEncoder(executable string, diagnostics io.Writer, options ...string)
 			})
 		}, options...)
 	}
+}
+
+// An unchanged desktop emits only one picture every 250 ms. The serial
+// writer must still plan and acknowledge a profile against a real frame.
+// Let it request that frame without a second producer of profile bytes.
+type encoderCommands struct {
+	writeMu sync.Mutex
+	pipe    io.Writer
+
+	// Protected by videoQuality.mu. Only the current capture owns a timer.
+	automatic bool
+	pending   *time.Timer
+}
+
+func (w *encoderCommands) Write(p []byte) (int, error) {
+	w.writeMu.Lock()
+	defer w.writeMu.Unlock()
+	return w.pipe.Write(p)
+}
+
+func (q *videoQuality) attachEncoder(pipe io.Writer) *encoderCommands {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	w := &encoderCommands{pipe: pipe}
+	q.commands = w
+	return w
+}
+
+func (q *videoQuality) detachEncoder(w *encoderCommands) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.commands == w {
+		q.commands = nil
+	}
+	w.onFrame(false)
+}
+
+func (w *encoderCommands) onFrame(automatic bool) {
+	if w == nil {
+		return
+	}
+	w.automatic = automatic
+	if w.pending != nil {
+		w.pending.Stop()
+		w.pending = nil
+	}
+}
+
+// Caller holds q.mu. A prompt frame cancels the wake. Coalesce edits
+// until the next frame even when a driver stops reading its command pipe.
+func (q *videoQuality) wakeEncoder() {
+	w := q.commands
+	if w == nil || !w.automatic || w.pending != nil {
+		return
+	}
+	var pending *time.Timer
+	pending = time.AfterFunc(20*time.Millisecond, func() {
+		// Never queue hints behind a stalled pipe or split a wide-rate
+		// command. A writer already in flight is handling a real frame.
+		if !w.writeMu.TryLock() {
+			return
+		}
+		defer w.writeMu.Unlock()
+		q.mu.Lock()
+		current := q.commands == w && w.pending == pending
+		q.mu.Unlock()
+		if current {
+			// A hint only. An old encoder ignores it. The normal writer and
+			// watchdog retain responsibility for pipe and driver failures.
+			_, _ = w.pipe.Write([]byte{'w'})
+		}
+	})
+	w.pending = pending
 }
 
 func watchCapture(ctx context.Context, stop context.CancelCauseFunc, write func(media.Sample) error) (func(media.Sample) error, func()) {

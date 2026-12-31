@@ -182,7 +182,7 @@ HANDLE qualityPipe() {
 }
 
 void readCommands(HANDLE input, unsigned modes, bool independent, bool resize, StreamQuality& requested,
-                  bool& forceIdr, bool& automatic, bool& stable, unsigned& ratePrefix) {
+                  bool& forceIdr, bool& automatic, bool& stable, unsigned& ratePrefix, bool& wake) {
     DWORD available = 0;
     if (!input || !PeekNamedPipe(input, nullptr, 0, nullptr, &available, nullptr) || !available) {
         return;
@@ -232,6 +232,10 @@ void readCommands(HANDLE input, unsigned modes, bool independent, bool resize, S
                 requested.resolution = 3;
             } else if (command == 'i') {
                 forceIdr = true;
+            } else if (independent && command == 'w') {
+                // Return a real sample for the host's profile decision. Never
+                // turn an idle wake into a forced refresh or a changed capture.
+                wake = true;
             } else if (independent && (command == 'g' || command == 'r')) {
                 stable = command == 'g';
             } else if (command == 's' || command == 'v') {
@@ -1164,9 +1168,10 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
     bool forceIdr = streaming;
     while (streaming || (frames < frameCount && (!desktop || Clock::now() < deadline))) {
         bool resized = false;
+        bool wake = false;
         if (streaming) {
             waitUntil(nextFrame, timer.get());
-            readCommands(commands, pipeModes, independent, resize, requested, forceIdr, automatic, stable, ratePrefix);
+            readCommands(commands, pipeModes, independent, resize, requested, forceIdr, automatic, stable, ratePrefix, wake);
             if (requested != attempted) {
                 const bool newRateTarget = requested.rate != attempted.rate || requested.resolution != attempted.resolution;
                 attempted = requested;
@@ -1199,6 +1204,9 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
                 }
                 if (accepted) {
                     resized = changeSize;
+                    // The next picture acknowledges a rate-only edit even if
+                    // the desktop remains still and cadence stays automatic.
+                    wake |= requested.rate != applied.rate || requested.fps != applied.fps;
                     applied = requested;
                     forceIdr |= resized;
                 } else if (software && independent && !changeSize) {
@@ -1266,7 +1274,7 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
         if (streaming && now - lastIdr >= refresh) {
             forceIdr = true;
         }
-        if (idle && !forceIdr &&
+        if (idle && !forceIdr && !wake &&
             now - lastEncoded < std::chrono::milliseconds(250)) {
             skipped = true;
             continue;

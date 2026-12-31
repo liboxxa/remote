@@ -543,6 +543,67 @@ def verify_idle(encoder):
             child.terminate()
 
 
+def verify_idle_profiles(encoder, software=False):
+    """A profile edit can request one frame without taking the stream out of idle mode."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("REMOTE_TEST_", "REMOTE_VIDEO_"))}
+    env.update(REMOTE_VIDEO_SETTINGS="1", REMOTE_VIDEO_RESOLUTION="1", REMOTE_VIDEO_IDLE="1")
+    if software:
+        env["REMOTE_VIDEO_SOFTWARE"] = "1"
+    with subprocess.Popen([str(encoder), "--stream-test-idle"], env=env,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+        watchdog = threading.Timer(12, child.terminate)
+        watchdog.start()
+        try:
+            index = -1
+
+            def send(value):
+                child.stdin.write(value)
+                child.stdin.flush()
+
+            def frame():
+                nonlocal index
+                size, fps, gap, rate, tier, width, height = struct.unpack("<7I", child.stdout.read(28))
+                if not 0 < size <= 1024 * 1024 or (fps, tier, width, height) != (2, 2, 1280, 720):
+                    raise RuntimeError("unexpected idle profile frame")
+                data = child.stdout.read(size)
+                if len(data) != size:
+                    raise RuntimeError("incomplete idle profile picture")
+                index += 1
+                return rate, gap, any(nal and nal[0] & 31 == 5 for nal in re.split(rb"\x00\x00(?:\x00)?\x01", data))
+
+            send(b"g")
+            magic, width, height, _ = struct.unpack("<4sIII", child.stdout.read(16))
+            if (magic, width, height) != (b"RMA7", 1280, 720):
+                raise RuntimeError("expected independently adjustable idle capture")
+            first = time.monotonic()
+            delays = []
+            applied = 2
+            for target in (1, 2, 1, 2, 1):
+                # The software transform independently emits an IDR at
+                # index 30 even on a quiet desktop. Start *after* it so
+                # every tested wake must still yield an inter picture.
+                while frame()[1] < 150000 or (software and index < 30):
+                    if time.monotonic() - first > 4.8:
+                        raise RuntimeError("did not return to timed idle pacing")
+                start = time.monotonic()
+                send(b"w")
+                rate, _, idr = frame()
+                woke = time.monotonic()
+                if rate != applied or idr:
+                    raise RuntimeError(f"idle wake at {index} returned rate {rate}, expected {applied}, IDR {idr}")
+                send(bytes([ord("A") + target]))
+                applied, _, _ = frame()
+                if applied != target:
+                    raise RuntimeError("idle profile update not applied to the next frame")
+                delays.append((round((woke-start)*1000), round((time.monotonic()-start)*1000)))
+            print("Idle profile wake / applied (ms):", delays, flush=True)
+            if sorted(total for _, total in delays)[2] >= 160:
+                raise RuntimeError("idle profile changes still wait for a full idle frame interval")
+        finally:
+            watchdog.cancel()
+            child.terminate()
+
+
 def baseline_h264_size(access_unit, level=51):
     sps = next((nal for nal in re.split(rb"\x00\x00(?:\x00)?\x01", access_unit) if nal and nal[0] & 31 == 7), b"")
     if len(sps) < 4 or sps[1] != 66 or sps[3] != level:
@@ -767,6 +828,7 @@ if __name__ == "__main__":
     parser.add_argument("--high-refresh", action="store_true", help="also verify live 1920x1080 switching to 120 FPS")
     parser.add_argument("--full-hd60", action="store_true", help="also verify live 1920x1080 switching to 60 FPS")
     parser.add_argument("--idle", action="store_true", help="verify static, moving and manual pacing with timestamps")
+    parser.add_argument("--idle-profile", action="store_true", help="check one-shot wake and idle profile updates")
     parser.add_argument("--independent", action="store_true", help="verify 120 FPS with an independent fixed bitrate")
     parser.add_argument("--stable-gop", action="store_true", help="check periodic and on-demand IDRs on stable and recovering paths")
     parser.add_argument("--slow-pipe", action="store_true", help="check 30/60 FPS media timestamps during sustained slow reads")
@@ -811,6 +873,8 @@ if __name__ == "__main__":
         verify_full_resolution(encoder, high_refresh=True)
     if args.idle:
         verify_idle(encoder)
+    if args.idle_profile:
+        verify_idle_profiles(encoder, args.software)
     if args.independent:
         verify_rate_change(encoder)
         verify_network_budget(encoder)
