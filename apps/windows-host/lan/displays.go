@@ -100,13 +100,13 @@ type displayState struct {
 	colorChanged                       time.Time
 }
 
-// Only an automatic RMA7 tier change inside the same validated capture
-// stream keeps the physical coordinate system. A new encoder always starts
-// with encoderTimed=false, even if its first frame has the same aspect ratio.
+// RMA7 validates each tier against one capture geometry. A pinned size
+// also needs an exact guard transition or an issued profile command. A
+// new encoder always starts with encoderTimed=false, even at the same size.
 func (s *sessionRecovery) canScale(frame, previous videoFrameInfo) bool {
 	d := s.display
 	if !d.scaleSupported || d.client == nil || !d.ready || !d.started.IsZero() ||
-		!s.connected || !s.suspended.IsZero() || s.quality == nil || !frame.encoderTimed ||
+		!s.connected || s.restarting || !s.suspended.IsZero() || s.quality == nil || !frame.encoderTimed ||
 		frame.resolution == previous.resolution || d.client.ReadyState() != webrtc.DataChannelStateOpen {
 		return false
 	}

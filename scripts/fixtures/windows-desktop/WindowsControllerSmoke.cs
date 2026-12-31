@@ -1201,6 +1201,80 @@ namespace Remote.Desktop
             return true;
         }";
 
+        private static async Task VerifyVideoSwitches(WebView2 browser, string folder, ComboBox rate, ComboBox fps, ComboBox size)
+        {
+            rate.SelectedValue = fps.SelectedValue = size.SelectedValue = "2";
+            await Task.Delay(2800);
+            if (await browser.ExecuteScriptAsync(@"(() => {
+                if (!screenVideo.requestVideoFrameCallback || screenVideo.videoWidth !== 1920 ||
+                    !session?.input.active || !session.input.setMappedKeys([65])) return false;
+                const click = " + SyntheticClick + @";
+                const start = performance.now();
+                const row = window.switchTrial = { start, switches: [], last: 0, gap: 0, frames: 0, missing: 0,
+                    released: false, skipped: 0, taps: 0 };
+                const frame = (_, f) => {
+                    const elapsed = Math.round(performance.now() - start);
+                    row.gap = Math.max(row.gap, elapsed - row.last);
+                    row.last = elapsed;
+                    row.frames++;
+                    const target = row.switches.at(-1);
+                    if (target) {
+                        if (target.delay == null && f.width === target.width)
+                            target.delay = elapsed - target.at;
+                        const v = session?.appliedVideo;
+                        if (f.width === target.width && v?.fpsApplied === target.fps && v.rateApplied === target.rate &&
+                            !session.pendingQuality && !session.pendingResolution) target.applied = true;
+                    }
+                    row.callback = screenVideo.requestVideoFrameCallback(frame);
+                };
+                row.callback = screenVideo.requestVideoFrameCallback(frame);
+                row.timer = setInterval(() => {
+                    if (!session?.input.active) row.missing++;
+                    if (!session?.input.holding) row.released = true;
+                    if (click()) row.taps++; else row.skipped++;
+                }, 120);
+                window.expectVideo = (rate, fps, width) => row.switches.push({
+                    rate, fps, width, at: Math.round(performance.now() - start), delay: null, applied: false });
+                return true;
+            })()") != "true") throw new InvalidOperationException("Missing initial Full HD video, callback or controls.");
+            // Exercise the actual WPF selectors. Change all three together
+            // while one key stays down on the inert host.
+            foreach (var plan in new[] { "111", "442", "220", "342", "141", "220", "442", "111", "240", "322" }) {
+                int width = new[] { 960, 1280, 1920 }[plan[2] - '0'];
+                int cadence = new[] { 15, 24, 30, 120, 60 }[plan[1] - '0'];
+                await browser.ExecuteScriptAsync(String.Format(CultureInfo.InvariantCulture,
+                    "expectVideo({0},{1},{2})", plan[0], cadence, width));
+                rate.SelectedValue = plan[0].ToString();
+                fps.SelectedValue = plan[1].ToString();
+                size.SelectedValue = plan[2].ToString();
+                await Task.Delay(1700);
+            }
+            // A quick scroll through the choices can outpace the path RTT.
+            // Only the final choice needs to settle, input must stay live.
+            await browser.ExecuteScriptAsync("expectVideo(4, 60, 1280)");
+            foreach (var plan in new[] { "110", "341", "222", "440", "112", "441" }) {
+                rate.SelectedValue = plan[0].ToString();
+                fps.SelectedValue = plan[1].ToString();
+                size.SelectedValue = plan[2].ToString();
+                await Task.Delay(35);
+            }
+            await Task.Delay(2000);
+            string result = await browser.ExecuteScriptAsync(@"(() => {
+                const row = switchTrial;
+                clearInterval(row.timer);
+                screenVideo.cancelVideoFrameCallback(row.callback);
+                row.gap = Math.max(row.gap, Math.round(performance.now() - row.start) - row.last);
+                row.settled = session?.videoSettings?.rate === '4' && session.videoSettings.fps === '4' &&
+                    session.resolutionMode === '1' && screenVideo.videoWidth === 1280 && !session.pendingQuality &&
+                    !session.pendingResolution;
+                row.ready = !!session?.input.active && session.input.holding && session.input.setMappedKeys([]);
+                return row;
+            })()");
+            Console.WriteLine("WebView2 switches " + result);
+            File.WriteAllText(Path.Combine(folder, "switches.json"), result);
+            await Task.Delay(450);
+        }
+
         private static async Task VerifyPlayout(ControllerWindow window, WebView2 browser, string profile, string folder, bool trace)
         {
             var rate = Field<ComboBox>(window, "rateChoice");
@@ -1208,6 +1282,10 @@ namespace Remote.Desktop
             var size = Field<ComboBox>(window, "resolutionChoice");
             if (!rate.IsEnabled || !size.IsEnabled || !fps.IsEnabled)
                 throw new InvalidOperationException("Missing video controls.");
+            if (profile == "switches") {
+                await VerifyVideoSwitches(browser, folder, rate, fps, size);
+                return;
+            }
             bool rescue = profile == "bucket" || profile == "loss8";
             // Include both ends of the fixed window in the maximum gap.
             // A freeze that never ends must not disappear from the result.

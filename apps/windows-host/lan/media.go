@@ -73,7 +73,7 @@ func processEncoder(executable string, diagnostics io.Writer, options ...string)
 			sentStatus, sentResolution, sentLimit, sentGuard := "", "", "", ""
 			var requestedLimit byte
 			var requestedWide int
-			var sentRevision uint64
+			var sentRevision, sentSizeRevision uint64
 			idlePacing := true
 			stable := false
 			return readVideoFrames(input, offered, func(sample media.Sample, applied, appliedRate int, modes videoModes) error {
@@ -89,28 +89,32 @@ func processEncoder(executable string, diagnostics io.Writer, options ...string)
 				var revision uint64
 				var automatic bool
 				var resolutionStatus string
-				var rate int
-				frame, _ := sample.Metadata.(videoFrameInfo)
-				limit := requestedLimit
-				if modes&videoIndependent != 0 {
-					// Let a confirmed drop affect this command's rate, FPS and
-					// resolution together, even if the next picture is delayed.
-					limit = quality.encoderLimit(frame, len(sample.Data), time.Now())
-				}
+				var resize *guardedResize
 				if appliedRate >= 0 {
-					var fps int
-					pendingStatus, rate, fps, revision, automatic = quality.settingsFrame(applied, appliedRate, modes)
-					if rate != requestedRate {
-						command = append(command, byte('A'+rate))
-						requestedRate = rate
+					frame, _ := sample.Metadata.(videoFrameInfo)
+					p := quality.planEncoder(frame, sample.Duration, len(sample.Data), applied, appliedRate,
+						modes, requestedResolution, time.Now())
+					pendingStatus, resolutionStatus = p.settings, p.dimensions
+					revision, automatic = p.revision, p.automatic
+					if p.rate != requestedRate {
+						command = append(command, byte('A'+p.rate))
+						requestedRate = p.rate
 					}
-					if fps != requested {
-						cadence := byte('F' + fps)
-						if fps == quality144 {
+					if p.fps != requested {
+						cadence := byte('F' + p.fps)
+						if p.fps == quality144 {
 							cadence = 'P' // K through N belong to resolution
 						}
 						command = append(command, cadence)
-						requested = fps
+						requested = p.fps
+					}
+					if p.wide != requestedWide || (p.wide == 0 && p.limit != requestedLimit) {
+						command = appendCeiling(command, p.limit, p.wide)
+						requestedLimit, requestedWide = p.limit, p.wide
+					}
+					if modes&videoResize != 0 && p.size != requestedResolution {
+						command = append(command, byte('K'+p.size))
+						requestedResolution, resize = p.size, p.resize
 					}
 				} else {
 					var target int
@@ -118,24 +122,6 @@ func processEncoder(executable string, diagnostics io.Writer, options ...string)
 					if target != requested {
 						command = append(command, byte('0'+target))
 						requested = target
-					}
-				}
-				if modes&videoIndependent != 0 {
-					// Fixed-size RMA6 pictures also carry the encoder clock.
-					var resolution int
-					resolutionStatus, resolution = quality.resolutionFrame(frame, sample.Duration)
-					limit = quality.scaledLimit(limit, modes, rate, resolution)
-					wide := 0
-					if modes&videoWideRate != 0 {
-						wide = quality.wideRate(modes, rate, requested, resolution, time.Now())
-					}
-					if wide != requestedWide || (wide == 0 && limit != requestedLimit) {
-						command = appendCeiling(command, limit, wide)
-						requestedLimit, requestedWide = limit, wide
-					}
-					if modes&videoResize != 0 && resolution != requestedResolution {
-						command = append(command, byte('K'+resolution))
-						requestedResolution = resolution
 					}
 				}
 				if modes&videoResize == 0 && offered&videoResize != 0 {
@@ -162,15 +148,19 @@ func processEncoder(executable string, diagnostics io.Writer, options ...string)
 					command = append(command, 'i')
 				}
 				if len(command) > 0 {
-					if _, err := commands.Write(command); err != nil {
+					if n, err := commands.Write(command); err != nil {
 						return fmt.Errorf("%w: %w", errEncoderCommand, err)
+					} else if n != len(command) {
+						return fmt.Errorf("%w: %w", errEncoderCommand, io.ErrShortWrite)
 					}
+					quality.issuedResize(resize)
 				}
 				if (pendingStatus != sentStatus || revision != sentRevision) && status(pendingStatus) {
 					sentStatus, sentRevision = pendingStatus, revision
 				}
-				if resolutionStatus != sentResolution && status(resolutionStatus) {
-					sentResolution = resolutionStatus
+				if (resolutionStatus != sentResolution || resolutionStatus != "" && revision != sentSizeRevision) &&
+					status(resolutionStatus) {
+					sentResolution, sentSizeRevision = resolutionStatus, revision
 				}
 				if offered&videoIndependent != 0 {
 					if value := quality.limitStatus(); value != sentLimit && status(value) {

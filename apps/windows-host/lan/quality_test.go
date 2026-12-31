@@ -1146,3 +1146,68 @@ func TestSlowHighRefreshEncoderCanRecoverCadence(t *testing.T) {
 		}
 	}
 }
+func TestAtomicVideoProfile(t *testing.T) {
+	const resize = videoIndependent | videoFullHD | videoResize
+	now := time.Now()
+	for _, modes := range []videoModes{resize, videoIndependent | videoFullHD, videoFullHD} {
+		q := newVideoQuality()
+		q.settingsFrame(2, 2, modes)
+		for _, command := range []string{"profile", "profile/", "profile/4/4", "profile/4/5/0",
+			"profile/3/4/0", "profile/4/4/3", "profile/4/4/0/", "profile/4,4,0", "profile/4/4/00"} {
+			q.command(command, now)
+			if q.revision != 0 || q.rateChoice != 'a' || q.fpsChoice != 'a' || q.resolution != 'a' {
+				t.Fatalf("part of invalid profile %q applied", command)
+			}
+		}
+		q.command("profile/4/4/1", now)
+		if modes != resize {
+			if q.revision != 0 || q.rateChoice != 'a' || q.fpsChoice != 'a' || q.resolution != 'a' {
+				t.Fatal("profile requires the negotiated resize and independent settings")
+			}
+			continue
+		}
+		if q.revision != 1 || q.rateChoice != '4' || q.fpsChoice != '4' || q.resolution != '1' {
+			t.Fatal("valid settings were not applied as one profile")
+		}
+		q.decoderOverruns = 2
+		q.encoder.elapsed = time.Second
+		q.command("profile/4/4/1", now)
+		if q.decoderOverruns != 2 || q.encoder.elapsed != time.Second {
+			t.Fatal("a duplicate profile erased active pressure")
+		}
+		q.command("profile/a/a/a", now)
+		if q.rateChoice != 'a' || q.fpsChoice != 'a' || q.resolution != 'a' {
+			t.Fatal("automatic profile not restored")
+		}
+	}
+}
+
+func TestEncoderNeverMixesProfiles(t *testing.T) {
+	const modes = videoIndependent | videoFullHD | videoResize
+	q := newVideoQuality()
+	now := time.Now()
+	full := videoFrameInfo{width: 1920, height: 1080, resolution: 2, encoderTimed: true}
+	q.planEncoder(full, frameDuration, 8000, 2, 2, modes, 2, now)
+	q.command("profile/4/4/2", now)
+	start := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		<-start
+		for i := 0; i < 5000; i++ {
+			q.command("profile/1/0/0", now)
+			q.command("profile/4/4/2", now)
+		}
+	}()
+	close(start)
+	defer func() { <-done }()
+	for i := 0; i < 5000; i++ {
+		p := q.planEncoder(full, frameDuration, 8000, 2, 2, modes, 2, now)
+		high := p.rate == 4 && p.fps == 4 && p.size == 2
+		low := p.rate == 1 && p.fps == 0 && p.size == 0
+		if !high && !low {
+			t.Fatalf("encoder saw intermediate selectors: %+v", p)
+		}
+		q.issuedResize(p.resize)
+	}
+}

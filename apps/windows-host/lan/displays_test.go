@@ -218,6 +218,87 @@ func TestPinnedSizeGuardKeepsOnlyConfirmedSameScreenTransitions(t *testing.T) {
 	}
 }
 
+func TestProfileScaleNeedsIssuedCommandOnCurrentCapture(t *testing.T) {
+	const modes = videoResize | videoIndependent | videoFullHD
+	full := videoFrameInfo{width: 1920, height: 1080, resolution: 2, encoderTimed: true}
+	reduced := videoFrameInfo{width: 1280, height: 720, resolution: 1, encoderTimed: true}
+	for _, scenario := range []string{"applied", "no-write", "old-client", "unconfirmed", "replaced",
+		"restarted", "new-route", "wrong-size", "no-callback", "stall"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			client := &bufferedDisplay{state: webrtc.DataChannelStateOpen}
+			d := &displayState{client: client, displays: []captureDisplay{{name: "DISPLAY1"}}, pending: -1,
+				scaleSupported: scenario != "no-callback"}
+			q := newVideoQuality()
+			q.settingsFrame(2, 2, modes)
+			s := &sessionRecovery{ctx: ctx, stop: cancel, input: newRemoteInput(ctx), display: d, quality: q, connected: true}
+			device := &testInput{}
+			s.input.start(device)
+			s.input.enable()
+			if err := s.input.reliable([]byte{inputKey, 'A', 1}); err != nil {
+				t.Fatal(err)
+			}
+			source := func(string) mediaSource {
+				return func(_ context.Context, write func(media.Sample) error) error {
+					if err := write(media.Sample{Metadata: full}); err != nil {
+						return err
+					}
+					now := time.Now()
+					if scenario == "old-client" {
+						q.command("resolution/1", now)
+					} else {
+						q.command("profile/4/4/1", now)
+					}
+					last := 2
+					if scenario == "unconfirmed" {
+						last = 0
+					}
+					plan := q.planEncoder(full, frameDuration, 2048, 2, 2, modes, last, now)
+					next := reduced
+					switch scenario {
+					case "replaced":
+						q.command("profile/2/2/0", now)
+						q.command("profile/4/4/1", now)
+					case "new-route":
+						q.resetPathFeedback()
+					case "restarted":
+						next.encoderTimed = false
+					case "wrong-size":
+						next = videoFrameInfo{width: 960, height: 540, resolution: 0, encoderTimed: true}
+					}
+					if scenario != "no-write" {
+						q.issuedResize(plan.resize)
+					}
+					// One more old picture was already in the pipe.
+					q.planEncoder(full, frameDuration, 2048, 2, 2, modes, 1, now)
+					return write(media.Sample{Metadata: next})
+				}
+			}
+			if err := s.playDisplays(ctx, source, func(media.Sample) (uint32, error) { return 23, nil }, func() {}); err != nil {
+				t.Fatal(err)
+			}
+			if scenario == "applied" || scenario == "stall" {
+				if !s.input.enabled || len(device.seen) != 1 || d.scaleMarker != "00000017" {
+					t.Fatal("expected seamless confirmed profile", device.seen, client.sent)
+				}
+				if scenario == "applied" {
+					d.confirmScale("00000017")
+					q.planEncoder(reduced, frameDuration, 2048, 4, 4, modes, 1, time.Now())
+					if s.canScale(reduced, full) {
+						t.Fatal("reused a completed command")
+					}
+					return
+				}
+				s.tick(time.Now().Add(3 * time.Second))
+			}
+			if s.input.enabled || d.marker != "00000017" || !reflect.DeepEqual(device.seen, []string{"key 65 true", "key 65 false"}) {
+				t.Fatal("unverified transition did not fence controls", device.seen, client.sent)
+			}
+		})
+	}
+}
+
 func TestPointerMapsToPhysicalDisplayWithinVirtualDesktop(t *testing.T) {
 	for _, test := range []struct {
 		point               uint16

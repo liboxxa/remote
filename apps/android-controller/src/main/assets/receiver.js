@@ -17,6 +17,7 @@ window.stopReceiver = function () {
         clearTimeout(previous.pathTimer);
         previous.gathering?.abort();
         clearTimeout(previous.relayTimer);
+        clearTimeout(previous.profileTimer);
         clearDisplayBoundary(previous);
         cancelFrameSample(previous);
         previous.input.close();
@@ -203,7 +204,7 @@ window.setReceiverVideoSetting = function (id, setting, value) {
     const selected = receiver.pendingQuality ?? receiver.videoSettings;
     if (selected[setting] === value) return;
     receiver.pendingQuality = { rate: selected.rate, fps: selected.fps, [setting]: value, sentAt: -Infinity };
-    sendQualityRequest(receiver);
+    queueVideoProfile(receiver);
 };
 
 function validVideoLimit(value, maximum) {
@@ -235,7 +236,7 @@ window.setReceiverVideoPreset = function (id, maximum) {
     if (receiver.resolutionMode) {
         receiver.pendingResolution = { value: maximum ? '2' : 'a', sentAt: -Infinity };
     }
-    sendQualityRequest(receiver);
+    queueVideoProfile(receiver);
 };
 
 window.setReceiverResolution = function (id, value) {
@@ -243,7 +244,7 @@ window.setReceiverResolution = function (id, value) {
     if (receiver?.id !== id || !receiver.resolutionMode || !/^[a012]$/.test(value) ||
         (receiver.pendingResolution?.value ?? receiver.resolutionMode) === value) return;
     receiver.pendingResolution = { value, sentAt: -Infinity };
-    sendQualityRequest(receiver);
+    queueVideoProfile(receiver);
 };
 
 window.selectReceiverDisplay = function (id, name) {
@@ -384,6 +385,7 @@ function handleDisplayMessage(receiver, data) {
     }
     if (['display/wait', 'display/recover', 'display/resize'].includes(data)) {
         clearDisplayBoundary(receiver);
+        receiver.profileResize = null;
         receiver.displayWaiting = true;
         if (receiver.secondView) receiver.secondView.pending = null;
         receiver.input.display(false);
@@ -428,6 +430,29 @@ function handleDisplayMessage(receiver, data) {
     receiver.frameCallback = screenVideo.requestVideoFrameCallback(waitForFrame);
 }
 
+function canSendProfile(receiver) {
+    return receiver.videoProfiles && receiver.resolutionMode && receiver.videoSettings;
+}
+
+function queueVideoProfile(receiver) {
+    if (!canSendProfile(receiver)) return sendQualityRequest(receiver);
+    // Coalesce adjacent selector events without postponing the first
+    // edit indefinitely while the user continues to change settings.
+    if (receiver.profileTimer != null) return;
+    receiver.profileTimer = setTimeout(() => {
+        receiver.profileTimer = null;
+        if (session === receiver) sendQualityRequest(receiver);
+    }, 8);
+}
+
+function profileSizeApplied(receiver, selection, applied) {
+    if (receiver.profileResize?.value !== selection || (applied !== selection && !receiver.guard?.constrained)) return;
+    receiver.profileResize = null;
+    // An applied RMA7 tier retires the encoder command. This is never an
+    // acknowledgment of presentation: only the frame callback sends seen.
+    sendQualityRequest(receiver);
+}
+
 function sendQualityRequest(receiver) {
     if (receiver.recovering || receiver.peer.connectionState !== 'connected') return;
     const now = performance.now();
@@ -435,11 +460,30 @@ function sendQualityRequest(receiver) {
     if (limit && !receiver.displayWaiting && now - limit.sentAt >= 1000 &&
         sendSession(receiver.control, 'quality/limit/' + limit.value)) limit.sentAt = now;
     const resolution = receiver.pendingResolution;
+    const pending = receiver.pendingQuality;
+    if (canSendProfile(receiver)) {
+        if (receiver.profileTimer != null || receiver.displayWaiting ||
+            !(resolution && now - resolution.sentAt >= 1000 || pending && now - pending.sentAt >= 1000)) return;
+        const { rate, fps } = pending ?? receiver.videoSettings;
+        const size = resolution?.value ?? receiver.resolutionMode;
+        // Sending another resize before the encoder sees the first one
+        // would invalidate the exact same-screen transition. Remember only
+        // the latest edit and keep the normal retry as a bounded fallback.
+        if (receiver.profileResize && receiver.profileResize.value !== size &&
+            now < receiver.profileResize.until) return;
+        if (sendSession(receiver.control, 'quality/profile/' + rate + '/' + fps + '/' + size)) {
+            if (resolution && size !== 'a' && size !== receiver.resolutionMode) {
+                receiver.profileResize = { value: size, until: now + 750 };
+            }
+            if (pending) pending.sentAt = now;
+            if (resolution) resolution.sentAt = now;
+        }
+        return;
+    }
     if (resolution && !receiver.displayWaiting && now - resolution.sentAt >= 1000 &&
         sendSession(receiver.control, 'quality/resolution/' + resolution.value)) {
         resolution.sentAt = now;
     }
-    const pending = receiver.pendingQuality;
     if (!pending) return;
     const command = receiver.videoSettings ? 'quality/settings/' + pending.rate + '/' + pending.fps : 'quality/set/' + pending.mode;
     if (now - pending.sentAt >= 1000 && sendSession(receiver.control, command)) {
@@ -1001,6 +1045,7 @@ function holdReceiver(receiver, notify = true) {
     receiver.recovering = performance.now();
     receiver.answerAt = undefined;
     receiver.warmFrame = null;
+    receiver.profileResize = null;
     cancelScaleRefresh(receiver);
     announceRoutes(receiver);
     receiver.statsEpoch++;
@@ -1433,6 +1478,8 @@ async function connectWithVideoPolicy(videoPolicy, args) {
                 receiver.viewportSupported = true;
             } else if (data === 'quality/repair/1') {
                 receiver.repairFeedback = true;
+            } else if (data === 'quality/profile/1') {
+                receiver.videoProfiles = true;
             } else if (/^remember\/rg1-[A-Za-z0-9_-]{43}$/.test(data)) {
                 RemoteLink.rememberWindows(id, data.slice('remember/'.length));
             } else if (signalRestart && /^restart-key\/[A-Za-z0-9_-]{43}$/.test(data)) {
@@ -1458,6 +1505,7 @@ async function connectWithVideoPolicy(videoPolicy, args) {
                 RemoteLink.updateLimit?.(id, kbps, maximum);
             } else if (data === 'quality/resolution/off') {
                 receiver.resolutionMode = '';
+                receiver.profileResize = null;
                 receiver.appliedResolution = null;
                 receiver.pendingResolution = null;
                 RemoteLink.updateResolution(id, '', 0, 0);
@@ -1466,8 +1514,10 @@ async function connectWithVideoPolicy(videoPolicy, args) {
                 if (receiver.resolutionMode !== selection) receiver.qualitySample = null;
                 receiver.resolutionMode = selection;
                 receiver.appliedResolution = { tier: applied, width: Number(width), height: Number(height) };
-                if (receiver.pendingResolution?.value === selection) receiver.pendingResolution = null;
-                RemoteLink.updateResolution(id, selection, Number(width), Number(height));
+                if (receiver.pendingResolution?.value === selection && receiver.pendingResolution.sentAt !== -Infinity)
+                    receiver.pendingResolution = null;
+                RemoteLink.updateResolution(id, receiver.pendingResolution?.value ?? selection, Number(width), Number(height));
+                profileSizeApplied(receiver, selection, applied);
             } else if (/^quality\/settings\/[a01234]\/[a012345]\/[01234]\/[012345]\/(?:3?4?|345)$/.test(data)) {
                 const [, , rate, fps, appliedRate, appliedFps, advertised] = data.split('/');
                 const tiers = advertised.replace('3', highRefresh ? '3' : '').replace('4', canReceive60 ? '4' : '')
@@ -1481,9 +1531,10 @@ async function connectWithVideoPolicy(videoPolicy, args) {
                     fpsRequest: cadence[fps] || 0, fpsApplied: cadence[appliedFps] };
                 receiver.qualityTiers = tiers;
                 const pending = receiver.pendingQuality;
-                if (pending && ((pending.rate === rate && pending.fps === fps) ||
+                if (pending && ((pending.sentAt !== -Infinity && pending.rate === rate && pending.fps === fps) ||
                     !options.includes(pending.rate) || !options.includes(pending.fps))) receiver.pendingQuality = null;
-                RemoteLink.updateVideoSettings(id, rate, fps, Number(appliedRate), Number(appliedFps), tiers);
+                RemoteLink.updateVideoSettings(id, receiver.pendingQuality?.rate ?? rate, receiver.pendingQuality?.fps ?? fps,
+                    Number(appliedRate), Number(appliedFps), tiers);
             } else if (/^quality\/[a01234]\/[01234](?:\/(?:3|4|34))?$/.test(data)) {
                 const [, mode, applied, advertised = ''] = data.split('/');
                 const tiers = advertised.replace('3', highRefresh ? '3' : '').replace('4', fullHD ? '4' : '');

@@ -174,6 +174,7 @@ func (s *sessionRecovery) message(channel *routeStream, message string, now time
 				s.send(channel, "quality/decode/1")
 				s.send(channel, "quality/viewport/1")
 				s.send(channel, "quality/repair/1")
+				s.send(channel, "quality/profile/1")
 			}
 		}
 	case message == "input/resync" && s.supported && s.controls != nil && s.pendingSync == "":

@@ -225,9 +225,8 @@ func (q *videoQuality) advanceWideRate(now time.Time, loss, rtt, buffer, nacks, 
 	b.wideKbps = min(ceiling, from+max(10_000, from/3))
 }
 
+// Called under q.mu in planEncoder, together with encoderLimit and scaledLimit.
 func (q *videoQuality) wideRate(modes videoModes, rate, fps, resolution int, now time.Time) int {
-	q.mu.Lock()
-	defer q.mu.Unlock()
 	if modes&videoWideRate == 0 || q.stallCap != nil || q.budget.playout.ceiling() != 0 || q.stableWindows < 2 || resolution != 2 ||
 		q.budget.wideKbps == 0 || now.Sub(q.lastFeedback) >= 2400*time.Millisecond ||
 		pictureRate(modes, rate, resolution) != modes.tierKbps() {
@@ -243,8 +242,6 @@ func (q *videoQuality) wideRate(modes videoModes, rate, fps, resolution int, now
 }
 
 func (q *videoQuality) encoderLimit(frame videoFrameInfo, bytes int, now time.Time) byte {
-	q.mu.Lock()
-	defer q.mu.Unlock()
 	b := &q.budget
 	if b.since.IsZero() || now.Sub(b.since) > 3*time.Second {
 		b.bytes, b.since = 0, now
@@ -392,8 +389,6 @@ func (q *videoQuality) scaledLimit(limit byte, modes videoModes, rate, size int)
 	if modes&videoResize == 0 || size == 2 || rate == 0 || modes&(videoUltraHD|videoQuadHD) == 0 {
 		return limit
 	}
-	q.mu.Lock()
-	defer q.mu.Unlock()
 	if q.rateChoice == 'a' {
 		if scaled := limitCode(pictureRate(modes, rate, size)); scaled > 0 && (limit == 0 || scaled < limit) {
 			return scaled

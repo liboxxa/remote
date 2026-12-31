@@ -79,6 +79,24 @@ def verify_playout(work, profile):
     return rows
 
 
+def verify_switches(work):
+    trial = json.loads((work / "viewer/switches.json").read_text(encoding="utf-8-sig"))
+    rows = [row.split(" ", 2) for row in (work / "playout.log").read_text(encoding="utf-8").splitlines()]
+    keys = [(int(t), value) for t, kind, value in rows if kind == "key"]
+    gates = [value for t, kind, value in rows if kind == "gate" and keys and int(t) >= keys[0][0]]
+    clicks = [(int(t), value) for t, kind, value in rows if kind == "tap"]
+    print(f"Switches: {len(gates)} input fences, {len(clicks) // 2} click pairs, "
+          f"{keys[-1][0] - keys[0][0] if keys else 0} ms held.", flush=True)
+    if (not trial["ready"] or not trial["settled"] or trial["missing"] or trial["skipped"] or trial["released"] or
+            trial["taps"] < 120 or trial["gap"] > 1500 or len(trial["switches"]) != 11 or
+            any(s["delay"] is None or not s["applied"] for s in trial["switches"])):
+        raise RuntimeError("interrupted controls or unapplied video settings")
+    if (gates or [value for _, value in keys] != ["[65 true]", "[65 false]"] or
+            [value for _, value in clicks] != ["[0 true]", "[0 false]"] * trial["taps"] or
+            not keys[0][0] <= clicks[0][0] < clicks[-1][0] <= keys[1][0]):
+        raise RuntimeError("host did not preserve the held key and all ordered presses")
+
+
 def save_frame_trace(work, profile, output, markers, rows):
     # Both processes run on this machine. The encoder and host use Windows
     # QPC, WebView2 provides a time origin and high-resolution offsets.
@@ -295,8 +313,8 @@ def main():
     parser.add_argument("--files", action="store_true", help="test file offers and received data in a temporary folder")
     parser.add_argument("--large-file", action="store_true", help="transfer more than 128 MiB in both directions with inert input")
     parser.add_argument("--file-network", choices=("deep", "cliff", "random", "wifi"), help="shape only the synthetic host's network")
-    parser.add_argument("--playout-network", choices=("bucket", "cleanbucket", "loss8", "clear"),
-                        help="check sustained Full HD playout and input on a synthetic 8 Mbps path")
+    parser.add_argument("--playout-network", choices=("bucket", "cleanbucket", "loss8", "clear", "switches"),
+                        help="check Full HD playout on a synthetic 8 Mbps path or switch settings on a 55 Mbps path")
     parser.add_argument("--frame-trace", type=Path, help="write matched synthetic playout timings to a new JSON file")
     parser.add_argument("--feedback-encoder", type=Path, help="isolated marker encoder built with -EncoderOnly -Scene Native")
     parser.add_argument("--wall", action="store_true", help="run two isolated hosts in the same WebView2 controller process")
@@ -322,7 +340,7 @@ def main():
     parser.add_argument("--address", type=ipaddress.IPv4Address, help="private interface for the restricted TURN fixture")
     parser.add_argument("--relay", type=Path, default=ROOT / "out/windows/Release/remote-test-turn.exe")
     args = parser.parse_args()
-    if args.frame_trace and (not args.playout_network or args.frame_trace.exists()):
+    if args.frame_trace and (args.playout_network in (None, "switches") or args.frame_trace.exists()):
         parser.error("--frame-trace requires --playout-network and an unused output filename")
     if args.feedback_encoder and (not args.frame_trace or not args.feedback_encoder.is_file()):
         parser.error("--feedback-encoder requires --frame-trace and a test-only encoder")
@@ -420,7 +438,7 @@ def main():
             if args.synthetic:
                 from weak_link import WeakLink
                 profile = args.file_network or args.route_network or args.playout_network
-                if profile == "clear":
+                if profile in ("clear", "switches"):
                     profile = "lan"
                 lab = WeakLink(profile or "lan", feedback=bool(args.feedback_encoder))
                 if args.playout_network:
@@ -431,6 +449,8 @@ def main():
                                            REMOTE_TEST_ROUTE_LOG=str(work / "playout.log"), REMOTE_TEST_FILE_SCENE="1")
                     if args.playout_network == "clear":
                         lab.environment["REMOTE_TEST_LIMIT"] = "8000"
+                    if args.playout_network == "switches":
+                        lab.environment.update(REMOTE_TEST_LIMIT="55000", REMOTE_TEST_NORMAL="55000")
                 target_host = lab.build(args.feedback_encoder or native / "remote-nvenc-probe.exe", shape_desktop=bool(profile))
                 env.update({key: value for key, value in lab.environment.items() if key.startswith("REMOTE_TEST_")})
                 if args.file_network or args.large_file or args.manual_route:
@@ -458,7 +478,9 @@ def main():
                                 save_frame_trace(work, args.playout_network, args.frame_trace,
                                                  bool(args.feedback_encoder), rows)
                     event("online")
-                    if not args.frame_trace:
+                    if args.playout_network == "switches":
+                        verify_switches(work)
+                    elif not args.frame_trace:
                         verify_playout(work, args.playout_network)
                     elif not args.frame_trace.is_file():
                         raise RuntimeError("missing frame trace")

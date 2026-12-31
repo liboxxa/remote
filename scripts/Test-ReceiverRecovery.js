@@ -285,6 +285,60 @@ for (const [tiers, maximum] of [['345','3'], ['34', '3'], ['3', '3'], ['4', '4']
     assert.deepEqual(commands.slice(-2), ['quality/resolution/a', 'quality/settings/a/a']);
 }
 
+{
+    let now = 1000, flush;
+    const commands = [];
+    const state = { id: 9, videoProfiles: true, resolutionMode: 'a', qualityTiers: '345',
+        videoSettings: { rate: 'a', fps: 'a' }, peer: { connectionState: 'connected' },
+        control: { readyState: 'open', bufferedAmount: 0, send(value) { commands.push(value); } } };
+    const scope = vm.createContext({ state, document: { querySelector: () => ({}) }, window: {},
+        performance: { now: () => now }, setTimeout(fn, ms) {
+            assert.ok(ms <= 32);
+            assert.equal(flush, undefined, 'edits share a single timer');
+            flush = () => { flush = undefined; fn(); };
+            return 1;
+        } });
+    vm.runInContext(script + '\nsession = state;', scope);
+    const ui = scope.window;
+    ui.setReceiverVideoSetting(9, 'rate', '3');
+    ui.setReceiverVideoSetting(9, 'fps', '4');
+    ui.setReceiverResolution(9, '0');
+    ui.setReceiverResolution(9, '2');
+    assert.deepEqual(commands, []);
+    flush();
+    assert.deepEqual(commands, ['quality/profile/3/4/2']);
+    now += 999;
+    vm.runInContext('sendQualityRequest(state)', scope);
+    assert.equal(commands.length, 1);
+    now += 1;
+    vm.runInContext('sendQualityRequest(state)', scope);
+    assert.equal(commands[1], 'quality/profile/3/4/2');
+    ui.setReceiverVideoPreset(9, false);
+    flush();
+    assert.equal(commands.length, 2, 'wait for the current encoder size before another resize');
+    vm.runInContext("profileSizeApplied(state, '2', '1')", scope);
+    assert.equal(commands.length, 2, 'requested and applied sizes are different');
+    vm.runInContext("profileSizeApplied(state, '2', '2')", scope);
+    assert.equal(commands[2], 'quality/profile/a/a/a');
+    ui.setReceiverVideoPreset(9, true);
+    state.displayWaiting = true;
+    flush();
+    assert.equal(commands.length, 3, 'a display switch keeps the combined request pending');
+    state.displayWaiting = false;
+    vm.runInContext('sendQualityRequest(state)', scope);
+    assert.equal(commands[3], 'quality/profile/3/5/2');
+    ui.setReceiverResolution(9, '1');
+    flush();
+    assert.equal(commands.length, 4);
+    now += 1000;
+    vm.runInContext('sendQualityRequest(state)', scope);
+    assert.equal(commands[4], 'quality/profile/3/5/1', 'a missing status cannot strand the newest choice');
+    ui.setReceiverResolution(9, '0');
+    vm.runInContext('session = null', scope);
+    flush();
+    assert.equal(commands.length, 5, 'discard stale UI work after leaving the session');
+}
+
 vm.runInContext(`(() => {
     const previous = session;
     try {

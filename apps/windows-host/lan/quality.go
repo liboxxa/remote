@@ -99,6 +99,7 @@ type videoQuality struct {
 	fpsChoice       byte
 	resolution      byte
 	guardScale      guardedResize
+	manualScale     *guardedResize
 	limitKbps       int
 	compact         bool
 	target          int
@@ -193,6 +194,7 @@ func (q *videoQuality) resetFeedback() {
 	q.largePictures = pictureDelays{}
 	q.budget = videoBudget{}
 	q.guardScale = guardedResize{}
+	q.manualScale = nil
 	q.lastFeedback = time.Time{}
 	q.stableWindows = 0
 }
@@ -299,6 +301,34 @@ func (q *videoQuality) initialLow() bool {
 		q.target == qualityLow && q.fpsTarget.tier == qualityLow && q.spatial.tier == qualityLow
 }
 
+// Validate the whole profile before changing any selector. Retries can
+// re-announce the choices without clearing decoder or link evidence.
+func (q *videoQuality) selectProfile(rate, fps, size byte, manual bool) {
+	changed := false
+	if q.rateChoice != rate || q.fpsChoice != fps {
+		q.rateChoice, q.fpsChoice = rate, fps
+		q.poor, q.good = 0, 0
+		q.fpsTarget.poor, q.fpsTarget.good = 0, 0
+		changed = true
+	}
+	if q.resolution != size {
+		q.resolution = size
+		q.guardScale, q.manualScale = guardedResize{}, nil
+		if manual && size != 'a' {
+			q.manualScale = &guardedResize{selection: size}
+		}
+		q.spatial.poor, q.spatial.good = 0, 0
+		q.encoder, q.resizeHold = encoderWindow{}, 0
+		changed = true
+	}
+	if changed {
+		q.budget.playout.resetWindows()
+		q.narrow = bandwidthProbe{}
+		q.largePictures = pictureDelays{}
+		q.decoderOverruns = 0
+	}
+}
+
 func (q *videoQuality) command(command string, now time.Time) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -328,18 +358,19 @@ func (q *videoQuality) command(command string, now time.Time) {
 		}
 		return
 	}
+	if value, ok := strings.CutPrefix(command, "profile/"); ok {
+		if q.modes&(videoIndependent|videoResize) == videoIndependent|videoResize &&
+			len(value) == 5 && value[1] == '/' && value[3] == '/' &&
+			q.modes.validChoice(value[0]) && q.modes.validFPS(value[2]) &&
+			strings.IndexByte("a012", value[4]) >= 0 {
+			q.selectProfile(value[0], value[2], value[4], true)
+			q.revision++
+		}
+		return
+	}
 	if choice, ok := strings.CutPrefix(command, "resolution/"); ok {
 		if q.modes&videoResize != 0 && len(choice) == 1 && strings.Contains("a012", choice) {
-			if q.resolution != choice[0] {
-				q.budget.playout.resetWindows()
-				q.narrow = bandwidthProbe{}
-				q.largePictures = pictureDelays{}
-				q.guardScale = guardedResize{}
-			}
-			q.resolution = choice[0]
-			q.decoderOverruns = 0
-			q.spatial.poor, q.spatial.good = 0, 0
-			q.encoder, q.resizeHold = encoderWindow{}, 0
+			q.selectProfile(q.rateChoice, q.fpsChoice, choice[0], false)
 		}
 		return
 	}
@@ -402,15 +433,7 @@ func (q *videoQuality) command(command string, now time.Time) {
 			!q.modes.validChoice(choices[0]) || !q.modes.validFPS(choices[2]) {
 			return
 		}
-		if q.rateChoice != choices[0] || q.fpsChoice != choices[2] {
-			q.budget.playout.resetWindows()
-			q.narrow = bandwidthProbe{}
-			q.largePictures = pictureDelays{}
-		}
-		q.rateChoice, q.fpsChoice = choices[0], choices[2]
-		q.decoderOverruns = 0
-		q.poor, q.good = 0, 0
-		q.fpsTarget.poor, q.fpsTarget.good = 0, 0
+		q.selectProfile(choices[0], choices[2], q.resolution, false)
 		q.revision++
 		return
 	}
@@ -820,9 +843,55 @@ func (m videoModes) validFPS(choice byte) bool {
 	return m.validChoice(choice) || choice == '5' && m.supports(quality144)
 }
 
-func (q *videoQuality) settingsFrame(applied, appliedRate int, modes videoModes) (string, int, int, uint64, bool) {
+type encoderPlan struct {
+	settings, dimensions  string
+	rate, fps, size, wide int
+	limit                 byte
+	revision              uint64
+	automatic             bool
+	resize                *guardedResize
+}
+
+// One snapshot for the entire pipe write. A control callback may arrive
+// between frames but cannot mix an old bitrate with a new size or cadence.
+// Never hold this lock during an encoder, network or status write.
+func (q *videoQuality) planEncoder(frame videoFrameInfo, duration time.Duration, bytes, applied, appliedRate int,
+	modes videoModes, previous int, now time.Time) encoderPlan {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	var p encoderPlan
+	p.limit = q.encoderLimit(frame, bytes, now)
+	p.settings, p.rate, p.fps, p.revision, p.automatic = q.settingsFrame(applied, appliedRate, modes)
+	p.dimensions, p.size = q.resolutionFrame(frame, duration)
+	p.limit = q.scaledLimit(p.limit, modes, p.rate, p.size)
+	p.wide = q.wideRate(modes, p.rate, p.fps, p.size, now)
+	if edit := q.manualScale; edit != nil {
+		if modes&videoResize != 0 && frame.encoderTimed && int(frame.resolution) == previous &&
+			previous != p.size && edit.selection == '0'+byte(p.size) {
+			edit.from, edit.to = frame.resolution, uint32(p.size)
+			p.resize = edit
+		} else {
+			q.manualScale = nil
+		}
+	}
+	return p
+}
+
+func (q *videoQuality) issuedResize(edit *guardedResize) {
+	if edit == nil {
+		return
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	// Pointer identity also rejects a switch away and back while blocked
+	// in Write. The next frame must still match the exact issued tier.
+	if q.manualScale == edit {
+		q.guardScale, q.manualScale = *edit, nil
+	}
+}
+
+// The frame planning helpers run under q.mu in planEncoder.
+func (q *videoQuality) settingsFrame(applied, appliedRate int, modes videoModes) (string, int, int, uint64, bool) {
 	q.available, q.modes = true, modes
 	if q.limitKbps > modes.maximumKbps() {
 		q.limitKbps = modes.maximumKbps()
@@ -948,9 +1017,9 @@ func (q *videoQuality) visibleTier() int {
 	return 2
 }
 
-// A fixed size may change temporarily when its transport budget collapses.
-// Only a transition away from the previously applied target, under the
-// same user selection, can use the scale acknowledgment in either direction.
+// A pinned size may move under a temporary transport guard. A new
+// selection starts with no transition and can only be armed by a complete
+// profile write. Both require the exact applied source and requested tier.
 type guardedResize struct {
 	selection byte
 	from, to  uint32
@@ -971,8 +1040,6 @@ func (r *guardedResize) observe(selection byte, frame videoFrameInfo, target uin
 }
 
 func (q *videoQuality) resolutionFrame(frame videoFrameInfo, duration time.Duration) (string, int) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
 	if !frame.encoderTimed {
 		q.encoder = encoderWindow{}
 	} else if (q.resolution == 'a' || q.fpsChoice == 'a') && q.encoder.elapsed < 3*time.Second {
