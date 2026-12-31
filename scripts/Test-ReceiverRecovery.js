@@ -625,6 +625,38 @@ async function verifyEarlyCandidates() {
     // Binding response after losses at 0 and 500 ms needs the 1500 ms
     // retransmission plus the trip back. Keep restarts and TLS bounded.
     const savedNow = context.performance.now;
+    // A STUN reply on the working interface takes a full round trip
+    // after the 500 ms retransmission. Bound the estimate to the first
+    // observed mapping even if more candidates arrive before the relay.
+    for (const [first, relayAt, retry, total, expected] of [
+        [60, 0, false, 5000, 700],
+        [280, 0, false, 5000, 830],
+        [530, 0, false, 5000, 1000],
+        [750, 0, false, 5000, 1050],
+        [280, 420, false, 5000, 830],
+        [280, 0, true, 5000, 460],
+        [280, 0, false, 760, 760]
+    ]) {
+        let elapsed = 0;
+        context.performance.now = () => 1000 + elapsed;
+        peer.localDescription.sdp = host + second;
+        peer.getConfiguration = () => ({ iceTransportPolicy: 'all',
+            iceServers: [{ urls: relayAt ? ['stun:fixture', 'turn:fixture'] : ['stun:fixture'] }] });
+        const pending = vm.runInContext('localOffer(testPeer, ' + total + ', undefined, ' + retry + ')', context);
+        elapsed = first;
+        peer.localDescription.sdp += mapping;
+        listeners.get('icecandidate')();
+        if (relayAt) {
+            elapsed = relayAt;
+            peer.localDescription.sdp += 'a=candidate:3 1 udp 10 192.0.2.8 53002 typ relay\r\n';
+            listeners.get('icecandidate')();
+        }
+        const timer = [...timers.values()].sort((a, b) => a.delay - b.delay)[0];
+        assert.equal(timer.delay, expected === total ? total : expected - elapsed, 'allow the second mapping to return');
+        timer.callback();
+        assert.equal(await pending, peer.localDescription);
+        assert.equal(timers.size, 0);
+    }
     for (const [delay, retry, endpoint, total, bound] of [
         [60, false, 'turn:fixture', 5000, 1600],
         [365, false, 'turn:fixture?transport=udp', 5000, 1865],

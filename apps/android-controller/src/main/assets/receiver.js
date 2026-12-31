@@ -652,6 +652,7 @@ function localOffer(peer, deadlineMs, signal, restarting = false) {
         const wantsReflexive = udpTURN || urls.some(url => /^stuns?:/i.test(url));
         const start = performance.now();
         let finishAt = start + deadlineMs;
+        let mappingRetry;
         let settle;
         function cleanup() {
             clearTimeout(timer);
@@ -701,10 +702,14 @@ function localOffer(peer, deadlineMs, signal, restarting = false) {
             const relayWait = udpTURN ? 1500 + Math.max(100, Math.min(400, now - start)) : 1600;
             const remaining = restarting ? (relay ? 950 : mapped ? 1400 : 1900)
                 : (relay ? relayWait : mapped ? 2500 : 3500);
+            // A second interface may need 500 ms plus one trip to STUN
+            // and back. Use the first mapping to estimate that trip.
+            if (mapped && wantsReflexive && !restarting && !relayOnly) {
+                mappingRetry ??= start + Math.max(700, Math.min(1000, now - start + 550));
+            }
             let until = ready ? now + (restarting ? 180 : 300) : start + remaining;
-            if (ready && !restarting && !relayOnly && wantsReflexive && mapped && until < start + 700 &&
-                missingIPv4Mapping(peer.localDescription.sdp)) {
-                until = start + 700;
+            if (ready && mappingRetry !== undefined && until < mappingRetry && missingIPv4Mapping(peer.localDescription.sdp)) {
+                until = mappingRetry;
             }
             if (until >= finishAt) return;
             finishAt = until;

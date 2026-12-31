@@ -119,6 +119,7 @@ func gatherAnswer(ctx context.Context, peer *webrtc.PeerConnection, gathered, ch
 	}
 	start := time.Now()
 	until := start.Add(maximum)
+	var mappingRetry time.Time
 	timer := time.NewTimer(time.Until(until))
 	defer timer.Stop()
 	for {
@@ -146,6 +147,14 @@ func gatherAnswer(ctx context.Context, peer *webrtc.PeerConnection, gathered, ch
 		// interfaces and TURN transports, including when one endpoint is down.
 		mapped := strings.Contains(local.SDP, " typ srflx")
 		relay := strings.Contains(local.SDP, " typ relay")
+		now := time.Now()
+		if mapped && wantSTUN && !restarting && mappingRetry.IsZero() {
+			// A lost first Binding costs 500 ms plus the trip to STUN
+			// and back. Estimate that trip once, before any slow relay.
+			// Leave 50 ms for jitter, bounded to 700–1000 ms overall.
+			wait := now.Sub(start) + 550*time.Millisecond
+			mappingRetry = start.Add(max(700*time.Millisecond, min(time.Second, wait)))
+		}
 		// A restarted peer still needs time for nomination and, on failure,
 		// a second relay attempt inside the original recovery deadline.
 		hostWait, partialWait, relayWait, settle := 3500*time.Millisecond, 2500*time.Millisecond, 1600*time.Millisecond, 300*time.Millisecond
@@ -154,13 +163,9 @@ func gatherAnswer(ctx context.Context, peer *webrtc.PeerConnection, gathered, ch
 		}
 		next := start.Add(hostWait)
 		if (mapped || !wantSTUN) && (relay || !wantTURN) {
-			next = time.Now().Add(settle)
-			// One IPv4 interface has responded but another may have lost
-			// its first Binding. Leave room for the 500 ms retry and a
-			// round trip. Completion still wins, even on a fast network.
-			retry := start.Add(700 * time.Millisecond)
-			if !restarting && mapped && wantSTUN && next.Before(retry) && missingIPv4Mapping(local.SDP) {
-				next = retry
+			next = now.Add(settle)
+			if next.Before(mappingRetry) && missingIPv4Mapping(local.SDP) {
+				next = mappingRetry
 			}
 		} else if relay {
 			// With losses at 0 and 500 ms Pion sends Binding again at

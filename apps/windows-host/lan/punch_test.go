@@ -101,6 +101,12 @@ func TestSecondAddressNATPunch(t *testing.T) {
 	}
 }
 
+func TestDistantSecondAddressNATPunch(t *testing.T) {
+	restricted := vnet.NATType{FilteringBehavior: vnet.EndpointAddrPortDependent}
+	runNATTrial(t, natTrial{hostNAT: restricted, controllerNAT: restricted,
+		outage: 350 * time.Millisecond, dropBindings: 1, dualAddress: true, pathDelay: 140 * time.Millisecond})
+}
+
 func TestBothEndpointsGatherTURN(t *testing.T) {
 	restricted := vnet.NATType{FilteringBehavior: vnet.EndpointAddrPortDependent}
 	t.Run("late direct check", func(t *testing.T) {
