@@ -2,7 +2,7 @@
 
 import unittest
 
-from weak_link import marker_start_ready, presentation_window
+from weak_link import WeakLink, marker_start_ready, presentation_window
 
 
 class MarkerTiming(unittest.TestCase):
@@ -26,6 +26,23 @@ class MarkerTiming(unittest.TestCase):
                  (4, 12, 1000), (4, 13, 21000), (4, 14, 21010)]
         self.assertEqual(presentation_window(emitted, shown, 120000, 142000),
                          (4, {1280: 1, 960: 2}, [140, 20010]))
+
+    def test_cliff_gap_includes_last_actual_callback_before_the_rate_change(self):
+        emitted = [["lab-stamp", str(stamp), "1", str(when), "960"]
+                   for stamp, when in [(10, 10111), (11, 10202), (12, 10244), (13, 10450), (14, 10999), (15, 11000)]]
+        shown = [(4, 10, 201), (4, 10, 209), (5, 11, 250), (4, 24, 290),
+                 (4, 12, 501), (4, 14, 551), (4, 15, 620)]
+        self.assertEqual(presentation_window(emitted, shown, 10244, 11000, include_previous=True),
+                         (3, {960: 2}, [300, 50]))
+        self.assertEqual(presentation_window(emitted, shown[2:], 10244, 11000, include_previous=True),
+                         (3, {960: 2}, [50]))
+
+    def test_fastedge_uses_same_cliff_as_wideedge_on_a_shorter_route(self):
+        lab = WeakLink("fastedge")
+        self.addCleanup(lab.folder.cleanup)
+        env = lab.environment
+        self.assertEqual([env["REMOTE_TEST_" + k] for k in ("NORMAL", "LIMIT", "DELAY", "QUEUE", "CONDITION")],
+                         ["55000", "550", "39", "3900", "wideedge"])
 
 
 if __name__ == "__main__":

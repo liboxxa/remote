@@ -1372,7 +1372,7 @@ def main():
     parser.add_argument("--route-rounds", type=int, choices=range(1, 11), default=1)
     parser.add_argument("--synthetic-files", action="store_true", help="isolate the file picker test from the physical desktop and input")
     parser.add_argument("--turn-udp-port", type=int, help="preserve this local TURN UDP listener during relay fallback")
-    parser.add_argument("--weak-link", choices=("lan", "cliff", "deep", "scale", "edge", "wideedge", "slow", "wifi", "long", "burst",
+    parser.add_argument("--weak-link", choices=("lan", "cliff", "deep", "scale", "edge", "wideedge", "fastedge", "slow", "wifi", "long", "burst",
                                                     "random", "loss1", "loss8", "bucket", "cleanbucket", "sparse", "parity", "jitter", "outage",
                                                     "blackout", "duplex", "return", "roam", "ackgap", "cursorloss", "slowstart", "startgap"),
                         help="build a synthetic LAN host and verify sustained input during emulated congestion")

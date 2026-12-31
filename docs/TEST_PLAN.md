@@ -238,6 +238,8 @@ Windows 的 `--synthetic --playout-network switches` 也支持 `--frame-trace <�
 
 ## 自动缩放首帧丢失
 
+另测在大帧发送期间突然限速。使用同一台专用模拟器、允许 4K 的合成测试 APK 与配套大图案编码器，运行 `Test-LanEmulator.py --feedback --stamp-start --weak-trace`，分别加 `--weak-link fastedge` 和 `--weak-link wideedge`。两者初始出口 55 Mbps，依次另加 39 与 65 ms，排队上限 3900 ms。从第 16 秒起，等到一帧达到 128 KiB 后，在已发出约三分之一帧时降至 550 kbps，第 42 秒恢复。记录触发位置、之后四秒内的峰值排队和最长视频回调间隔，间隔含降速前最后一次已呈现的回调。对照第 16 至 42 秒的触摸反馈、完整按松、暂停次数与恢复原宽度的时间。没有达到大帧条件的轮次不能作为降速结果。
+
 用隔离模拟器、合成画面、测量专用编码器与 APK，配合 `Test-LanEmulator.py --feedback --weak-trace --weak-link scale`。带宽从 15 Mbps 降至 650 kbps，出口另加 120 ms，排队最多 1200 ms。夹具在第 16 秒后丢弃第一张缩小画面的全部视频包及重发，保留缩放标记和控制消息。先核对标记的 RTP 时间戳只对应一张被丢弃的画面且没有呈现，随后检查新的呈现回执、按松匹配、画面覆盖、排队和输入暂停。另用 `cliff` 与 `deep` 避免只优化特定丢包方式。
 
 `Test-ReceiverRecovery.js` 覆盖时间戳回绕、旧标记、新目标、增加宽度时延后补帧、已呈现取消、切换显示器取消和只请求一次。主机在没有呈现回执时仍须暂停输入，绝不能用刷新请求解除暂停。测量专用 APK 只能用于隔离设备。正式构建应通过 `Test-AndroidPayload.ps1`。

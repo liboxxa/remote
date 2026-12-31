@@ -24,6 +24,7 @@ PROFILES = {
     "scale": (15000, 650, 120, 1200),
     "edge": (15000, 550, 110, 3900),
     "wideedge": (55000, 550, 65, 3900),
+    "fastedge": (55000, 550, 39, 3900),
     "slow": (650, 650, 115, 230),
     "wifi": (1800, 1800, 68, 560),
     "long": (8000, 8000, 180, 600),
@@ -69,18 +70,29 @@ def marker_start_ready(stream, output):
     return enabled and len(sent & seen) >= 2
 
 
-def presentation_window(stream, events, begin, end):
+def presentation_window(stream, events, begin, end, *, include_previous=False):
     # Select frames with the host clock. Compute each inter-frame gap
     # entirely in WebView time. The two clocks need not be synchronized.
     widths = {int(row[1]): int(row[4]) for row in stream
               if row[0] == "lab-stamp" and len(row) >= 5 and begin <= int(row[3]) < end}
     sent = len(widths)
     counts, shown = {}, []
+    # A cliff can start inside one large frame. The first post-cliff
+    # callback may end the longest freeze. Count only the gap from the
+    # last distinct presented frame, never that frame in the new window.
+    earlier = {int(row[1]) for row in stream
+               if row[0] == "lab-stamp" and len(row) >= 5 and int(row[3]) < begin} if include_previous else set()
+    previous = None
     for kind, stamp, at in events:
+        if kind == 4 and not shown and stamp in earlier:
+            previous = at
+            earlier.remove(stamp)
         if kind == 4 and stamp in widths:
             width = widths.pop(stamp)
             counts[width] = counts.get(width, 0) + 1
             shown.append(at)
+    if previous is not None:
+        shown.insert(0, previous)
     return sent, counts, [b - a for a, b in zip(shown, shown[1:])]
 
 
@@ -113,7 +125,7 @@ class WeakLink:
             tag = "Local\\RemoteTest-" + secrets.token_hex(16)
             self.marker = mmap.mmap(-1, 1, tagname=tag)
             self.environment["REMOTE_TEST_MARKER"] = tag
-        self.environment["REMOTE_TEST_CONDITION"] = profile
+        self.environment["REMOTE_TEST_CONDITION"] = "wideedge" if profile == "fastedge" else profile
         for name, value in zip(("NORMAL", "LIMIT", "DELAY", "QUEUE"), PROFILES[profile]):
             self.environment["REMOTE_TEST_" + name] = str(value)
 
@@ -399,6 +411,13 @@ class WeakLink:
                 print(f"Video callbacks seconds {a}-{b}: {sum(widths.values())}/{sent} sent, "
                       f"by width {widths}, gaps P50/P95/P99 {percentiles(gaps)} ms, "
                       f"max {max(gaps, default=0)} ms, above 100 ms {sum(g > 100 for g in gaps)}.", flush=True)
+            for row in self.trace.copy():
+                if row[0] == "lab-collapse":
+                    begin = int(row[1])
+                    sent, widths, gaps = presentation_window(self.trace.copy(), events, begin, begin + 4000,
+                                                             include_previous=True)
+                    print(f"Video callbacks first 4 s after cliff: {sum(widths.values())}/{sent} sent, "
+                          f"by width {widths}, largest gap including transition {max(gaps, default=None)} ms.", flush=True)
         if self.profile == "scale":
             stamps_lost = {int(row[1]) for row in self.trace if row[0] == "lab-scale-lost"}
             marked = {int(row[3], 16) for row in self.trace if row[0] == "lab-scale" and row[2] == "sent"}
@@ -606,12 +625,17 @@ class WeakLink:
         print("FlexFEC: negotiated", any(row[1] == "true" for row in rows("lab-protection")),
               "disabled" if self.without_repair else "automatic", "packets", len(parity),
               "RTP bytes", sum(int(p[2]) for p in parity), flush=True)
-        if self.profile in ("edge", "wideedge"):
+        if self.profile in ("edge", "wideedge", "fastedge"):
             trigger = rows("lab-collapse")
             if len(trigger) != 1:
                 raise RuntimeError("No large picture available to trigger the configured mid-frame cliff")
-            print(f"Mid-frame cliff at {(int(trigger[0][1]) - start) / 1000:.3f}s, "
-                  f"source bytes {trigger[0][2]}, prefix {trigger[0][3]} bytes.", flush=True)
+            began = int(trigger[0][1])
+            waits = [int(row[2]) for row in rows("lab-queue") if began <= int(row[1]) < began + 4000]
+            if not waits or not start + 16000 <= began <= start + 38000:
+                raise RuntimeError("No full four-second sample after the mid-frame cliff")
+            print(f"Mid-frame cliff at {(began - start) / 1000:.3f}s, "
+                  f"source bytes {trigger[0][2]}, prefix {trigger[0][3]} bytes, "
+                  f"first 4 s queue P50/P95/P99 {percentiles(waits)} ms, peak {max(waits)} ms.", flush=True)
         if trace:
             print("Host startup relative to first encoded frame (ms):",
                   [(row[1], int(row[2]) - start) for row in rows("lab-start")])
