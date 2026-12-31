@@ -67,6 +67,7 @@ var (
 	edgeSize   atomic.Int64
 	edgeBytes  atomic.Int64
 	frameCode  atomic.Uint32
+	tapCount   atomic.Uint32
 	videoPT    atomic.Uint32
 	omitDrain  atomic.Bool
 	condition  = os.Getenv("REMOTE_TEST_CONDITION")
@@ -545,8 +546,14 @@ func (inertInput) button(button byte, down bool, at *inputPoint) (bool, error) {
 	if playout {
 		labRoute("tap", button, down)
 	}
-	if at != nil && button == 0 && down && os.Getenv("REMOTE_TEST_MARKER") != "" {
-		fmt.Fprintln(os.Stderr, "lab-marker", at.x>>12)
+	if button == 0 && os.Getenv("REMOTE_TEST_MARKER") != "" {
+		if playout && !down {
+			// One synthetic marker per completed press. At 720 ms between
+			// presses the same code cannot recur in the 8 s matching window.
+			fmt.Fprintln(os.Stderr, "lab-marker", 1+5*(tapCount.Add(1)-1)%14)
+		} else if !playout && down && at != nil {
+			fmt.Fprintln(os.Stderr, "lab-marker", at.x>>12)
+		}
 	}
 	fmt.Fprintln(os.Stderr, "lab-button", time.Now().UnixMilli(), button, down)
 	return true, nil

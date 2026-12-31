@@ -145,9 +145,10 @@ class Emulator:
 
 
 @contextlib.contextmanager
-def desktop(host_path, environment, options):
+def desktop(host_path, environment, options, on_log=None):
     with subprocess.Popen([host_path, "-desktop-ui"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL, env=environment, text=True, encoding="utf-8") as host:
+                          stderr=subprocess.PIPE if on_log else subprocess.DEVNULL,
+                          env=environment, text=True, encoding="utf-8") as host:
         messages = queue.Queue()
 
         def collect():
@@ -156,6 +157,11 @@ def desktop(host_path, environment, options):
             messages.put(None)
 
         threading.Thread(target=collect, daemon=True).start()
+        if on_log:
+            def collect_log():
+                for line in host.stderr:
+                    on_log(line)
+            threading.Thread(target=collect_log, daemon=True).start()
 
         def command(value):
             host.stdin.write(value + "\n")

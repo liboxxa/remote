@@ -223,7 +223,8 @@ namespace Remote.Desktop
                     }
                     Console.WriteLine("Windows decoded video and showed the authorized scope and ICE route.");
                     if (synthetic && inputExpected && values.ContainsKey("playout")) {
-                        await VerifyPlayout(controller, browser, (string)values["playout"], profile);
+                        await VerifyPlayout(controller, browser, (string)values["playout"], profile,
+                            values.ContainsKey("frameTrace") && (bool)values["frameTrace"]);
                         controller.Close();
                         return;
                     }
@@ -1200,7 +1201,7 @@ namespace Remote.Desktop
             return true;
         }";
 
-        private static async Task VerifyPlayout(ControllerWindow window, WebView2 browser, string profile, string folder)
+        private static async Task VerifyPlayout(ControllerWindow window, WebView2 browser, string profile, string folder, bool trace)
         {
             var rate = Field<ComboBox>(window, "rateChoice");
             var fps = Field<ComboBox>(window, "fpsChoice");
@@ -1214,10 +1215,18 @@ namespace Remote.Desktop
                 if (!screenVideo.requestVideoFrameCallback) return false;
                 const click = " + SyntheticClick + @";
                 const start = performance.now();
+                const trace = window.trialFrames = " + (trace ? "{ start: performance.timeOrigin + start, frames: [], clicks: [] }" : "null") + @";
                 const row = window.playoutTrial = {frames:0, gap:0, last:30000, taps:0, skipped:0, full:false,
                     protected:false, low:false, finalFull:false, finalTime:0};
                 const next = (at, frame) => {
                     const t = Math.round(at - start);
+                    if (trace && trace.frames.length < 15000) {
+                        const s = session?.playoutSample;
+                        trace.frames.push([frame.rtpTimestamp, Math.round(performance.now() - start), frame.width,
+                            Number.isFinite(frame.receiveTime) ? Math.round(frame.receiveTime - start) : null,
+                            Math.round(frame.processingDuration * 1000), s?.bufferMs, s?.rttMs, s?.videoKbps,
+                            session?.playoutMode, s?.nacksPerSecond, s?.decodedFps, s?.lossPercent, s?.jitterMs]);
+                    }
                     if (t >= 18000 && t < 27000 && frame.width === 1920) row.full = true;
                     if (t >= 30000 && t < 61000) {
                         row.frames++;
@@ -1236,7 +1245,10 @@ namespace Remote.Desktop
                         clearInterval(row.timer);
                         row.rolling = session?.input.clickStats();
                     } else if (t >= 30000) {
-                        if (click()) row.taps++; else row.skipped++;
+                        if (click()) {
+                            row.taps++;
+                            if (trace) trace.clicks.push(t);
+                        } else row.skipped++;
                     }
                 }, 720);
                 return true;
@@ -1264,6 +1276,9 @@ namespace Remote.Desktop
                 return row;
             })()");
             Console.WriteLine("WebView2 synthetic playout " + profile + " " + result);
+            if (trace) File.WriteAllText(Path.Combine(folder, "frames.json"),
+                await browser.ExecuteScriptAsync("window.trialFrames"));
+            File.WriteAllText(Path.Combine(folder, "playout.json"), result);
             var row = Json.Deserialize<Dictionary<string, object>>(result);
             if (row == null || !(bool)row["full"] || !(bool)row["finalFull"] || !(bool)row["ready"] ||
                 (int)row["finalTime"] < 80500 || (int)row["skipped"] != 0 || (int)row["taps"] < 40 ||
@@ -1272,7 +1287,6 @@ namespace Remote.Desktop
                 (profile.EndsWith("bucket") && (!(bool)row["protected"] || !(bool)row["low"])) ||
                 (profile == "clear" && ((bool)row["protected"] || (bool)row["low"])))
                 throw new InvalidOperationException("Full HD recovery, continuity or selection check failed.");
-            File.WriteAllText(Path.Combine(folder, "playout.json"), result);
         }
 
         private static async Task VerifyPictureFeedback(ControllerWindow window, WebView2 browser)

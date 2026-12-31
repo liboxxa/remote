@@ -75,6 +75,7 @@ class WeakLink:
         self.environment = os.environ.copy()
         self.environment.pop("REMOTE_TEST_MARKER", None)
         self.environment.pop("REMOTE_TEST_PLAYOUT", None)
+        self.environment.pop("REMOTE_TEST_FRAME_TRACE", None)
         self.marker = None
         if feedback:
             tag = "Local\\RemoteTest-" + secrets.token_hex(16)
@@ -128,6 +129,18 @@ class WeakLink:
         if desktop_encoder:
             shutil.copyfile(desktop_encoder, folder / "remote-nvenc-probe.exe")
             if self.environment.get("REMOTE_TEST_PLAYOUT") == "1":
+                if self.marker is not None:
+                    replace("media.go", ("size := binary.LittleEndian.Uint32(fields[:4])",
+                                         "size := binary.LittleEndian.Uint32(fields[:4]); frameCode.Store(size>>28); size &= 0x0fffffff"))
+                if self.environment.get("REMOTE_TEST_FRAME_TRACE"):
+                    overlay[str(source / "lab_frames.go")] = str(transport.with_name("frames.go"))
+                    replace("session.go", ("stamp, err := track.write(sample)", """
+                        began, tick := time.Now(), localInputTick()
+                        stamp, err := track.write(sample)
+                        if err == nil {
+                            frame, _ := sample.Metadata.(videoFrameInfo)
+                            labSentFrame(track, frame, stamp, len(sample.Data), began, tick)
+                        }"""))
                 # Keep the synthetic source fixed at Full HD on machines
                 # that advertise larger displays. Never change OS resolution.
                 replace("media.go", ("input, err = process.StdinPipe()", """

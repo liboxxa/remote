@@ -76,6 +76,72 @@ def verify_playout(work, profile):
     elif ("random" if profile == "loss8" else "policed") not in drops:
         raise RuntimeError("test did not exercise the selected network impairment")
     print(f"Inert host confirmed {len(edges) // 2} ordered down/up pairs, {len(drops)} affected seconds.", flush=True)
+    return rows
+
+
+def save_frame_trace(work, profile, output, markers, rows):
+    # Both processes run on this machine. The encoder and host use Windows
+    # QPC, WebView2 provides a time origin and high-resolution offsets.
+    from weak_link import percentiles
+    frequency = c.c_int64()
+    if not c.windll.kernel32.QueryPerformanceFrequency(c.byref(frequency)) or frequency.value <= 0:
+        raise RuntimeError("missing Windows performance counter frequency")
+    video = json.loads((work / "viewer/frames.json").read_text(encoding="utf-8-sig"))
+    events = [(round(int(t) - video["start"], 2), kind) for t, kind, _ in rows
+              if kind in ("tap", "gate", "presented", "sync", "enabled", "paused", "resumed")]
+    edges = [t for t, kind in events if kind == "tap"]
+    taps = len(edges) // 2
+    if len(video["clicks"]) != taps or any(right - left < 8000 for left, right in
+                                           zip(video["clicks"], video["clicks"][14:])):
+        raise RuntimeError("missing clicks or overlapping marker windows")
+    sent = {}
+    for line in (work / "sent-frames.txt").read_text(encoding="ascii").splitlines():
+        stamp, us, tick, capture, write, gap, width, size, rate, ceiling, flight, window, age, code = map(int, line.split())
+        if stamp in sent:
+            raise RuntimeError("duplicate frame timestamp")
+        sent[stamp] = dict(start=round(us / 1000 - video["start"], 2), width=width, size=size, rate=rate, code=code,
+                           ceiling=ceiling, flight=flight, window=window, ackAge=age, gap=gap / 1000,
+                           write=write / 1000, pipe=round((tick - capture) * 1000 / frequency.value, 2) if capture else None)
+    columns = "stamp at width received decode buffer rtt kbps mode nacks fps loss jitter".split()
+    matched = []
+    for row in video["frames"]:
+        frame = dict(zip(columns, row, strict=True))
+        host = sent.get(frame["stamp"])
+        if not host or host["width"] != frame["width"]:
+            continue
+        frame.update(host)
+        frame["afterWrite"] = round(frame["at"] - frame["start"] - frame["write"], 2)
+        if frame["received"] is not None:
+            frame["network"] = round(frame["received"] - frame["start"] - frame["write"], 2)
+            frame["playout"] = frame["at"] - frame["received"]
+        if frame["pipe"] is not None:
+            frame["total"] = round(frame["at"] - frame["start"] + frame["pipe"], 2)
+        matched.append(frame)
+    inputs = [round(down - click, 1) for down, click in zip(edges[::2], video["clicks"], strict=True)]
+    print(f"Click to inert host P50/95/99 ms {percentiles(inputs)}", flush=True)
+    observations = []
+    if markers:
+        for index, click in enumerate(video["clicks"]):
+            code = 1 + 5 * index % 14
+            observations.append(next((round(f["at"] - click, 1) for f in matched
+                                      if f["code"] == code and 0 <= f["at"] - click < 8000), None))
+        times = [value for value in observations if value is not None]
+        print(f"Independent markers {len(times)}/{len(observations)}, P50/95/99 ms {percentiles(times)}", flush=True)
+    with output.open("x", encoding="utf-8") as dest:
+        json.dump(dict(profile=profile, frames=matched, sent=len(sent), callbacks=len(video["frames"]),
+                       clicks=video["clicks"], events=events, feedback=observations),
+                  dest, separators=(",", ":"), allow_nan=False)
+    if markers and len(times) < taps * .8:
+        raise RuntimeError("less than 80% of feedback markers visible")
+    if len(matched) < len(video["frames"]) * .99:
+        raise RuntimeError("less than 99% of video callbacks matched")
+    period = [f for f in matched if 30000 <= f["at"] < 61000]
+    if not period or not any("total" in f for f in period):
+        raise RuntimeError("no matched time-stamped frames during the test window")
+    print(f"Matched {len(matched)}/{len(video['frames'])} callbacks, {len(sent)} frames sent. "
+          f"Window n={len(period)}, P50/95/99 ms:", flush=True)
+    for key in ("pipe", "write", "afterWrite", "network", "playout", "decode", "buffer", "total"):
+        print(key, percentiles([f[key] for f in period if f.get(key) is not None]), flush=True)
 
 
 def verify_files(folder, send, event, large=False, profile=None):
@@ -231,6 +297,8 @@ def main():
     parser.add_argument("--file-network", choices=("deep", "cliff", "random", "wifi"), help="shape only the synthetic host's network")
     parser.add_argument("--playout-network", choices=("bucket", "cleanbucket", "loss8", "clear"),
                         help="check sustained Full HD playout and input on a synthetic 8 Mbps path")
+    parser.add_argument("--frame-trace", type=Path, help="write matched synthetic playout timings to a new JSON file")
+    parser.add_argument("--feedback-encoder", type=Path, help="isolated marker encoder built with -EncoderOnly -Scene Native")
     parser.add_argument("--wall", action="store_true", help="run two isolated hosts in the same WebView2 controller process")
     parser.add_argument("--preview", action="store_true", help="verify a detached, generated secondary monitor")
     parser.add_argument("--color", action="store_true", help="exercise negotiated NVENC and WebView2 High 4:4:4 color")
@@ -254,6 +322,10 @@ def main():
     parser.add_argument("--address", type=ipaddress.IPv4Address, help="private interface for the restricted TURN fixture")
     parser.add_argument("--relay", type=Path, default=ROOT / "out/windows/Release/remote-test-turn.exe")
     args = parser.parse_args()
+    if args.frame_trace and (not args.playout_network or args.frame_trace.exists()):
+        parser.error("--frame-trace requires --playout-network and an unused output filename")
+    if args.feedback_encoder and (not args.frame_trace or not args.feedback_encoder.is_file()):
+        parser.error("--feedback-encoder requires --frame-trace and a test-only encoder")
     if args.playout_network and (not args.synthetic or args.wall or args.files or args.av1 or args.color or
                                  args.preview or args.restart or args.turn or args.observe or args.recover_incumbent):
         parser.error("--playout-network requires a standalone --synthetic session")
@@ -350,32 +422,46 @@ def main():
                 profile = args.file_network or args.route_network or args.playout_network
                 if profile == "clear":
                     profile = "lan"
-                lab = WeakLink(profile or "lan")
+                lab = WeakLink(profile or "lan", feedback=bool(args.feedback_encoder))
                 if args.playout_network:
+                    if args.frame_trace:
+                        lab.environment["REMOTE_TEST_FRAME_TRACE"] = str(work / "sent-frames.txt")
                     lab.environment.update(REMOTE_TEST_PLAYOUT="1", REMOTE_TEST_NORMAL="8000",
                                            REMOTE_TEST_DELAY="39", REMOTE_TEST_QUEUE="1200",
                                            REMOTE_TEST_ROUTE_LOG=str(work / "playout.log"), REMOTE_TEST_FILE_SCENE="1")
                     if args.playout_network == "clear":
                         lab.environment["REMOTE_TEST_LIMIT"] = "8000"
-                target_host = lab.build(native / "remote-nvenc-probe.exe", shape_desktop=bool(profile))
+                target_host = lab.build(args.feedback_encoder or native / "remote-nvenc-probe.exe", shape_desktop=bool(profile))
                 env.update({key: value for key, value in lab.environment.items() if key.startswith("REMOTE_TEST_")})
                 if args.file_network or args.large_file or args.manual_route:
                     env["REMOTE_TEST_ROUTE_LOG"] = str(work / "file-input.log")
                     env["REMOTE_TEST_FILE_SCENE"] = "1" if args.file_network else "0"
                     if args.manual_route:
                         env["REMOTE_TEST_DROP_DRAIN"] = "1"
-            with DESKTOP(str(target_host), env, settings) as (send, event):
+            with DESKTOP(str(target_host), env, settings, on_log=lab.collect if args.feedback_encoder else None) as (send, event):
                 first = event("online")
                 options = dict(signal=signal, certificate=certificate, profile=str(work / "viewer"),
                                code=first["dashboard"]["code"], route="直连", audio=args.audio, synthetic=args.synthetic,
                                timingRoute=bool(args.route_network))
                 if args.playout_network:
-                    with start_receiver(receiver, host, dict(options, password=test_pass, playout=args.playout_network)) as viewer:
+                    with start_receiver(receiver, host, dict(options, password=test_pass, playout=args.playout_network,
+                                                             frameTrace=bool(args.frame_trace))) as viewer:
                         if not event("connecting", forbid="request").get("password") or not event("sharing").get("control"):
                             raise RuntimeError("the synthetic playout session was not authorized")
-                        check_receiver(viewer, 90)
+                        try:
+                            check_receiver(viewer, 90)
+                        finally:
+                            # Preserve measurements even when a stall or input
+                            # gate fails the smoke test. Never suppress the failure.
+                            if args.frame_trace and (work / "viewer/playout.json").is_file():
+                                rows = verify_playout(work, args.playout_network)
+                                save_frame_trace(work, args.playout_network, args.frame_trace,
+                                                 bool(args.feedback_encoder), rows)
                     event("online")
-                    verify_playout(work, args.playout_network)
+                    if not args.frame_trace:
+                        verify_playout(work, args.playout_network)
+                    elif not args.frame_trace.is_file():
+                        raise RuntimeError("missing frame trace")
                     return
                 if args.wall:
                     settings2 = dict(settings, deviceDir=str(work / "second-identity"), passwordAccess=False,
