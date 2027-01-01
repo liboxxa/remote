@@ -1321,7 +1321,13 @@ namespace Remote.Desktop
                 const stream = label => session?.channels.bindings?.find(b => b.label === label)?.stream;
                 const moves = stream('romate-motion/1'), replies = stream('romate-cursor/1');
                 if (!moves || !replies || !session.input.active) return false;
-                const row = window.pacedMouse = { origin: performance.timeOrigin, runs: [], done: false };
+                if (!screenVideo.requestVideoFrameCallback) return false;
+                const row = window.pacedMouse = { origin: performance.timeOrigin, runs: [], frames: [], done: false };
+                const videoFrame = (now, meta) => {
+                    row.frames.push([now, meta.width]);
+                    if (!row.done) screenVideo.requestVideoFrameCallback(videoFrame);
+                };
+                screenVideo.requestVideoFrameCallback(videoFrame);
                 const send = moves.send;
                 const rates = [60, 120, 144, 240];
                 let run;

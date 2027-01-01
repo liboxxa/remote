@@ -56,6 +56,24 @@ def percentiles(samples):
     return [ordered[math.ceil(len(ordered) * p / 100) - 1] for p in (50, 95, 99)]
 
 
+def cursor_ages(events, writes, replies):
+    """Age of the latest acknowledged input, sampled every ms after warm-up."""
+    # Use only the viewer clock. Report latency alone would give the same
+    # score to a cursor reported once per second as one updated every frame.
+    returned = iter(replies.items())
+    reply = next(returned, None)
+    active = None
+    ages = []
+    for ms in range(500, math.floor(events[-1] - events[0]) + 1):
+        at = events[0] + ms
+        while reply is not None and reply[1] <= at:
+            active = events[writes[reply[0]][1]]
+            reply = next(returned, None)
+        if active is not None:
+            ages.append(round(at - active, 2))
+    return ages
+
+
 def marker_start_ready(stream, output):
     # No cached marker from another session or before an input pause can
     # start the run. The normal local grant and TLS checks still apply.

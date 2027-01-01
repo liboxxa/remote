@@ -1,11 +1,21 @@
-"""Offline checks for the synthetic Android feedback harness."""
+"""Offline checks for the synthetic feedback harness."""
 
 import unittest
 
-from weak_link import WeakLink, marker_start_ready, presentation_window, repair_results
+from weak_link import WeakLink, cursor_ages, marker_start_ready, presentation_window, repair_results
 
 
 class MarkerTiming(unittest.TestCase):
+    def test_cursor_age_includes_waits_between_reports(self):
+        # Events and replies share the viewer clock. At 500 ms the last
+        # report is still for the 410 ms sample. A late gap is not zero.
+        events = [0.25, 410.25, 492.25, 501.25, 505.25]
+        writes = {1: (411, 1), 2: (495, 2), 3: (502, 3)}
+        self.assertEqual(cursor_ages(events, writes, {1: 442, 2: 502.25, 3: 503.5}),
+                         [90, 91, 10, 11, 3, 4])
+        self.assertEqual(cursor_ages(events, writes, {2: 504.5}), [13])
+        self.assertEqual(cursor_ages(events, writes, {1: 520}), [])
+
     def test_repairs_count_exact_callbacks_separately_from_parity_and_retries(self):
         drops = [["lab-withheld", str(i)] for i in range(1, 6)] + [["lab-withheld-again", "3"]]
         sent = set(range(1, 10))

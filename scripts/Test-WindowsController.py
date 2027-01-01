@@ -83,7 +83,7 @@ def verify_playout(work, profile):
 
 
 def verify_motion(work):
-    from weak_link import percentiles
+    from weak_link import cursor_ages, percentiles
     data = json.loads((work / "viewer/motion.json").read_text(encoding="utf-8-sig"))
     rows = [row.split(" ", 2) for row in (work / "playout.log").read_text(encoding="utf-8").splitlines()]
     applied = [tuple(map(int, value.strip("[]").split())) for _, kind, value in rows if kind == "motion"]
@@ -117,9 +117,17 @@ def verify_motion(work):
         arrivals = [events[0], *(at for at in acks.values() if at < events[-1]), events[-1]]
         gaps = [round(b - a, 2) for a, b in zip(arrivals, arrivals[1:])]
         print(f"Cursor gaps at {hz} Hz during motion P50/P95/P99 ms {percentiles(gaps)}, max {max(gaps)}", flush=True)
+        ages = cursor_ages(events, writes, acks)
+        frames = [(t, w) for t, w in data["frames"] if events[0] < t < events[-1]]
+        points = [events[0], *(t for t, _ in frames), events[-1]]
+        video = [round(b - a, 2) for a, b in zip(points, points[1:])]
+        print(f"Motion video at {hz} Hz {len(frames)} frames, gaps P50/P95/P99 ms {percentiles(video)}, "
+              f"max {max(video)} ms, widths {sorted(set(w for _, w in frames))}", flush=True)
+        print(f"Cursor age at {hz} Hz from 500 ms P50/P95/P99 ms {percentiles(ages)}, "
+              f"coverage {len(ages)} ms, first reply {round(gaps[0], 1)} ms", flush=True)
         if (len(events) < hz * 3 or len(writes) < min(hz, 120) * 3 or len(writes) > 482 or
                 writes[last][1] != len(events) - 1 or len(seen) < len(writes) * .95 or
-                not cursor or last not in acks or last not in host):
+                not cursor or not ages or last not in acks or last not in host):
             raise RuntimeError("missing, excessive or stale synthetic motion")
     if not numbers or numbers[-1] != last:
         raise RuntimeError("unexpected trailing motion")
@@ -389,6 +397,8 @@ def main():
     parser.add_argument("--playout-network", choices=("bucket", "cleanbucket", "loss8", "clear", "switches", "hover", "motion",
                                                     "parity", "tail", "tail16"),
                         help="synthetic 8 Mbps playout, 14 Mbps repair checks or 55 Mbps settings changes")
+    parser.add_argument("--motion-kbps", type=int, help="synthetic motion return link (250-55000 kbps, default 8000)")
+    parser.add_argument("--motion-delay", type=int, help="synthetic motion return delay in ms (0-150, default 39)")
     parser.add_argument("--without-repair", action="store_true", help="suppress repair writes in controlled repair trials")
     parser.add_argument("--frame-trace", type=Path, help="write matched synthetic playout timings to a new JSON file")
     parser.add_argument("--feedback-encoder", type=Path, help="isolated marker encoder built with -EncoderOnly -Scene Native")
@@ -415,6 +425,10 @@ def main():
     parser.add_argument("--address", type=ipaddress.IPv4Address, help="private interface for the restricted TURN fixture")
     parser.add_argument("--relay", type=Path, default=ROOT / "out/windows/Release/remote-test-turn.exe")
     args = parser.parse_args()
+    if args.motion_kbps is not None and (args.playout_network != "motion" or not 250 <= args.motion_kbps <= 55000):
+        parser.error("--motion-kbps requires --playout-network motion and 250-55000 kbps")
+    if args.motion_delay is not None and (args.playout_network != "motion" or not 0 <= args.motion_delay <= 150):
+        parser.error("--motion-delay requires --playout-network motion and 0-150 ms")
     repair_trial = args.playout_network in ("parity", "tail", "tail16")
     if repair_trial and not args.feedback_encoder:
         parser.error("controlled repair trials require --feedback-encoder and --frame-trace")
@@ -534,7 +548,12 @@ def main():
                     if args.playout_network == "hover":
                         lab.environment.update(REMOTE_TEST_HOVER="1", REMOTE_TEST_LIMIT="8000")
                     if args.playout_network == "motion":
-                        lab.environment.update(REMOTE_TEST_MOTION="1", REMOTE_TEST_LIMIT="8000")
+                        rate = str(args.motion_kbps or 8000)
+                        lab.environment.update(REMOTE_TEST_MOTION="1", REMOTE_TEST_LIMIT=rate, REMOTE_TEST_NORMAL=rate)
+                        print("Synthetic host kbps:", rate, flush=True)
+                        if args.motion_delay is not None:
+                            lab.environment["REMOTE_TEST_DELAY"] = str(args.motion_delay)
+                        print("Synthetic host return delay (ms):", lab.environment["REMOTE_TEST_DELAY"], flush=True)
                     if args.playout_network == "clear":
                         lab.environment["REMOTE_TEST_LIMIT"] = "8000"
                     if args.playout_network == "switches":
