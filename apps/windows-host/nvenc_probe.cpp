@@ -498,6 +498,7 @@ struct NvSession {
     NV_ENCODE_API_FUNCTION_LIST api{};
     NV_ENC_CONFIG config{};
     NV_ENC_INITIALIZE_PARAMS init{};
+    bool fullPass = false;
     void* encoder = nullptr;
     std::array<NV_ENC_REGISTERED_PTR, 4> resources{};
     NV_ENC_OUTPUT_PTR output = nullptr;
@@ -515,15 +516,30 @@ struct NvSession {
     }
 };
 
-void applyRate(NV_ENC_CONFIG& config, Quality quality) {
+// Use a one-frame VBV only in the measured middle range (0.10–0.20
+// bits/pixel/frame). At low rates it can overshoot. At high rates,
+// especially just after scaling down, it blurs the first text refresh.
+constexpr bool roomForShortBuffer(Quality quality, FrameSize size) {
+    const auto pixels = std::uint64_t{size.width} * size.height * quality.fps;
+    const auto bits = std::uint64_t{quality.bitrate};
+    return bits * 10 >= pixels && bits * 5 <= pixels;
+}
+static_assert(roomForShortBuffer({11'000'000, 30}, fullHDSize));
+static_assert(roomForShortBuffer({36'000'000, 30}, ultraHDSize));
+static_assert(!roomForShortBuffer({36'000'000, 30}, fullHDSize));
+static_assert(!roomForShortBuffer({26'000'000, 30}, fullHDSize));
+static_assert(!roomForShortBuffer({2'200'000, 24}, fullHDSize));
+static_assert(!roomForShortBuffer({5'500'000, 30}, ultraHDSize));
+
+void applyRate(NV_ENC_CONFIG& config, Quality quality, FrameSize size, bool fullPass) {
     auto& rate = config.rcParams;
     rate.averageBitRate = quality.bitrate;
     rate.maxBitRate = quality.bitrate;
     // Keep the burst budget below the host's one-MiB access-unit limit even at 15 FPS.
-    // A one-frame Main buffer contains the refresh burst when a desktop
-    // changes size. Preserve the established H.264 quality setting.
+    // Keep Main, 4:4:4 and the high-throughput presets unchanged.
     const auto frames = IsEqualGUID(config.profileGUID, NV_ENC_AV1_PROFILE_MAIN_GUID) ||
-        IsEqualGUID(config.profileGUID, NV_ENC_HEVC_PROFILE_MAIN_GUID) ? 1u : 3u;
+        IsEqualGUID(config.profileGUID, NV_ENC_HEVC_PROFILE_MAIN_GUID) ||
+        (fullPass && roomForShortBuffer(quality, size)) ? 1u : 3u;
     rate.vbvBufferSize = std::min(quality.bitrate * frames / quality.fps, 7'500'000u);
     rate.vbvInitialDelay = rate.vbvBufferSize;
 }
@@ -558,7 +574,7 @@ Quality effectiveQuality(unsigned modes, const StreamQuality& settings) {
 
 bool reconfigure(NvSession& session, Quality quality, FrameSize size) {
     auto config = session.config;
-    applyRate(config, quality);
+    applyRate(config, quality, size, session.fullPass);
     if (IsEqualGUID(config.profileGUID, NV_ENC_AV1_PROFILE_MAIN_GUID)) {
         // On very small per-pixel budgets NVENC can overshoot a 4K AV1
         // refresh by more than a MiB. Bound quantizer selection until the
@@ -605,6 +621,15 @@ struct OutputPacket {
     ~OutputPacket() { session.api.nvEncUnlockBitstream(session.encoder, session.output); }
 };
 
+void openEncoderDevice(NvSession& session, ID3D11Device* device) {
+    NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS open{};
+    open.version = NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER;
+    open.device = device;
+    open.deviceType = NV_ENC_DEVICE_TYPE_DIRECTX;
+    open.apiVersion = NVENCAPI_VERSION;
+    checkNv(session.api.nvEncOpenEncodeSessionEx(&open, &session.encoder), "open session");
+}
+
 void openSession(NvSession& session, HMODULE library, ID3D11Device* device) {
     const auto symbol = GetProcAddress(library, "NvEncodeAPICreateInstance");
     if (!symbol) {
@@ -614,12 +639,7 @@ void openSession(NvSession& session, HMODULE library, ID3D11Device* device) {
     session.api.version = NV_ENCODE_API_FUNCTION_LIST_VER;
     checkNv(std::bit_cast<CreateInstance>(symbol)(&session.api), "NvEncodeAPICreateInstance");
 
-    NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS open{};
-    open.version = NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER;
-    open.device = device;
-    open.deviceType = NV_ENC_DEVICE_TYPE_DIRECTX;
-    open.apiVersion = NVENCAPI_VERSION;
-    checkNv(session.api.nvEncOpenEncodeSessionEx(&open, &session.encoder), "open session");
+    openEncoderDevice(session, device);
 }
 
 int encoderCap(NvSession& session, NV_ENC_CAPS query, const GUID& codec = NV_ENC_CODEC_H264_GUID) {
@@ -655,7 +675,7 @@ bool supportsFormat(NvSession& session, FrameSize profile, unsigned fps, NV_ENC_
 }
 
 void initializeEncoder(NvSession& session, FrameSize size, bool streaming, unsigned modes, bool resize, bool color,
-                       const GUID& codec) {
+                       const GUID& codec, ID3D11Device* device) {
     const bool av1 = IsEqualGUID(codec, NV_ENC_CODEC_AV1_GUID);
     const bool hevc = IsEqualGUID(codec, NV_ENC_CODEC_HEVC_GUID);
     const auto& presetGuid = modes & large120Mode ? NV_ENC_PRESET_P2_GUID : streaming ? NV_ENC_PRESET_P5_GUID : NV_ENC_PRESET_P4_GUID;
@@ -682,7 +702,7 @@ void initializeEncoder(NvSession& session, FrameSize size, bool streaming, unsig
         if (modes && !(modes & large120Mode) && encoderCap(session, NV_ENC_CAPS_SUPPORT_TEMPORAL_AQ, codec)) {
             config.rcParams.enableTemporalAQ = 1;
         }
-        applyRate(config, streamQuality(modes, defaultQuality, defaultQuality));
+        applyRate(config, streamQuality(modes, defaultQuality, defaultQuality), size, false);
         if (av1) {
             auto& main = config.encodeCodecConfig.av1Config;
             main.level = modes & (quadHDMode | ultraHDMode) ? NV_ENC_LEVEL_AV1_52 : NV_ENC_LEVEL_AV1_41;
@@ -732,6 +752,27 @@ void initializeEncoder(NvSession& session, FrameSize size, bool streaming, unsig
     init.frameRateDen = 1;
     init.enablePTD = 1;
     init.encodeConfig = &session.config;
+    // Do not change the pass count on the fly. Both modes keep one
+    // reference picture interval and zero lookahead. Preserve capacity
+    // for 4K60 and larger 120/144 Hz modes, even if currently scaled down.
+    if (streaming && !color && !av1 && !hevc && modes && !(modes & (large120Mode | ultraHD60Mode)) &&
+        session.config.rcParams.multiPass == NV_ENC_TWO_PASS_QUARTER_RESOLUTION) {
+        session.config.rcParams.multiPass = NV_ENC_TWO_PASS_FULL_RESOLUTION;
+        applyRate(session.config, streamQuality(modes, defaultQuality, defaultQuality), size, true);
+        const auto result = session.api.nvEncInitializeEncoder(session.encoder, &init);
+        if (result == NV_ENC_SUCCESS) {
+            session.fullPass = true;
+            return;
+        }
+        // No resources have been registered and no bitstream has been
+        // exposed. Retry the original preset in a clean driver session.
+        std::cerr << "NVENC using preset multipass, NVENCSTATUS=" << result << '\n';
+        const auto closed = session.api.nvEncDestroyEncoder(session.encoder);
+        session.encoder = nullptr;
+        checkNv(closed, "close rejected encoder");
+        openEncoderDevice(session, device);
+        session.config = preset.presetCfg;
+    }
     checkNv(session.api.nvEncInitializeEncoder(session.encoder, &init), "initialize video encoder");
 }
 
@@ -1102,7 +1143,7 @@ void runProbe(Mode mode, std::string_view displayName, bool software, bool& wrot
         if (color && (modes & ultraHDMode)) modes &= ~fps144Mode;
         // The Main decoder probe covers the regular tiers up to 60 Hz.
         if (av1 || hevc) modes &= ~(supports120Mode | fps144Mode);
-        initializeEncoder(session, size, streaming, modes, resize, color, activeCodec);
+        initializeEncoder(session, size, streaming, modes, resize, color, activeCodec, device.Get());
         createBitstream(session);
     }
     const auto compactSize = scaledStream(size, 3);

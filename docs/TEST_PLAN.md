@@ -1,5 +1,11 @@
 # 测试计划
 
+## 连续滚动的文字
+
+在同一台 NVIDIA Windows 电脑上，分别用 `./scripts/Build-FeedbackProbe.ps1 -EncoderOnly -Scene Native -ScrollText -Source <源码目录>` 处理两份源码。仅把返回的 `Encoder` 用于对照。这个工装使用独立的 `RMS7` 管道头，不作为主机运行文件分发。
+
+用 `python scripts/Test-NvencTextQuality.py <旧工装> <候选工装> --ffmpeg <ffmpeg> --scroll --fps 60 --frames 360` 取样。再比较 30 FPS 的 180 帧和 `--rate 3` 下 120、144 FPS 各 600 帧，交换顺序复测。记录管道所报尺寸和档位、首帧、峰值、总字节、取样区域的 PSNR、平均输出帧率和最长读取间隔。用两版未插桩的编码器和 `--motion`、`--motion --viewport 1080` 分别复核突变与缩放。检查普通预设、驱动回退、高刷、自动静止和 HEVC、AV1 的独立用例。
+
 ## 同一画面的帧尾纠错
 
 1. 在根目录执行 `go test -race -count=10 -run '^TestRepair' ./apps/windows-host/lan`。逐字节对照 Pion 的 FlexFEC-03 编码，覆盖 8–15 包的短掩码、第 16 个位置的扩展掩码、短 NAL、结束标记、序号与时间戳回绕、路径切换、超时和源缓冲复用。应保持媒体先发、修复包长度上限和原有分组预算。用 `go test -run '^$' -bench '^BenchmarkPictureRepair$' -benchmem -count=6 -cpu=1 ./apps/windows-host/lan` 单测每 8 个分片的时间和分配量。

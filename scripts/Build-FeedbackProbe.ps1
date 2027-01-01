@@ -7,6 +7,7 @@ param(
     [ValidateRange(1, 2100000000)][int]$VersionCode = 55,
     [ValidateSet('Desktop', 'FullHD', 'Native')][string]$Scene = 'Desktop',
     [switch]$ColorPatch,
+    [switch]$ScrollText,
     [switch]$PixelReadback,
     [switch]$FullViewport,
     [switch]$TouchMarkers,
@@ -18,6 +19,9 @@ $ErrorActionPreference = 'Stop'
 if ($EncoderOnly -and $AndroidOnly) { throw 'Select at least one test component.' }
 if ($EncoderOnly -and $TouchMarkers) { throw 'Touch markers require the test APK.' }
 if ($ColorPatch -and ($AndroidOnly -or $Scene -ne 'Native')) { throw 'Color patch requires an encoder with -Scene Native.' }
+if ($ScrollText -and (!$EncoderOnly -or $Scene -ne 'Native' -or $ColorPatch)) {
+    throw 'ScrollText requires -EncoderOnly -Scene Native without ColorPatch.'
+}
 $root = (Resolve-Path -LiteralPath $Source).Path
 $fixture = Join-Path $PSScriptRoot 'fixtures/weak-link'
 $lab = New-Item -Type Directory -Path (Join-Path $PSScriptRoot ("../out/feedback-" + [guid]::NewGuid().ToString('N')))
@@ -49,14 +53,21 @@ if (!$AndroidOnly) {
         Set-FixtureText $cpp 'milliseconds(videoCursor ? 1000 : 200)' 'milliseconds((videoCursor || textPattern) ? 1000 : 200)'
         Set-FixtureText $cpp '(motionText && frames % 10 == 0)' '(motionText && frames % 10 == 0 && Clock::now()-start >= std::chrono::seconds(20) && Clock::now()-start < std::chrono::seconds(44))'
     }
-    $header = [IO.File]::ReadAllText((Join-Path $fixture 'marker.h'))
-    # In the isolated pipe, the high nibble of the size word carries the
-    # actual marker rendered into this access unit. Strip before validation.
-    Set-FixtureText $cpp 'void writeAccessUnit(' 'unsigned feedbackCode = 0; void writeAccessUnit('
-    Set-FixtureText $cpp 'writeWord(bytes);' 'writeWord(bytes | (feedbackCode << 28));'
-    Set-FixtureText $cpp 'void drawTextPattern(' ($header + ([char]10) + 'void drawTextPattern(')
     $call = 'if (updated) drawTextPattern(context.Get(), surface, motionText ? (frames / 10 % 2) * 3 : 0);'
-    Set-FixtureText $cpp $call ($call + ' static FeedbackMarker marker; if (motionText && marker.marker) { updated |= marker.draw(context.Get(), surface, updated); feedbackCode = marker.previous; }')
+    if ($ScrollText) {
+        # Distinguish this isolated fixture from an ordinary text stream.
+        Set-FixtureText $cpp 'std::cout.write("RMA7", 4)' 'std::cout.write("RMS7", 4)'
+        Set-FixtureText $cpp 'bool haveDesktop = false;' 'ComPtr<ID3D11Texture2D> scrollBase; bool haveDesktop = false;'
+        Set-FixtureText $cpp $call ([IO.File]::ReadAllText((Join-Path $fixture 'scroll_text.inc')))
+    } else {
+        $header = [IO.File]::ReadAllText((Join-Path $fixture 'marker.h'))
+        # In the isolated pipe, the high nibble of the size word carries the
+        # actual marker rendered into this access unit. Strip before validation.
+        Set-FixtureText $cpp 'void writeAccessUnit(' 'unsigned feedbackCode = 0; void writeAccessUnit('
+        Set-FixtureText $cpp 'writeWord(bytes);' 'writeWord(bytes | (feedbackCode << 28));'
+        Set-FixtureText $cpp 'void drawTextPattern(' ($header + ([char]10) + 'void drawTextPattern(')
+        Set-FixtureText $cpp $call ($call + ' static FeedbackMarker marker; if (motionText && marker.marker) { updated |= marker.draw(context.Get(), surface, updated); feedbackCode = marker.previous; }')
+    }
     $fixtures = (Resolve-Path "$PSScriptRoot/fixtures").Path.Replace('\', '/')
     $cmakeFile = Join-Path $native.FullName 'CMakeLists.txt'
     foreach ($sourceName in 'mouseless_desktop.cpp', 'desktop_stream.cpp') {
