@@ -27,6 +27,10 @@
 
 Windows 在 `scripts/Test-WindowsController.py --synthetic --playout-network hover` 下使用合成视频和惰性主机。8 Mbps 出口附加 39 毫秒延迟。WebView2 每 410 毫秒发一次鼠标悬停，依次保留全部消息、略过首个移动、略过首份反馈、两者都略过，循环六次。由隔离主机在输入处理前和光标发出前按移动序号选择消息。核对 24 次位置只应用一次且在 400 毫秒内确认，全程无按键、点击或暂停。计时从 DOM 事件派发到同序号光标回报。用 `node scripts/Test-DesktopInput.js` 复验连续移动、旧主机、撤权、失焦和积压时的行为。
 
+用同一套合成主机执行 `scripts/Test-WindowsController.py --synthetic --playout-network motion`。WebView2 依次按 60、120、144 和 240 Hz 请求鼠标移动，每段 4 秒。计数以浏览器实际派发的事件为准。核对有序递增的移动序号、每段最后一次移动的应用和确认、没有额外按键或暂停。报告从派发到写入通道、惰性主机处理与首次返回相同序号的延迟，以及连续位置回报的间隔。前后两端使用同一 Windows 计算机。主机时间由系统时钟与页面时间原点换算，存在毫秒级偏差。该用例不测屏幕呈现。
+
+`node scripts/Test-DesktopInput.js` 另以虚拟时钟覆盖 60–1000 Hz 连续采样、单次调度停顿、通道堵塞与恢复、离开画面时取消、相对触控起点和捕获中的拖动。持续移动不得积攒过期坐标或集中补发。已按下的鼠标仍需在画面外释放。
+
 ## 固定操作起点与逐帧观察
 
 先运行 `python scripts/Test-WeakLink.py`。用独立的 `RemoteLanApi35` 和 `Build-FeedbackProbe.ps1 -Scene FullHD -TouchMarkers` 的测试程序。在 `Test-LanEmulator.py --weak-link <场景> --feedback --weak-trace` 基础上加 `--stamp-start`。原有证书错误拒绝、确认码核对和本机允许仍先完成。主机已允许输入、控制端呈现两个不同且属于本轮的 RTP 时间戳、首个编码帧已过去至少 3.5 秒，才允许开始操作。测试结束后再查 UI 的解码统计、路径和断开，避免 UI 自动化等候空闲错过限速入口。像素回读版和旧测试包不加此开关。

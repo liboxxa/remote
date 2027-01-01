@@ -1312,6 +1312,68 @@ namespace Remote.Desktop
             await Task.Delay(450);
         }
 
+        // Generate input only in the approved synthetic page. Stamp each
+        // sample, its actual data channel write and the returned sequence.
+        private static async Task VerifyMotion(WebView2 browser, string folder)
+        {
+            await Task.Delay(2100);
+            if (await browser.ExecuteScriptAsync(@"(() => {
+                const stream = label => session?.channels.bindings?.find(b => b.label === label)?.stream;
+                const moves = stream('romate-motion/1'), replies = stream('romate-cursor/1');
+                if (!moves || !replies || !session.input.active) return false;
+                const row = window.pacedMouse = { origin: performance.timeOrigin, runs: [], done: false };
+                const send = moves.send;
+                const rates = [60, 120, 144, 240];
+                let run;
+                moves.send = data => {
+                    const at = performance.now();
+                    send(data);
+                    if (run && data.byteLength === 12) {
+                        const n = new DataView(data).getUint32(4, true);
+                        run.writes.push([n, at, run.events.length - 1]);
+                    }
+                };
+                const reply = e => {
+                    if (!run || e.data?.byteLength !== 15) return;
+                    const n = new DataView(e.data).getUint32(11, true);
+                    if (n) run.acks.push([n, performance.now()]);
+                };
+                replies.addEventListener('message', reply);
+                const begin = () => {
+                    if (!rates.length) {
+                        moves.send = send;
+                        replies.removeEventListener('message', reply);
+                        row.done = session?.input.active && !session.input.holding;
+                        return;
+                    }
+                    const hz = rates.shift(), rect = desktop.getBoundingClientRect();
+                    run = { hz, events: [], writes: [], acks: [] };
+                    row.runs.push(run);
+                    const start = performance.now();
+                    let deadline = start;
+                    const next = () => {
+                        const now = performance.now();
+                        if (!session?.input.active || session.input.holding) return;
+                        if (now - start >= 4000) { setTimeout(begin, 400); return; }
+                        run.events.push(now);
+                        desktop.dispatchEvent(new PointerEvent('pointermove', {
+                            pointerType: 'mouse', pointerId: 1, buttons: 0,
+                            clientX: rect.left + (.5 + .15 * Math.sin((now - start) / 300)) * rect.width,
+                            clientY: rect.top + rect.height / 2
+                        }));
+                        deadline += 1000 / hz;
+                        if (deadline < now) deadline = now + 1000 / hz;
+                        setTimeout(next, Math.max(0, Math.round(deadline - performance.now())));
+                    };
+                    next();
+                };
+                begin();
+                return true;
+            })()") != "true") throw new InvalidOperationException("No synthetic motion session.");
+            await Task.Delay(20500);
+            File.WriteAllText(Path.Combine(folder, "motion.json"), await browser.ExecuteScriptAsync("pacedMouse"));
+        }
+
         // Physical mouse hovers have no ordered end-of-gesture event.
         // The host uses only an inert sink. Time from DOM dispatch to the
         // first matching input sequence in a real WebView2 cursor packet.
@@ -1355,6 +1417,7 @@ namespace Remote.Desktop
             if (!rate.IsEnabled || !size.IsEnabled || !fps.IsEnabled)
                 throw new InvalidOperationException("Missing video controls.");
             if (profile == "hover") { await VerifyHover(browser, folder); return; }
+            if (profile == "motion") { await VerifyMotion(browser, folder); return; }
             if (profile == "switches") {
                 await VerifyVideoSwitches(browser, folder, rate, fps, size, trace);
                 return;

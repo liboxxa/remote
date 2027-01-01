@@ -128,8 +128,10 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     let epoch = 0;
     let sequence = 0;
     let motionTimer;
-    let hoverTimer, pendingHover = false;
-    let lastMotionAt = -Infinity;
+    let hoverTimer, pendingHoverAt;
+    const hoverRetryMs = 85, hoverLifetimeMs = 125;
+    const motionPeriod = 1000 / 120, minMotionGap = 6;
+    let nextMotionAt = -Infinity, earliestMotionAt = -Infinity;
     let pending;
     let scrollTimer, scrollPosition;
     let scrollPixels = 0, lastScrollAt = -Infinity, lastWheelAt = -Infinity;
@@ -321,7 +323,7 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
         cancelHover();
         clearTimeout(motionTimer);
         motionTimer = undefined;
-        lastMotionAt = -Infinity;
+        nextMotionAt = earliestMotionAt = -Infinity;
         pending = undefined;
     }
 
@@ -664,10 +666,11 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
 
         // Only the input anchor waits for an acknowledgment. The cursor drawn above is Windows' latest sample.
         if (active) {
-            if (pending || (drag?.touches && (directTouch || drag.moved || drag.paired))) return;
+            if (pending && pendingHoverAt === undefined) return;
+            if (drag?.touches && (directTouch || drag.moved || drag.paired)) return;
             if (cursorVersioned) {
                 if (packet.getUint32(7, true) !== epoch || packet.getUint32(11, true) < cursorMotion) return;
-                cancelHover();
+                if (!pending) cancelHover();
             } else if (cursorAwaiting && hostPosition) {
                 // Legacy samples offer coordinates alone as evidence that Windows applied the input.
                 if (hostPosition.some((value, i) => Math.abs(value - cursor[i]) > 128)) return;
@@ -816,13 +819,14 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     function cancelHover() {
         clearTimeout(hoverTimer);
         hoverTimer = undefined;
-        pendingHover = false;
+        if (pendingHoverAt !== undefined) pending = undefined;
+        pendingHoverAt = undefined;
     }
     on(desktop, 'pointerleave', cancelHover);
 
     function sendMotion(position, hover = false) {
         cancelHover();
-        pendingHover = hover;
+        if (hover) pendingHoverAt = performance.now();
         if (scrollPosition && (scrollPosition[0] !== position[0] || scrollPosition[1] !== position[1])) {
             clearScroll();
         }
@@ -831,44 +835,65 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
     }
 
     function flushMotion() {
-        if (!pending || motionTimer !== undefined || !active || motion.readyState !== 'open' || motion.bufferedAmount) return;
+        if (!pending || !active || motion.readyState !== 'open' || motion.bufferedAmount) return;
         const now = performance.now();
-        const delay = lastMotionAt + 1000 / 120 - now;
-        if (delay > 0) {
+        const hoverAt = pendingHoverAt;
+        if (hoverAt !== undefined && now - hoverAt > hoverLifetimeMs) return cancelHover();
+        // Let a fresh event beat a late timer. The allowance for
+        // timestamp rounding and jitter is repaid by the next deadline.
+        const delay = nextMotionAt - now;
+        const gap = earliestMotionAt - now;
+        if (delay > 1.75 || gap > 0) {
+            if (motionTimer !== undefined) return;
+            // An event just after a delayed write can leave every following
+            // event a timer behind. Give fresh input 4 ms after the minimum
+            // gap to take over, with a fallback within one rounded period.
+            const wait = gap > 0 ? Math.max(delay, Math.min(Math.ceil(motionPeriod), gap + 4)) : delay;
             motionTimer = setTimeout(() => {
                 motionTimer = undefined;
                 flushMotion();
-            }, Math.ceil(delay));
+            }, Math.ceil(wait));
             return;
         }
+        clearTimeout(motionTimer);
+        motionTimer = undefined;
         const packet = new DataView(new ArrayBuffer(12));
         packet.setUint32(0, epoch, true);
         packet.setUint32(4, ++sequence, true);
-        packet.setUint16(8, pending[0], true);
-        packet.setUint16(10, pending[1], true);
-        pending = undefined;
+        const point = pending;
+        packet.setUint16(8, point[0], true);
+        packet.setUint16(10, point[1], true);
+        pending = pendingHoverAt = undefined;
         try {
             motion.send(packet.buffer);
+            // Until a hover is actually sent, it must not move the anchor
+            // used by a subsequent relative touch or virtual mouse click.
+            if (hoverAt !== undefined) moveCursor(point);
             stopInputProbe();
             lastOperation = now;
             cursorMotion = sequence;
-            lastMotionAt = now;
+            // Carry at most 1.5 ms of lateness, never a missed period.
+            // Even with the early allowance the burst is < 1.4 packets.
+            earliestMotionAt = now + minMotionGap;
+            nextMotionAt = (delay < -motionPeriod ? now : Math.max(nextMotionAt, now - 1.5)) + motionPeriod;
             // There is no pointer-up at the end of a hover. Protect only
             // that last unconfirmed move, never a button, drag or touch.
             // Preserve the sequence so a lost reply cannot move the host twice.
-            if (pendingHover && cursorVersioned && !drag && !pressed.size && !mapped.size) {
+            if (hoverAt !== undefined && now - hoverAt + hoverRetryMs <= hoverLifetimeMs &&
+                cursorVersioned && !drag && !pressed.size && !mapped.size) {
                 hoverTimer = setTimeout(() => {
                     hoverTimer = undefined;
                     const at = performance.now();
-                    if (!active || events.signal.aborted || drag || pending || at - now > 125 ||
+                    if (!active || events.signal.aborted || drag || pending || at - hoverAt > hoverLifetimeMs ||
                         packet.getUint32(0, true) !== epoch || packet.getUint32(4, true) !== sequence ||
                         hostCursor.readyState !== 'open' || reliable.readyState !== 'open' ||
                         motion.readyState !== 'open' || motion.bufferedAmount || reliable.bufferedAmount) return;
                     try {
                         motion.send(packet.buffer);
-                        lastMotionAt = at;
+                        earliestMotionAt = at + minMotionGap;
+                        nextMotionAt = at + motionPeriod;
                     } catch { /* A disposable move cannot change input authorization. */ }
-                }, 85);
+                }, hoverRetryMs);
             }
         } catch {
             // 指针移动可在通道关闭时丢弃。
@@ -951,10 +976,11 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
             return;
         }
         const position = coordinates(event, !!drag);
-        if (!position) return;
-        moveCursor(position);
+        if (!position) return cancelHover();
+        const hover = event.pointerType === 'mouse' && event.buttons === 0;
+        if (!hover) moveCursor(position);
         if (drag) drag.position = position;
-        sendMotion(position, event.pointerType === 'mouse' && event.buttons === 0);
+        sendMotion(position, hover);
     }
     on(desktop, 'pointermove', pointerMove);
     on(desktop, 'pointerup', event => {
@@ -1185,14 +1211,12 @@ function openDesktopInput(peer, granted, paused, failed, keyboardRequested, loca
             if (!active || !Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x > 1 || y > 1) return;
             const point = { clientX: x * window.innerWidth, clientY: y * window.innerHeight };
             const surface = document.elementFromPoint(point.clientX, point.clientY);
-            if (surface !== desktop && surface !== desktop.firstElementChild) return;
+            if (surface !== desktop && surface !== desktop.firstElementChild) return cancelHover();
             setPhysicalMouse(true);
             if (drag) return;
             const position = coordinates(point, false);
-            if (position) {
-                moveCursor(position);
-                sendMotion(position, true);
-            }
+            if (!position) return cancelHover();
+            sendMotion(position, true);
         },
         useLocalControl(enabled, absolute = directTouch) {
             if (localEnabled === enabled && directTouch === absolute) return;

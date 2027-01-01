@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"image"
@@ -518,7 +519,14 @@ func labRoute(label string, args ...any) {
 	}
 }
 
-type inertInput struct{}
+type appliedMove struct {
+	sequence uint32
+	micros   int64
+}
+
+type inertInput struct {
+	moves []appliedMove
+}
 
 var labPosition atomic.Uint32
 
@@ -564,7 +572,7 @@ func labInput(context.Context, context.CancelFunc) (inputDevice, error) {
 		firstFrame.Store(time.Now().UnixMilli())
 		labRoute("file-scene", condition)
 	}
-	return inertInput{}, nil
+	return &inertInput{}, nil
 }
 func (inertInput) key(code byte, down bool) (bool, error) {
 	labRoute("key", code, down)
@@ -603,4 +611,29 @@ func (inertInput) move(x, y uint16) error {
 }
 func (inertInput) wheel(int8) error  { return nil }
 func (inertInput) text(string) error { return nil }
-func (inertInput) close()            {}
+
+// Called only in the paced mouse overlay, under remoteInput's lock.
+// Opening the log for every move would put disk I/O on the input path.
+// Keep only timing and sequence numbers for the four 4-second runs.
+func (d *inertInput) noteMove(sequence uint32) {
+	if len(d.moves) < 2048 {
+		d.moves = append(d.moves, appliedMove{sequence, time.Now().UnixMicro()})
+	}
+}
+
+func (d *inertInput) close() {
+	if len(d.moves) == 0 {
+		return
+	}
+	f, err := os.OpenFile(os.Getenv("REMOTE_TEST_ROUTE_LOG"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+	if err != nil {
+		return // The viewer test will fail if any final position is missing.
+	}
+	defer f.Close()
+	out := bufio.NewWriter(f)
+	for _, move := range d.moves {
+		fmt.Fprintf(out, "%d motion [%d %d]\n", move.micros/1000, move.sequence, move.micros)
+	}
+	out.Flush()
+	d.moves = nil
+}

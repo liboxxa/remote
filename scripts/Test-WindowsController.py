@@ -82,6 +82,49 @@ def verify_playout(work, profile):
     return rows
 
 
+def verify_motion(work):
+    from weak_link import percentiles
+    data = json.loads((work / "viewer/motion.json").read_text(encoding="utf-8-sig"))
+    rows = [row.split(" ", 2) for row in (work / "playout.log").read_text(encoding="utf-8").splitlines()]
+    applied = [tuple(map(int, value.strip("[]").split())) for _, kind, value in rows if kind == "motion"]
+    numbers = [n for n, _ in applied]
+    if (not data["done"] or [r["hz"] for r in data["runs"]] != [60, 120, 144, 240] or
+            any(kind in ("tap", "paused", "key") for _, kind, _ in rows) or numbers != sorted(set(numbers))):
+        raise RuntimeError("motion test interrupted, duplicate delivery or non-motion input")
+    host = {n: us / 1000 - data["origin"] for n, us in applied}
+    last = 0
+    for run in data["runs"]:
+        events, hz = run["events"], run["hz"]
+        writes = {}
+        for n, at, index in run["writes"]:
+            if not 0 <= index < len(events) or events[index] > at or (n in writes and writes[n][1] != index):
+                raise RuntimeError("invalid motion sample or replayed move")
+            writes.setdefault(n, (at, index))
+        if not events or not writes or list(writes) != list(range(last + 1, last + 1 + len(writes))):
+            raise RuntimeError("unexpected motion sequence")
+        last = max(writes)
+        acks = {}
+        for n, at in run["acks"]:
+            # The viewer ignores duplicates and late, unordered reports.
+            if n in writes and (not acks or n > next(reversed(acks))):
+                acks[n] = at
+        wire = [round(at - events[i], 2) for at, i in writes.values()]
+        seen = [round(host[n] - events[i], 2) for n, (_, i) in writes.items() if n in host]
+        cursor = [round(at - events[writes[n][1]], 2) for n, at in acks.items()]
+        print(f"Motion {hz} Hz: {len(events)} samples, {len(writes)} unique writes, {len(seen)} applied, "
+              f"{len(cursor)} cursor replies, P50/P95/P99 ms write {percentiles(wire)}, "
+              f"host {percentiles(seen)}, cursor {percentiles(cursor)}", flush=True)
+        arrivals = [events[0], *(at for at in acks.values() if at < events[-1]), events[-1]]
+        gaps = [round(b - a, 2) for a, b in zip(arrivals, arrivals[1:])]
+        print(f"Cursor gaps at {hz} Hz during motion P50/P95/P99 ms {percentiles(gaps)}, max {max(gaps)}", flush=True)
+        if (len(events) < hz * 3 or len(writes) < min(hz, 120) * 3 or len(writes) > 482 or
+                writes[last][1] != len(events) - 1 or len(seen) < len(writes) * .95 or
+                not cursor or last not in acks or last not in host):
+            raise RuntimeError("missing, excessive or stale synthetic motion")
+    if not numbers or numbers[-1] != last:
+        raise RuntimeError("unexpected trailing motion")
+
+
 def verify_hover(work):
     trial = json.loads((work / "viewer/hover.json").read_text(encoding="utf-8-sig"))
     rows = [row.split(" ", 2) for row in (work / "playout.log").read_text(encoding="utf-8").splitlines()]
@@ -343,7 +386,7 @@ def main():
     parser.add_argument("--files", action="store_true", help="test file offers and received data in a temporary folder")
     parser.add_argument("--large-file", action="store_true", help="transfer more than 128 MiB in both directions with inert input")
     parser.add_argument("--file-network", choices=("deep", "cliff", "random", "wifi"), help="shape only the synthetic host's network")
-    parser.add_argument("--playout-network", choices=("bucket", "cleanbucket", "loss8", "clear", "switches", "hover",
+    parser.add_argument("--playout-network", choices=("bucket", "cleanbucket", "loss8", "clear", "switches", "hover", "motion",
                                                     "parity", "tail"),
                         help="synthetic 8 Mbps playout, 14 Mbps repair checks or 55 Mbps settings changes")
     parser.add_argument("--without-repair", action="store_true", help="control for parity or tail, suppress repair writes")
@@ -377,8 +420,8 @@ def main():
         parser.error("parity and tail require --feedback-encoder and --frame-trace")
     if args.without_repair and not repair_trial:
         parser.error("--without-repair requires --playout-network parity or tail")
-    if args.frame_trace and args.playout_network == "hover":
-        parser.error("hover measures mouse reports and does not produce a frame trace")
+    if args.frame_trace and args.playout_network in ("hover", "motion"):
+        parser.error("mouse trials measure cursor reports and do not produce a frame trace")
     if args.frame_trace and (not args.playout_network or args.frame_trace.exists()):
         parser.error("--frame-trace requires --playout-network and an unused output filename")
     if args.feedback_encoder and (not args.frame_trace or not args.feedback_encoder.is_file() or
@@ -478,7 +521,7 @@ def main():
             if args.synthetic:
                 from weak_link import WeakLink
                 profile = args.file_network or args.route_network or args.playout_network
-                if profile in ("clear", "switches", "hover"):
+                if profile in ("clear", "switches", "hover", "motion"):
                     profile = "lan"
                 lab = WeakLink(profile or "lan", feedback=bool(args.feedback_encoder), without_repair=args.without_repair)
                 if args.playout_network:
@@ -490,6 +533,8 @@ def main():
                         lab.environment.update(REMOTE_TEST_NORMAL="8000", REMOTE_TEST_DELAY="39", REMOTE_TEST_QUEUE="1200")
                     if args.playout_network == "hover":
                         lab.environment.update(REMOTE_TEST_HOVER="1", REMOTE_TEST_LIMIT="8000")
+                    if args.playout_network == "motion":
+                        lab.environment.update(REMOTE_TEST_MOTION="1", REMOTE_TEST_LIMIT="8000")
                     if args.playout_network == "clear":
                         lab.environment["REMOTE_TEST_LIMIT"] = "8000"
                     if args.playout_network == "switches":
@@ -523,6 +568,8 @@ def main():
                     event("online")
                     if args.playout_network == "hover":
                         verify_hover(work)
+                    elif args.playout_network == "motion":
+                        verify_motion(work)
                     elif args.playout_network == "switches":
                         rows = verify_switches(work)
                         if args.frame_trace:

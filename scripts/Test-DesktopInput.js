@@ -801,9 +801,9 @@ confirmed.close();
 {
     cursorChannel.readyState = 'open';
     let report = 0;
-    function openHover(versioned = true) {
+    function openHover(versioned = true, absolute = true) {
         const mouse = environment.openDesktopInput(hintPeer, () => {}, () => {}, () => assert.fail('hover closed input'),
-            () => {}, true, true);
+            () => {}, true, absolute);
         message('sync/00000100');
         message('enabled');
         cursorPacket(++report, true, 400, 300, versioned ? 256 : undefined);
@@ -862,6 +862,155 @@ confirmed.close();
         hintChannel.bufferedAmount = channel.bufferedAmount = 0;
         m.close();
     }
+    // A hover waiting for the unordered channel must never escape after
+    // leaving the desktop, nor become the anchor of a relative tap.
+    for (const [name, cancel] of Object.entries({
+        leave: () => video.dispatch('pointerleave'), cancel: () => video.dispatch('pointercancel'),
+        late: () => advance(now + 126), touch: () => pointer('pointerdown', 2, 810),
+        letterbox: m => m.mouseHover(.02, .4), key: () => elements.get('#remote-text')
+            .dispatch('beforeinput', { inputType: 'deleteContentBackward' })
+    })) {
+        const m = openHover(true, false);
+        hintChannel.bufferedAmount = 64;
+        m.mouseHover(.7, .5);
+        cancel(m);
+        hintChannel.bufferedAmount = 0;
+        hintChannel.dispatch('bufferedamountlow');
+        advance(now + 100);
+        assert.equal(hints.length, 0, 'do not revive a queued hover on ' + name);
+        if (name === 'touch') pointer('pointerup', 2, 810);
+        tap(720, now + 50);
+        assert.equal(clickX(), 400, 'an unsent hover cannot move the next relative click on ' + name);
+        m.close();
+    }
+    {
+        const m = openHover(true, false);
+        m.mouseHover(.5, .5);
+        hintChannel.bufferedAmount = 12;
+        m.mouseHover(.63, .4);
+        cursorPacket(++report, true, 9000, 12000, 256, 1);
+        video.dispatch('pointerleave');
+        hintChannel.bufferedAmount = 0;
+        hintChannel.dispatch('bufferedamountlow');
+        tap(720, now + 50);
+        assert.equal(clickX(), 9000, 'a queued hover must not hide the last confirmed anchor');
+        m.close();
+    }
+    {
+        const m = openHover();
+        hintChannel.bufferedAmount = 1;
+        m.mouseHover(.55, .4);
+        advance(now + 75);
+        m.mouseHover(.63, .4);
+        cursorPacket(++report, true, 640, 480, 256, 0);
+        advance(now + 70);
+        hintChannel.bufferedAmount = 0;
+        hintChannel.dispatch('bufferedamountlow');
+        assert.equal(hints.length, 1, 'keep a fresh sample after a long pause');
+        assert.equal(new DataView(hints[0]).getUint16(8, true), Math.round((.63 * 1920 - 420) * 65535 / 1080));
+        advance(now + 85);
+        assert.equal(hints.length, 1, 'do not copy a sample older than 125 ms');
+        pointer('pointerdown', 4, 740, 'mouse');
+        hintChannel.bufferedAmount = 12;
+        video.dispatch('pointermove', { pointerId: 4, pointerType: 'mouse', buttons: 1, clientX: 780, clientY: 400 });
+        video.dispatch('pointerleave');
+        advance(now + 160);
+        hintChannel.bufferedAmount = 0;
+        hintChannel.dispatch('bufferedamountlow');
+        assert.equal(hints.length, 2, 'a captured drag can leave the viewport');
+        pointer('pointerup', 4, 800, 'mouse');
+        assert.deepEqual(clicks(sent.length - 2), [[0, 1], [0, 0]]);
+        m.close();
+    }
+}
+// Replay a ten-second physical mouse trace through the real sender.
+// Delay selected timer callbacks but dispatch input events on time.
+// A fresh event can overtake a late timer. Never queue old coordinates.
+{
+    const width = video.videoWidth;
+    video.videoWidth = 1920;
+    const sample = new Map();
+    const flight = [];
+    const link = Object.assign(new Target(), { readyState: 'open', bufferedAmount: 0,
+        send(bytes) {
+            const frame = new DataView(bytes);
+            const index = frame.getUint16(8, true);
+            flight.push({ at: now, age: now - sample.get(index), frame, latest: sample.size });
+        }
+    });
+    const paced = { createDataChannel(name) {
+        return name === 'romate-motion/1' ? link : peer.createDataChannel(name);
+    } };
+    for (const hz of [60, 120, 125, 144, 240, 1000]) {
+        const mouse = environment.openDesktopInput(paced, () => {}, () => {}, () => assert.fail('motion ended input'),
+            () => {}, true, true);
+        message('sync/00000001');
+        message('enabled');
+        const origin = now + 200;
+        flight.length = 0;
+        sample.clear();
+        function deliver(to) {
+            for (;;) {
+                let first, next = Infinity;
+                for (const [id, timer] of timers) {
+                    const at = timer.at + (id % 7 === 5 ? 4 : id % 3 * .65);
+                    if (at < next) { next = at; first = id; }
+                }
+                if (next > to) break;
+                const { handler } = timers.get(first);
+                timers.delete(first);
+                now = next;
+                handler();
+            }
+            now = to;
+        }
+        for (let i = 0; i < 10 * hz; i++) {
+            deliver(origin + Math.round(1000 * i / hz));
+            sample.set(i + 1, now);
+            mouse.mouseHover((i + 1) / 65535, .5);
+        }
+        deliver(origin + 10100);
+        const age = flight.map(row => row.age).sort((a, b) => a - b);
+        const p95 = age[Math.ceil(age.length * .95) - 1];
+        assert.ok(flight.length <= 1201, 'bounded rate, including a final pending sample');
+        let last = -Infinity, balance = 0, sequence = 0;
+        for (const { at, frame, latest } of flight) {
+            assert.equal(frame.byteLength, 12);
+            assert.equal(frame.getUint32(4, true), ++sequence);
+            assert.equal(frame.getUint16(8, true), latest, 'send only the most recent input sample');
+            assert.ok(at - last >= 6, 'no catch-up burst');
+            balance = Math.max(0, balance - .12 * (at - last)) + 1;
+            assert.ok(balance < 1.4, 'leave margin for receiver jitter');
+            last = at;
+        }
+        assert.equal(flight.at(-1)?.latest, sample.size, 'deliver the final position');
+        if (hz <= 120) {
+            assert.equal(flight.length, hz * 10, hz + ' Hz samples under timer jitter');
+            assert.equal(p95, 0, 'no timer wait when input fits the budget');
+        } else {
+            assert.ok(flight.length >= 1140, 'deliver at least 95% of the 120 Hz budget');
+            assert.ok(p95 <= 1000 / hz + .5, 'bound the age of samples sent during continuous motion');
+        }
+        if (hz === 120) {
+            // A 3.5 ms late event followed 5.8 ms later by the next
+            // physical sample used to displace dozens of subsequent writes.
+            // Replay the onset with quantized browser timers.
+            const jitter = [0, .5, 1.3, .5, .5, 3.5, 1, .5, .9, .6, 1.4, 1, 0, 1.6, .9, -.2];
+            const resume = now + 200;
+            flight.length = 0;
+            sample.clear();
+            for (let i = 0; i < 120; i++) {
+                deliver(resume + 1000 * i / hz + (jitter[i] ?? .5));
+                sample.set(i + 1, now);
+                mouse.mouseHover((i + 1) / 65535, .5);
+            }
+            deliver(resume + 1100);
+            assert.ok(flight.length >= 118 && flight.at(-1).latest === 120, 'retain cadence after a short stall');
+            assert.ok(flight.filter(row => row.age > 2).length <= 2, 'single late event must not delay an entire run');
+        }
+        mouse.close();
+    }
+    video.videoWidth = width;
 }
 const single = environment.openDesktopInput(peer, () => {}, () => {}, () => assert.fail('unexpected input close'),
     () => {}, true, true);

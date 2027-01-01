@@ -135,6 +135,8 @@ class WeakLink:
         self.environment.pop("REMOTE_TEST_MARKER", None)
         self.environment.pop("REMOTE_TEST_PLAYOUT", None)
         self.environment.pop("REMOTE_TEST_FRAME_TRACE", None)
+        self.environment.pop("REMOTE_TEST_HOVER", None)
+        self.environment.pop("REMOTE_TEST_MOTION", None)
         self.marker = None
         if feedback:
             tag = "Local\\RemoteTest-" + secrets.token_hex(16)
@@ -189,6 +191,9 @@ class WeakLink:
         # transport, without reading a host pointer or any system bitmaps.
         if (source / "cursor.go").exists():
             replace("cursor.go", ("physicalCursor()", "labCursor()"))
+            if self.environment.get("REMOTE_TEST_MOTION") == "1":
+                replace("input.go", ("r.motionSequence = sequence",
+                                     "r.motionSequence = sequence; r.device.(*inertInput).noteMove(sequence)"))
             if self.environment.get("REMOTE_TEST_HOVER") == "1":
                 # Four repeating cases. Drop only the first datagram of
                 # each selected move or report, preserving all later copies.
