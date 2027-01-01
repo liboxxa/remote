@@ -22,7 +22,7 @@ type protectionBudget struct {
 	localStream, remoteStream time.Time
 	lastStamp                 uint32
 	lastSeq                   uint16
-	endKnown                  bool
+	tailRoom                  uint16
 }
 
 func (b *protectionBudget) charge(now time.Time, kbps, size int) {
@@ -114,34 +114,44 @@ func (m *deliveryMeter) holdRepair(now time.Time) {
 }
 
 // draft-ietf-payload-flexible-fec-scheme-03 (as negotiated with WebRTC)
-// uses a terminating K bit followed by at most 15 protected positions.
-// The last group may grow, but never earns another parity packet.
+// has 15 media bits in its first mask. Use a second mask only for a
+// short marker that cannot finish another group of full fragments.
 const (
-	repairGroupSize = 8
-	maxRepairGroup  = 15
-	repairHeader    = 20 // FlexFEC-03, one SSRC and the short mask
-	fixedRTPHeader  = 12
-	maxRepairMedia  = 1200
+	repairGroupSize  = 8
+	shortMaskSize    = 15
+	maxRepairGroup   = shortMaskSize + 1
+	minRepairPayload = 960
+	repairHeader     = 20 // FlexFEC-03, one SSRC and the short mask
+	fixedRTPHeader   = 12
+	maxRepairMedia   = 1200
 )
 
-func (m *deliveryMeter) noteRepairEnd(last *rtp.Header, omitted uint16) {
+func (m *deliveryMeter) noteRepairEnd(last *rtp.Packet, omitted uint16) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.protection.endKnown = last.Marker
+	m.protection.tailRoom = 0
+	if last.Marker {
+		m.protection.tailRoom = shortMaskSize - repairGroupSize
+		if len(last.Payload) > 0 && len(last.Payload) < minRepairPayload {
+			m.protection.tailRoom++
+		}
+	}
 	m.protection.lastStamp = last.Timestamp
 	m.protection.lastSeq = last.SequenceNumber - omitted
 }
 
-func (m *deliveryMeter) nearPictureEnd(h *rtp.Header, epoch uint64) bool {
+func (m *deliveryMeter) repairTailSize(h *rtp.Header, epoch uint64) int {
 	if m == nil {
-		return false
+		return 0
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	b := &m.protection
 	left := b.lastSeq - h.SequenceNumber
-	return m.epoch == epoch && b.endKnown && b.lastStamp == h.Timestamp &&
-		left > 0 && left <= maxRepairGroup-repairGroupSize
+	if m.epoch != epoch || b.lastStamp != h.Timestamp || left > b.tailRoom {
+		return 0
+	}
+	return int(left)
 }
 
 type pictureRepair struct {
@@ -153,6 +163,7 @@ type pictureRepair struct {
 	start  time.Time
 	epoch  uint64
 	count  int
+	end    int
 	size   int
 	parity [repairHeader + maxRepairMedia - fixedRTPHeader]byte
 }
@@ -178,7 +189,7 @@ func (r *pictureRepair) packet(h *rtp.Header, payload []byte, now time.Time, epo
 		r.count = 0
 	}
 	if h.SSRC != r.ssrc || len(payload) == 0 || len(payload) > maxRepairMedia ||
-		len(payload) < 960 && r.count < repairGroupSize {
+		len(payload) < minRepairPayload && r.count < repairGroupSize {
 		r.count = 0
 		return nil
 	}
@@ -216,16 +227,38 @@ func (r *pictureRepair) packet(h *rtp.Header, payload []byte, now time.Time, epo
 		}
 		return nil
 	}
-	if !h.Marker && r.count < maxRepairGroup && (r.count > repairGroupSize || r.meter.nearPictureEnd(h, epoch)) {
+	if r.count == repairGroupSize {
+		r.end = repairGroupSize
+		if !h.Marker {
+			r.end += r.meter.repairTailSize(h, epoch)
+		}
+	}
+	if r.count < r.end && !h.Marker {
 		return nil
 	}
-	// All timestamps in this group are equal. The high bit terminates
-	// the FlexFEC-03 short mask, followed by consecutive protected bits.
+	// An extended group must end on the exact advertised marker.
+	if r.end > repairGroupSize && (!h.Marker || r.count != r.end ||
+		r.count == maxRepairGroup && len(payload) >= minRepairPayload) {
+		r.count = 0
+		return nil
+	}
+	// All timestamps in this group are equal. The high bit of the
+	// final mask is the FlexFEC-03 termination flag.
 	if r.count%2 == 1 {
 		binary.BigEndian.PutUint32(r.parity[4:], h.Timestamp)
 	}
-	binary.BigEndian.PutUint16(r.parity[18:], uint16(0xffff<<(maxRepairGroup-r.count)))
-	out := &rtp.Packet{Header: r.header, Payload: bytes.Clone(r.parity[:repairHeader+r.size])}
+	out := &rtp.Packet{Header: r.header}
+	if r.count <= shortMaskSize {
+		binary.BigEndian.PutUint16(r.parity[18:], uint16(0xffff<<(shortMaskSize-r.count)))
+		out.Payload = bytes.Clone(r.parity[:repairHeader+r.size])
+	} else {
+		// Fifteen media bits, then K=1 and one more protected position.
+		out.Payload = make([]byte, repairHeader+4+r.size)
+		copy(out.Payload, r.parity[:18])
+		binary.BigEndian.PutUint16(out.Payload[18:], 0x7fff)
+		binary.BigEndian.PutUint32(out.Payload[20:], 0xc0000000)
+		copy(out.Payload[repairHeader+4:], r.parity[repairHeader:repairHeader+r.size])
+	}
 	r.header.SequenceNumber++
 	r.count = 0
 	return out

@@ -37,7 +37,7 @@ func BenchmarkPictureRepair(b *testing.B) {
 	}
 }
 
-func TestRepairMatchesPionShortMask(t *testing.T) {
+func TestRepairMatchesPionMask(t *testing.T) {
 	info := &interceptor.StreamInfo{SSRC: 11, PayloadType: 102, ClockRate: 90000, MimeType: webrtc.MimeTypeH264,
 		PayloadTypeForwardErrorCorrection: 118, SSRCForwardErrorCorrection: 71}
 	reference := flexfec.NewFlexEncoder03(118, 71)
@@ -47,15 +47,13 @@ func TestRepairMatchesPionShortMask(t *testing.T) {
 	now := time.Unix(20, 0)
 	var retained *rtp.Packet
 	var snapshot []byte
-	for frame := range 96 {
-		n := 8 + frame%8
+	for frame := range 108 {
+		n := 8 + frame%9
 		stamp := uint32(0xfffff000) + uint32(frame*3000)
-		m.noteRepairEnd(&rtp.Header{Timestamp: stamp, SequenceNumber: uint16(n - 5), Marker: true}, 0)
 		picture := make([]rtp.Packet, n)
-		var got *rtp.Packet
 		for i := range n {
 			size := 960 + (frame+13*i)%154
-			if n > 8 && i == n-1 && frame%3 == 0 {
+			if n > 8 && i == n-1 && (frame%2 == 0 || n == 16) {
 				size = 1 + frame
 			}
 			h := rtp.Header{Version: 2, SSRC: 11, Timestamp: stamp, Marker: i == n-1, PayloadType: 102,
@@ -76,7 +74,12 @@ func TestRepairMatchesPionShortMask(t *testing.T) {
 				t.Fatal(err)
 			}
 			data := bytes.Repeat([]byte{byte(frame + 5*i)}, size)
-			picture[i] = rtp.Packet{Header: h.Clone(), Payload: bytes.Clone(data)}
+			picture[i] = rtp.Packet{Header: h, Payload: data}
+		}
+		m.noteRepairEnd(&picture[n-1], 0)
+		var got *rtp.Packet
+		for i := range picture {
+			h, data := picture[i].Header.Clone(), bytes.Clone(picture[i].Payload)
 			got = r.packet(&h, data, now, 0)
 			clear(data)
 			clear(h.GetExtension(4))
@@ -149,7 +152,7 @@ func TestRepairExtendsLastGroupToShortMarker(t *testing.T) {
 			// after the video track removes packets of a retired frame.
 			const omitted = 47
 			last := rtp.Header{Marker: true, SequenceNumber: omitted + 1, Timestamp: frame}
-			m.noteRepairEnd(&last, omitted)
+			m.noteRepairEnd(&rtp.Packet{Header: last, Payload: make([]byte, 37)}, omitted)
 			covered := false
 			for i := 0; i <= full; i++ {
 				h := rtp.Header{Version: 2, SSRC: 11, PayloadType: 102, Timestamp: frame,
@@ -171,7 +174,13 @@ func TestRepairExtendsLastGroupToShortMarker(t *testing.T) {
 				}
 				begin := binary.BigEndian.Uint16(p.Payload[16:])
 				n := int(h.SequenceNumber-begin) + 1
-				if n < 8 || n > 15 || binary.BigEndian.Uint16(p.Payload[18:]) != uint16(0xffff<<(15-n)) {
+				header := 20
+				if n == 16 {
+					header = 24
+					if binary.BigEndian.Uint16(p.Payload[18:]) != 0x7fff || binary.BigEndian.Uint32(p.Payload[20:]) != 0xc0000000 {
+						t.Fatal("invalid second mask")
+					}
+				} else if n < 8 || n > 15 || binary.BigEndian.Uint16(p.Payload[18:]) != uint16(0xffff<<(15-n)) {
 					t.Fatalf("bad short mask for %d fragments, group size %d", full, n)
 				}
 				if h.Marker {
@@ -183,12 +192,12 @@ func TestRepairExtendsLastGroupToShortMarker(t *testing.T) {
 						pt ^= 102
 					}
 					if p.Payload[1]^pt != 0x80|102 || binary.BigEndian.Uint16(p.Payload[2:])^length != 37 ||
-						p.Payload[20]^b != payload[0] {
+						p.Payload[header]^b != payload[0] {
 						t.Fatalf("cannot reconstruct marker for %d fragments", full)
 					}
 				}
 			}
-			if covered != (full >= 8 && full%8 < 7) || total != int(frame)*(full/8) {
+			if covered != (full >= 8) || total != int(frame)*(full/8) {
 				t.Fatalf("full=%d frame=%d covered=%v total=%d", full, frame, covered, total)
 			}
 		}
@@ -218,7 +227,7 @@ func TestRepairIncludesSmallNALBeforeMarker(t *testing.T) {
 		}
 		return len(p), nil
 	}))
-	m.noteRepairEnd(&rtp.Header{Timestamp: 52, Marker: true, SequenceNumber: 21}, 0)
+	m.noteRepairEnd(&rtp.Packet{Header: rtp.Header{Timestamp: 52, Marker: true, SequenceNumber: 21}}, 0)
 	for i, size := range []int{1160, 1160, 1160, 1160, 1160, 1160, 1160, 1160, 120, 40} {
 		h := &rtp.Header{Version: 2, SSRC: 11, PayloadType: 102, Timestamp: 52,
 			SequenceNumber: uint16(12 + i), Marker: i == 9}
@@ -236,7 +245,7 @@ func TestRepairDoesNotCountShortAfterInterruptedGroup(t *testing.T) {
 	r := negotiatedRepair(&interceptor.StreamInfo{SSRC: 11, PayloadType: 102, ClockRate: 90000,
 		MimeType: webrtc.MimeTypeH264, PayloadTypeForwardErrorCorrection: 118, SSRCForwardErrorCorrection: 71})
 	r.meter = m
-	m.noteRepairEnd(&rtp.Header{Timestamp: 123, Marker: true, SequenceNumber: 10}, 0)
+	m.noteRepairEnd(&rtp.Packet{Header: rtp.Header{Timestamp: 123, Marker: true, SequenceNumber: 10}}, 0)
 	now := time.Unix(50, 0)
 	for seq := range 16 {
 		size := 1100
@@ -254,6 +263,46 @@ func TestRepairDoesNotCountShortAfterInterruptedGroup(t *testing.T) {
 	}
 }
 
+func TestRepairKeepsTwoFullGroups(t *testing.T) {
+	info := &interceptor.StreamInfo{SSRC: 11, PayloadType: 102, ClockRate: 90000, MimeType: webrtc.MimeTypeH264,
+		PayloadTypeForwardErrorCorrection: 118, SSRCForwardErrorCorrection: 71}
+	m := &deliveryMeter{}
+	r := negotiatedRepair(info)
+	r.meter = m
+	m.noteRepairEnd(&rtp.Packet{Header: rtp.Header{Timestamp: 5, Marker: true, SequenceNumber: 15}, Payload: make([]byte, 960)}, 0)
+	for seq := range 16 {
+		h := rtp.Header{Version: 2, SSRC: 11, Timestamp: 5, SequenceNumber: uint16(seq), Marker: seq == 15, PayloadType: 102}
+		if (r.packet(&h, make([]byte, 960), time.Time{}, 0) != nil) != (seq == 7 || seq == 15) {
+			t.Fatal("reduced protection of consecutive full groups")
+		}
+	}
+}
+
+func TestRepairRequiresPromisedFinalMarker(t *testing.T) {
+	for _, end := range []uint16{8, 14, 15} {
+		m := &deliveryMeter{}
+		r := negotiatedRepair(&interceptor.StreamInfo{SSRC: 11, PayloadType: 102, ClockRate: 90000,
+			MimeType: webrtc.MimeTypeH264, PayloadTypeForwardErrorCorrection: 118, SSRCForwardErrorCorrection: 71})
+		r.meter = m
+		m.noteRepairEnd(&rtp.Packet{Header: rtp.Header{Marker: true, SequenceNumber: end, Timestamp: 123},
+			Payload: make([]byte, 37)}, 0)
+		// Unexpected media continues after the declared end. Never
+		// lengthen a pending group past its original marker position.
+		for seq := uint16(0); seq <= 15; seq++ {
+			h := rtp.Header{Version: 2, SSRC: 11, Timestamp: 123, SequenceNumber: seq, PayloadType: 102}
+			if p := r.packet(&h, make([]byte, 1100), time.Time{}, 0); p != nil {
+				t.Fatalf("protected through %d despite missing marker %d", seq, end)
+			}
+		}
+		for seq := uint16(16); seq < 24; seq++ {
+			h := rtp.Header{Version: 2, SSRC: 11, Timestamp: 456, SequenceNumber: seq, PayloadType: 102, Marker: seq == 23}
+			if (r.packet(&h, make([]byte, 1100), time.Time{}, 0) != nil) != h.Marker {
+				t.Fatal("a broken tail affected the next picture")
+			}
+		}
+	}
+}
+
 func TestRepairAbandonsIncompleteExtendedGroup(t *testing.T) {
 	for _, fault := range []string{"path", "late", "hole", "new-picture", "missing-marker", "oversized"} {
 		t.Run(fault, func(t *testing.T) {
@@ -261,7 +310,7 @@ func TestRepairAbandonsIncompleteExtendedGroup(t *testing.T) {
 			r := negotiatedRepair(&interceptor.StreamInfo{SSRC: 11, PayloadType: 102, ClockRate: 90000,
 				MimeType: webrtc.MimeTypeH264, PayloadTypeForwardErrorCorrection: 118, SSRCForwardErrorCorrection: 71})
 			r.meter = m
-			m.noteRepairEnd(&rtp.Header{Marker: true, SequenceNumber: 8, Timestamp: 1}, 0)
+			m.noteRepairEnd(&rtp.Packet{Header: rtp.Header{Marker: true, SequenceNumber: 8, Timestamp: 1}}, 0)
 			at := time.Unix(100, 0)
 			for seq := uint16(0); seq <= 8; seq++ {
 				h := &rtp.Header{Version: 2, Timestamp: 1, SequenceNumber: seq, SSRC: 11, PayloadType: 102}

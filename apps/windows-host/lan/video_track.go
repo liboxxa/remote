@@ -347,7 +347,7 @@ func (v *videoTrack) write(sample media.Sample) (uint32, error) {
 	v.hevcActive.Store(frame.hevcActive)
 	pacer := newFramePacer(v.meter(), now, sample.Duration, len(packets), v.payload.compact)
 	if pacer.meter != nil && len(packets) > repairGroupSize {
-		pacer.meter.noteRepairEnd(&packets[len(packets)-1].Header, v.omitted)
+		pacer.meter.noteRepairEnd(packets[len(packets)-1], v.omitted)
 	}
 	for index, packet := range packets {
 		if index%6 == 0 {

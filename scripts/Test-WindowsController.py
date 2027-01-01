@@ -70,12 +70,12 @@ def verify_playout(work, profile):
     if not 28500 <= edges[0][0] < edges[-1][0] < 64500:
         raise RuntimeError("clicks did not fall within the shaped interval")
     drops = [kind for _, kind, _ in rows if kind in ("random", "policed")]
-    if profile in ("clear", "parity", "tail"):
+    if profile in ("clear", "parity", "tail", "tail16"):
         if drops:
             raise RuntimeError("unexpected injected loss in control")
     elif ("random" if profile == "loss8" else "policed") not in drops:
         raise RuntimeError("test did not exercise the selected network impairment")
-    if profile in ("parity", "tail"):
+    if profile in ("parity", "tail", "tail16"):
         print(f"Inert host confirmed {len(edges) // 2} ordered down/up pairs during controlled packet loss.", flush=True)
     else:
         print(f"Inert host confirmed {len(edges) // 2} ordered down/up pairs, {len(drops)} affected seconds.", flush=True)
@@ -216,7 +216,7 @@ def save_frame_trace(work, profile, output, markers, rows, lab=None):
         times = [value for value in observations if value is not None]
         print(f"Independent markers {len(times)}/{len(observations)}, P50/95/99 ms {percentiles(times)}", flush=True)
     extra = {}
-    if profile in ("parity", "tail"):
+    if profile in ("parity", "tail", "tail16"):
         extra["repair"] = lab.report_repairs(sent, (frame["stamp"] for frame in matched))
     with output.open("x", encoding="utf-8") as dest:
         json.dump(dict(profile=profile, frames=matched, sent=len(sent), callbacks=len(video["frames"]),
@@ -387,9 +387,9 @@ def main():
     parser.add_argument("--large-file", action="store_true", help="transfer more than 128 MiB in both directions with inert input")
     parser.add_argument("--file-network", choices=("deep", "cliff", "random", "wifi"), help="shape only the synthetic host's network")
     parser.add_argument("--playout-network", choices=("bucket", "cleanbucket", "loss8", "clear", "switches", "hover", "motion",
-                                                    "parity", "tail"),
+                                                    "parity", "tail", "tail16"),
                         help="synthetic 8 Mbps playout, 14 Mbps repair checks or 55 Mbps settings changes")
-    parser.add_argument("--without-repair", action="store_true", help="control for parity or tail, suppress repair writes")
+    parser.add_argument("--without-repair", action="store_true", help="suppress repair writes in controlled repair trials")
     parser.add_argument("--frame-trace", type=Path, help="write matched synthetic playout timings to a new JSON file")
     parser.add_argument("--feedback-encoder", type=Path, help="isolated marker encoder built with -EncoderOnly -Scene Native")
     parser.add_argument("--wall", action="store_true", help="run two isolated hosts in the same WebView2 controller process")
@@ -415,11 +415,11 @@ def main():
     parser.add_argument("--address", type=ipaddress.IPv4Address, help="private interface for the restricted TURN fixture")
     parser.add_argument("--relay", type=Path, default=ROOT / "out/windows/Release/remote-test-turn.exe")
     args = parser.parse_args()
-    repair_trial = args.playout_network in ("parity", "tail")
+    repair_trial = args.playout_network in ("parity", "tail", "tail16")
     if repair_trial and not args.feedback_encoder:
-        parser.error("parity and tail require --feedback-encoder and --frame-trace")
+        parser.error("controlled repair trials require --feedback-encoder and --frame-trace")
     if args.without_repair and not repair_trial:
-        parser.error("--without-repair requires --playout-network parity or tail")
+        parser.error("--without-repair requires --playout-network parity, tail or tail16")
     if args.frame_trace and args.playout_network in ("hover", "motion"):
         parser.error("mouse trials measure cursor reports and do not produce a frame trace")
     if args.frame_trace and (not args.playout_network or args.frame_trace.exists()):

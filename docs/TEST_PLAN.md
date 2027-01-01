@@ -2,9 +2,9 @@
 
 ## 同一画面的帧尾纠错
 
-1. 在根目录执行 `go test -race -count=10 -run '^TestRepair' ./apps/windows-host/lan`。逐字节对照 Pion 的 FlexFEC-03 编码，覆盖 8–15 包的短掩码、短 NAL、结束标记、序号与时间戳回绕、路径切换、超时和源缓冲复用。应保持媒体先发、修复包长度和原有分组预算。用 `go test -run '^$' -bench '^BenchmarkPictureRepair$' -benchmem -count=6 -cpu=1 ./apps/windows-host/lan` 单测每 8 个分片的时间和分配量。
-2. 在专用 Android 模拟器上用隔离时间戳 APK、1080p 合成图案、模拟输入和 `Test-LanEmulator.py --weak-link tail --feedback --stamp-start --weak-trace`，对照加 `--without-repair`。在 5 个时段各扣住一个带结束标记的短包及其重传。检查双方的协商、5 个目标 RTP 时间戳、发送修复包数量和大小、实际视频回调、NACK、每次按松和断开。改用 `parity` 复测非末包。仅这两种夹具强制按分组选包和修复。
-3. Windows 端使用 `Test-WindowsController.py --synthetic --playout-network tail --frame-trace <新文件> --feedback-encoder <隔离编码器>`，另指定测试主机目录和本机信令程序。使用 `Build-FeedbackProbe.ps1 -EncoderOnly -Scene Native` 生成带图案标记的编码器。复测 `--without-repair` 和 `parity`。从第 31 秒起，每 5 秒选一个分片，核对保存的 `repair` 结果、按松、每次画面反馈和回调间隔。两平台共用 14 Mbps、附加 75 ms 的合成出口，操作与选档节拍不同。
+1. 在根目录执行 `go test -race -count=10 -run '^TestRepair' ./apps/windows-host/lan`。逐字节对照 Pion 的 FlexFEC-03 编码，覆盖 8–15 包的短掩码、第 16 个位置的扩展掩码、短 NAL、结束标记、序号与时间戳回绕、路径切换、超时和源缓冲复用。应保持媒体先发、修复包长度上限和原有分组预算。用 `go test -run '^$' -bench '^BenchmarkPictureRepair$' -benchmem -count=6 -cpu=1 ./apps/windows-host/lan` 单测每 8 个分片的时间和分配量。
+2. 在专用 Android 模拟器上用隔离时间戳 APK、1080p 合成图案、模拟输入和 `Test-LanEmulator.py --weak-link tail --feedback --stamp-start --weak-trace`，对照加 `--without-repair`。在 5 个时段各扣住一个带结束标记的短包及其重传。检查双方的协商、5 个目标 RTP 时间戳、发送修复包数量和大小、实际视频回调、NACK、每次按松和断开。改用 `parity` 复测非末包。用 `tail16` 只对最后 16 个分片启用分组，选中实际使用第二段掩码的短末包。仅这三种夹具强制按分组选包和修复。
+3. Windows 端使用 `Test-WindowsController.py --synthetic --playout-network tail --frame-trace <新文件> --feedback-encoder <隔离编码器>`，另指定测试主机目录和本机信令程序。使用 `Build-FeedbackProbe.ps1 -EncoderOnly -Scene Native` 生成带图案标记的编码器。复测 `--without-repair`、`parity` 和 `tail16`。从第 31 秒起，每 5 秒选一个分片，核对保存的 `repair` 结果、按松、每次画面反馈和回调间隔。两平台共用 14 Mbps、附加 75 ms 的合成出口，操作与选档节拍不同。
 4. 另测 `loss8` 与 `bucket`，保留产品的纠错判定和开销控制。分开报告解码端负载、实际修复流量、操作匹配和回调。WebView 的原始 `fecPacketsDiscarded` 值可能以字节计，不能直接解释为丢弃的包数。收到纠错数据也不能替代呈现证据。
 
 ## Android 离线启动与首次连接
